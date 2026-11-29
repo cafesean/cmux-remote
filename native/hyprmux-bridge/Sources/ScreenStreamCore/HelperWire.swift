@@ -274,3 +274,25 @@ public struct ControlOp {
   public func string(_ k: String) -> String? { fields[k] as? String }
   public func bool(_ k: String) -> Bool { (fields[k] as? Bool) ?? false }
 }
+
+@inline(__always) func put16(_ b: inout [UInt8], _ v: UInt16) { b += [UInt8(v >> 8), UInt8(truncatingIfNeeded: v)] }
+
+/// Type 2 payload, 11 bytes BE: {fx f32, fy f32, visible u8, shapeId u16}. Same layout as the app parser
+/// (RemoteScreenWire.swift cursorPos: count == 11, rd32 bit patterns, rd8, rd16). shapeId 0 = no shape sent.
+public enum CursorPosPayload {
+  public static let size = 11
+  public static func encode(fx: Float, fy: Float, visible: Bool, shapeId: UInt16) -> [UInt8] {
+    var b: [UInt8] = []; b.reserveCapacity(size)
+    put32(&b, fx.bitPattern); put32(&b, fy.bitPattern); b.append(visible ? 1 : 0); put16(&b, shapeId)
+    return b
+  }
+}
+
+/// Type 3 payload BE: {shapeId u16, hotX u16, hotY u16, PNG}. Hotspot in PNG pixels, top-left origin.
+public enum CursorShapePayload {
+  public static func encode(shapeId: UInt16, hotX: UInt16, hotY: UInt16, png: [UInt8]) -> [UInt8] {
+    var b: [UInt8] = []; b.reserveCapacity(6 + png.count)
+    put16(&b, shapeId); put16(&b, hotX); put16(&b, hotY); b += png
+    return b
+  }
+}
