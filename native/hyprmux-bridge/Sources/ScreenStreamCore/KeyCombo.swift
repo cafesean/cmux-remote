@@ -50,6 +50,11 @@ public enum KeyCombo {
     }
   }
 
+  /// k220 review P1-4: the tap takes a combo only while a HyprMux viewer is the frontmost app on this Mac, so a
+  /// stale capture (the app lost focus but its heartbeat has not stopped yet) never swallows Cmd+Q in another app.
+  public static let viewerBundleIds: Set<String> = ["com.hyprmux.app"]
+  public static func viewerIsFrontmost(_ bundleId: String?) -> Bool { bundleId.map { viewerBundleIds.contains($0) } ?? false }
+
   /// Marker set (kCGEventSourceUserData) on every event the HyprMux screen helper posts, so this Mac's key tap
   /// never swallows input a remote viewer sends to it (Remote Desktop to the same Mac would loop otherwise).
   public static let postedMarker: Int64 = 0x484D_5850   // "HMXP"

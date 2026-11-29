@@ -59,4 +59,10 @@ final class K220KeysTests: XCTestCase {
     XCTAssertNil(KeyCombo.match(keycode: 20, flags: c))            // ⌘3 without shift
     XCTAssertNil(KeyCombo.match(keycode: 12, flags: c | ct | o))   // ⌃⌥⌘Q
   }
+
+  func testTapTakesCombosOnlyWhileTheViewerIsFrontmost() {
+    XCTAssertTrue(KeyCombo.viewerIsFrontmost("com.hyprmux.app"))
+    XCTAssertFalse(KeyCombo.viewerIsFrontmost("com.apple.Safari"))
+    XCTAssertFalse(KeyCombo.viewerIsFrontmost(nil))
+  }
 }

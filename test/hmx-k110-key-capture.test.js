@@ -63,3 +63,13 @@ test('no helper binary: capture says helper_missing', () => {
   const kc = createKeyCapture({ lookup: () => null, setTimeout: () => ({}), clearTimeout: () => {} });
   assert.deepStrictEqual(kc.capture(true), { on: false, need: 'helper_missing' });
 });
+
+test('k220: Secure Input on this Mac answers need:secure_input while it lasts, then capture is on again', () => {
+  const { kc, kids } = rig();
+  kc.capture(true);
+  kids[0].stdout.write('{"kind":"ready"}\n{"kind":"secure","on":true}\n');
+  assert.deepStrictEqual(kc.capture(true), { on: false, need: 'secure_input' });
+  assert.strictEqual(kids.length, 1);   // the helper keeps running and reports the change
+  kids[0].stdout.write('{"kind":"secure","on":false}\n');
+  assert.deepStrictEqual(kc.capture(true), { on: true, ready: true });
+});
