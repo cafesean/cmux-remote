@@ -394,7 +394,7 @@ test('every rate step is logged (kbps fps size reason) for server.log', async ()
   assert.match(logs.find((l) => /rate .*reason=start/.test(l)) || '', /screen-ws: rate 4000 kbps 30 fps 1280x800 reason=start native=1280x800 client=1920x1080/);
   ws.msg({ t: 'stats', fps: 10, dropped: 10, decodeMsP50: 3, decodeMsP95: 5, rxKbps: 900, g2gMsP50: 80 });
   s.rateTick();
-  assert.match(logs.at(-1), /^screen-ws: rate 2800 kbps 30 fps 1280x800 reason=congested gen=1 oversizedIdr=0$/);
+  assert.match(logs.at(-1), /^screen-ws: rate 2800 kbps 30 fps 1280x800 reason=congested gen=1 oversizedIdr=0 signal=client median=- min=- cFrac=0\.50 sFrac=0\.00$/);
 });
 
 test('controller: client g2gMsP50 above 1.5x its 10 s minimum is congestion', async () => {
@@ -518,4 +518,39 @@ test('p43 drain: a fast link that empties between frames gives no drain sample, 
   b.push(pkt({ type: 1, flags: 0, gen: 1, seq: 21, grantId: gr() }, 'x'.repeat(60000)));                   // motion burst after a static screen
   assert.strictEqual(ws.sent.filter((x) => x.bin).length, 21, 'the 60 KB frame goes out; no server drop');
   assert.ok(!b.ops.some((o) => o.op === 'keyframe'), 'no drop-triggered keyframe');
+});
+
+// k220-P0: IDR admission is decoupled from a low controller rate; IDR admission drops are not congestion.
+const big = (gen, seq, grantId, flags, n) => pkt({ type: 1, flags, gen, seq, grantId }, 'x'.repeat(n));
+test('k220-P0: an IDR above the 300 kbps byte budget is admitted while the socket is not backed up; a P-frame is not', async () => {
+  const { b, sw } = setup({ kbps: 300 });   // 300 kbps x 400 ms = 15 KB; max(300, 4000) x 400 ms = 200 KB
+  const { ws } = await open(sw);
+  ws.msg({ t: 'ready', gen: 1 });
+  const grants = b.ops.filter((o) => o.op === 'grant');
+  b.push(big(1, 1, grants[0].grantId, 1, 40000));
+  assert.strictEqual(ws.sent.filter((x) => x.bin).length, 1, '40 KB IDR admitted');
+  assert.strictEqual(ws.texts('rate').filter((r) => r.reason === 'downscale').length, 0, 'no oversize downscale');
+  b.push(big(1, 2, grants[1].grantId, 0, 40000));
+  assert.strictEqual(ws.sent.filter((x) => x.bin).length, 1, '40 KB P-frame keeps the controller cap');
+});
+
+test('k220-P0: with the socket backed up an IDR keeps the controller cap (oversize path unchanged)', async () => {
+  const { b, sw } = setup({ kbps: 300 });
+  const { ws } = await open(sw);
+  ws.msg({ t: 'ready', gen: 1 });
+  ws.bufferedAmount = 20000;                 // 20 KB x 8 / 300 kbps = 533 ms > 400 ms: backed up
+  b.push(big(1, 1, b.ops.find((o) => o.op === 'grant').grantId, 1, 1000));
+  assert.strictEqual(ws.sent.filter((x) => x.bin).length, 0);
+  assert.strictEqual(ws.texts('rate').at(-1).reason, 'downscale');
+});
+
+test('k220-P0: IDR admission drops do not trip congested', async () => {
+  const { b, sw } = setup({ kbps: 8 });
+  const { ws, s } = await open(sw);
+  ws.msg({ t: 'ready', gen: 1 });
+  ws.bufferedAmount = 10000;
+  b.push(video(1, 1, b.ops.find((o) => o.op === 'grant').grantId, 1)); await tick(); await tick();
+  assert.strictEqual(ws.texts('rate').at(-1).reason, 'downscale', 'the IDR was dropped');
+  s.rateTick();
+  assert.strictEqual(ws.texts('rate').filter((r) => r.reason === 'congested').length, 0, 'no congested step from an IDR drop');
 });

@@ -20,7 +20,7 @@ test('start: 4 Mbps at 30 fps at the client size capped at native (aspect kept)'
 
 test('drops > 10 % step down x0.7; at the fps floor: fps 30 -> 15, then resolution x0.75', () => {
   const { rc, adv } = ctl();
-  const bad = () => { adv(RATE.TICK_MS); rc.onStats({ fps: 20, dropped: 5 }); return rc.tick(); };   // 20 %
+  const bad = () => { adv(RATE.DOWN_MIN_MS); rc.onStats({ fps: 20, dropped: 5 }); return rc.tick(); };   // 20 %, one step per 1 s
   const s1 = bad();
   assert.strictEqual(s1.kbps, 2800); assert.strictEqual(s1.fps, 30); assert.strictEqual(s1.reason, 'congested');
   let s; for (let i = 0; i < 10 && rc.rate().fps === 30; i++) s = bad();
@@ -39,9 +39,9 @@ test('drops at 10 % or less are clean', () => {
 test('RTT > 1.5x the 10 s minimum steps down (server ack RTT, client g2gMsP50, client rttMs)', () => {
   for (const feed of [(rc, v) => rc.noteAckRtt(v), (rc, v) => rc.onStats({ fps: 30, dropped: 0, g2gMsP50: v }), (rc, v) => rc.onStats({ fps: 30, dropped: 0, rttMs: v })]) {
     const { rc, adv } = ctl();
-    feed(rc, 40); adv(RATE.TICK_MS); assert.strictEqual(rc.tick(), null);
-    feed(rc, 59); adv(RATE.TICK_MS); assert.strictEqual(rc.tick(), null, '1.475x: clean');
-    feed(rc, 61); adv(RATE.TICK_MS); const s = rc.tick();
+    feed(rc, 120); adv(RATE.TICK_MS); assert.strictEqual(rc.tick(), null);
+    feed(rc, 177); adv(RATE.TICK_MS); assert.strictEqual(rc.tick(), null, '1.475x: clean');
+    feed(rc, 181); adv(RATE.TICK_MS); const s = rc.tick();   // 1.508x and +61 ms (over the 60 ms slack)
     assert.ok(s && s.kbps === 2800, 'above 1.5x min -> step down');
   }
 });
@@ -146,4 +146,39 @@ test('p43 floor: congestion and oversize IDRs never shrink the picture below RAT
   assert.ok(f.rc.rate().w >= 640, 'congested floor ' + f.rc.rate().w);
   for (let i = 0; i < 5; i++) f.rc.downscale();
   assert.ok(f.rc.rate().w >= 640, 'oversize floor ' + f.rc.rate().w);
+});
+
+// k220-P0: the stream collapsed 4000 -> 300 kbps within 15 s of every session start.
+test('k220-P0: LAT_SLACK_MS is 60: +59 ms at 3x the minimum is clean, +61 ms at > 1.5x is congested', () => {
+  assert.strictEqual(RATE.LAT_SLACK_MS, 60);
+  const a = ctl();
+  a.rc.noteAckRtt(20); a.adv(RATE.TICK_MS); a.rc.tick();
+  a.rc.noteAckRtt(79); a.adv(RATE.TICK_MS); assert.strictEqual(a.rc.tick(), null, '3.95x but +59 ms: tunnel jitter, clean');
+  const b = ctl();
+  b.rc.noteAckRtt(20); b.adv(RATE.TICK_MS); b.rc.tick();
+  b.rc.noteAckRtt(81); b.adv(RATE.TICK_MS); assert.strictEqual(b.rc.tick().kbps, 2800);
+});
+
+test('k220-P0: two congested ticks within 1 s step down once; the next step needs 1 s since the last', () => {
+  assert.strictEqual(RATE.DOWN_MIN_MS, 1000);
+  const { rc, adv } = ctl();
+  assert.strictEqual(congest(rc, adv).kbps, 2800);
+  assert.strictEqual(congest(rc, adv), null, '500 ms later: still congested, no second step');
+  assert.strictEqual(rc.kbps, 2800);
+  assert.deepStrictEqual(clean(rc, adv, 2500), [], 'the held congested tick still restarted the clean timer');
+  const { rc: r2, adv: a2 } = ctl();
+  congest(r2, a2); congest(r2, a2);
+  assert.strictEqual(congest(r2, a2).kbps, 1960, '1000 ms after the first step: the second one');
+});
+
+test('k220-P0: a congested step names the signal that fired (kind, median, min, cFrac, sFrac)', () => {
+  const { rc, adv } = ctl();
+  const s1 = congest(rc, adv);
+  assert.deepStrictEqual(s1.signal, { kind: 'client', median: null, min: null, cFrac: 0.2, sFrac: 0 });
+  const b = ctl();
+  b.rc.noteAckRtt(20); b.adv(RATE.TICK_MS); b.rc.tick();
+  for (let i = 0; i < 4; i++) b.rc.noteSent(); b.rc.noteDrop();
+  b.rc.noteAckRtt(100); b.adv(RATE.TICK_MS);
+  assert.deepStrictEqual(b.rc.tick().signal, { kind: 'ack+server', median: 100, min: 20, cFrac: 0, sFrac: 0.2 });
+  const c = ctl(); assert.strictEqual(clean(c.rc, c.adv, 3000)[0].signal, undefined, 'a clean step carries no signal');
 });
