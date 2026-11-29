@@ -1,7 +1,7 @@
 // hm-key-tap — HMX k110 step 2. Spawned by the Bridge runtime only while a local HyprMux viewer asks for key capture
 // (POST /api/keys/capture, heartbeat; the runtime kills it 3 s after the last one, on off, and on exit).
-// While it runs, a session event tap swallows exactly ⌘Tab, ⌘⇧Tab, ⌘Space, ⌘`, ⌘⇧` (KeyCombo.match) and writes one JSON
-// line per combo to stdout: {"kind":"combo","combo":"cmd+tab"}. Everything else passes untouched. Events the HyprMux
+// While it runs, a session event tap swallows exactly the KeyCombo.all combos (k220-K3: ⌘Tab, ⌘⇧Tab, ⌘Space, ⌘`,
+// ⌃arrows, ⌘⇧3/4/5, ⌃⌘Q; never ⌥⌘Esc) and writes one JSON line per combo to stdout: {"kind":"combo","combo":"cmd+tab"}. Everything else passes untouched. Events the HyprMux
 // screen helper posted (KeyCombo.postedMarker) always pass, so Remote Desktop to this same Mac cannot loop.
 // stdout first line: {"kind":"ready"}, or {"kind":"error","need":"accessibility"} and exit 2 (no tap without the grant).
 // stdin EOF (the runtime went away) = exit, so the keyboard is never left captured.

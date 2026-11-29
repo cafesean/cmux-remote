@@ -50,12 +50,17 @@ final class InputCoreTests: XCTestCase {
     XCTAssertEqual(InputPlanner.plan(item("tap") { $0.fx = 0.5; $0.fy = 0.5 }, display: nil, secureInput: false, leftHeld: false), .failure(.nodisplay))
   }
 
-  func testKeyAllowListRejectsDangerousCombos() {
-    for (k, m) in [("q", ["cmd"]), ("esc", ["cmd", "opt"]), ("a", []), ("b", ["cmd"]), ("c", ["hyper"])] as [(String, [String])] {
+  // HMX k220-K2 (chief ruling: the control holder sends any table key + mods; the Bridge videoItem is the gate). The
+  // old contract here (cmd+q, cmd+b, plain a refused by a 53-combo allow-list) is retired on purpose: review R1.
+  func testKeyTableAcceptsAnyTableKeyAndRefusesUnknowns() {
+    for (k, m) in [("q", ["cmd"]), ("b", ["cmd"]), ("a", []), ("s", ["cmd"]), ("tab", ["opt"]), ("f5", [])] as [(String, [String])] {
+      XCTAssertNotNil(KeyTable.parse(key: k, mods: m), "\(m)+\(k)")
+    }
+    for (k, m) in [("c", ["hyper"]), ("f13", []), ("$(reboot)", ["cmd"]), ("", [])] as [(String, [String])] {
       XCTAssertNil(KeyTable.parse(key: k, mods: m), "\(m)+\(k)")
     }
     XCTAssertEqual(KeyTable.parse(key: "tab", mods: ["shift", "cmd"])?.combo, "cmd+shift+tab")
-    XCTAssertEqual(KeyTable.allow.count, 53)   // = lib/mac-screen.js KEY_ALLOW.size
+    XCTAssertEqual(KeyTable.keycodes.count, 73)   // = lib/mac-screen.js Object.keys(KEYCODES).length
   }
 
   func testTypeUnicodeChunks16() {
