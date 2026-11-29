@@ -41,18 +41,19 @@ final class K220KeysTests: XCTestCase {
       (126, ct | fn | numpad, "ctrl+up"), (125, ct | fn | numpad, "ctrl+down"), (123, ct | fn | numpad, "ctrl+left"),
       (124, ct | fn | numpad, "ctrl+right"), (20, c | s, "cmd+shift+3"), (21, c | s, "cmd+shift+4"), (23, c | s, "cmd+shift+5"),
       (12, c | ct, "cmd+ctrl+q"),
+      (12, c, "cmd+q"), (4, c, "cmd+h"), (4, c | KeyCombo.opt, "cmd+opt+h"), (46, c, "cmd+m"), (3, c | ct, "cmd+ctrl+f"),
     ]
     for (k, f, name) in want { XCTAssertEqual(KeyCombo.match(keycode: k, flags: f), name, name) }
     XCTAssertEqual(Set(want.map { $0.2 }), Set(KeyCombo.all))
-    XCTAssertEqual(KeyCombo.all.count, 12)
+    XCTAssertEqual(KeyCombo.all.count, 17)
   }
 
-  func testTapNeverTakesForceQuitOrAppCombos() {
+  func testTapNeverTakesForceQuitOrOtherAppCombos() {
     let c = KeyCombo.cmd, o = KeyCombo.opt, s = KeyCombo.shift, ct = KeyCombo.ctrl
     XCTAssertNil(KeyCombo.match(keycode: 53, flags: c | o))        // ⌥⌘Esc Force Quit stays local, always
     XCTAssertNil(KeyCombo.match(keycode: 53, flags: c | o | s))
-    XCTAssertNil(KeyCombo.match(keycode: 12, flags: c))            // ⌘Q: app-level, goes through K1
-    XCTAssertNil(KeyCombo.match(keycode: 4, flags: c))             // ⌘H
+    XCTAssertNil(KeyCombo.match(keycode: 1, flags: c))             // ⌘S: reaches the app, goes through K1
+    XCTAssertNil(KeyCombo.match(keycode: 46, flags: c | s))        // ⌘⇧M: exact mods only
     XCTAssertNil(KeyCombo.match(keycode: 126, flags: 0x800000))    // plain ↑ (fn bit only)
     XCTAssertNil(KeyCombo.match(keycode: 126, flags: ct | s))      // ⌃⇧↑: exact mods only
     XCTAssertNil(KeyCombo.match(keycode: 20, flags: c))            // ⌘3 without shift
