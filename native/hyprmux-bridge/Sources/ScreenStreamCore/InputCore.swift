@@ -44,25 +44,26 @@ public enum InputLimits {
   public static let clickPauseMs = 20
 }
 
-// MARK: keys (same table and allow-list as lib/mac-screen.js KEYCODES / KEY_ALLOW / parseKey)
+// MARK: keys (HMX k220-K2: the ONE shared US key table, same names + codes as lib/mac-screen.js KEYCODES and the app's
+// src/workspace/remote-keys.ts. Review R1: the helper re-parses key + mods; it used to carry its own 26-key table and
+// 53-combo allow-list and refused cmd+s / opt+tab the Bridge passed. Now: any table key, any of cmd/ctrl/opt/shift.
+// The Bridge's videoItem is the gate (control holder only, behind pairing + control); the JPEG route keeps KEY_ALLOW.)
 
 public enum KeyTable {
   public static let keycodes: [String: UInt16] = [
+    "a": 0, "s": 1, "d": 2, "f": 3, "h": 4, "g": 5, "z": 6, "x": 7, "c": 8, "v": 9, "b": 11, "q": 12, "w": 13, "e": 14,
+    "r": 15, "y": 16, "t": 17, "o": 31, "u": 32, "i": 34, "p": 35, "l": 37, "j": 38, "k": 40, "n": 45, "m": 46,
+    "1": 18, "2": 19, "3": 20, "4": 21, "6": 22, "5": 23, "9": 25, "7": 26, "8": 28, "0": 29,
+    "=": 24, "-": 27, "]": 30, "[": 33, "'": 39, ";": 41, "\\": 42, ",": 43, "/": 44, ".": 47, "`": 50,
+    "f1": 122, "f2": 120, "f3": 99, "f4": 118, "f5": 96, "f6": 97, "f7": 98, "f8": 100, "f9": 101, "f10": 109,
+    "f11": 103, "f12": 111,
     "return": 36, "tab": 48, "space": 49, "delete": 51, "esc": 53, "forwarddelete": 117,
     "left": 123, "right": 124, "down": 125, "up": 126, "home": 115, "end": 119, "pageup": 116, "pagedown": 121,
-    "a": 0, "c": 8, "v": 9, "x": 7, "z": 6, "f": 3, "t": 17, "w": 13, "n": 45, "l": 37, "r": 15, "`": 50,
   ]
   public static let modFlags: [String: UInt64] = ["cmd": 0x100000, "ctrl": 0x40000, "opt": 0x80000, "shift": 0x20000]
   public static let modOrder = ["cmd", "ctrl", "opt", "shift"]
-  static let plain = ["return", "tab", "space", "delete", "esc", "forwarddelete", "left", "right", "up", "down",
-                      "home", "end", "pageup", "pagedown"]
-  public static let allow: Set<String> = Set(plain + plain.map { "shift+" + $0 } + [
-    "opt+left", "opt+right", "opt+delete", "cmd+left", "cmd+right", "cmd+up", "cmd+down", "cmd+delete",
-    "cmd+a", "cmd+c", "cmd+v", "cmd+x", "cmd+z", "cmd+shift+z", "cmd+f", "cmd+t", "cmd+w", "cmd+n",
-    "cmd+l", "cmd+r", "cmd+tab", "cmd+shift+tab", "cmd+space", "cmd+`", "ctrl+c", "shift+tab",
-  ])
 
-  /// -> (combo, code, flags) or nil when the key or combo is not allowed.
+  /// -> (combo, code, flags) or nil when the key name or a modifier is unknown. Any table key with any modifiers.
   public static func parse(key: String, mods: [String]) -> (combo: String, code: UInt16, flags: UInt64)? {
     let k = key.lowercased().trimmingCharacters(in: .whitespaces)
     guard let code = keycodes[k] else { return nil }
@@ -70,7 +71,6 @@ public enum KeyTable {
     guard ms.allSatisfy({ modFlags[$0] != nil }) else { return nil }
     let uniq = modOrder.filter { ms.contains($0) }
     let combo = (uniq + [k]).joined(separator: "+")
-    guard allow.contains(combo) else { return nil }
     return (combo, code, uniq.reduce(UInt64(0)) { $0 | modFlags[$1]! })
   }
 

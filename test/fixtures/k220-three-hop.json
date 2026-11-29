@@ -1,0 +1,17 @@
+{
+  "_": "HMX k220-K2 three-hop key fixture. app = the app's literal InputMsg {t:'key', seq, key, mods} (cmux-remote-app modules/remote-screen/index.ts). bridge = lib/mac-screen.js videoItem(app) output, asserted equal by test/hmx-k220-keys.test.js. code/flags = what the helper (ScreenStreamCore InputItem.from + InputPlanner.plan) posts, asserted by Tests/ScreenStreamCoreTests/K220KeysTests.swift.",
+  "cases": [
+    { "name": "cmd+q", "app": { "t": "key", "seq": 1, "key": "q", "mods": ["cmd"] },
+      "bridge": { "seq": 1, "t": "key", "key": "q", "mods": ["cmd"], "code": 12, "flags": 1048576 }, "code": 12, "flags": 1048576 },
+    { "name": "cmd+1", "app": { "t": "key", "seq": 2, "key": "1", "mods": ["cmd"] },
+      "bridge": { "seq": 2, "t": "key", "key": "1", "mods": ["cmd"], "code": 18, "flags": 1048576 }, "code": 18, "flags": 1048576 },
+    { "name": "cmd+shift+n", "app": { "t": "key", "seq": 3, "key": "n", "mods": ["shift", "cmd"] },
+      "bridge": { "seq": 3, "t": "key", "key": "n", "mods": ["cmd", "shift"], "code": 45, "flags": 1179648 }, "code": 45, "flags": 1179648 },
+    { "name": "f5", "app": { "t": "key", "seq": 4, "key": "f5" },
+      "bridge": { "seq": 4, "t": "key", "key": "f5", "mods": [], "code": 96, "flags": 0 }, "code": 96, "flags": 0 },
+    { "name": "cmd+s", "app": { "t": "key", "seq": 5, "key": "s", "mods": ["cmd"] },
+      "bridge": { "seq": 5, "t": "key", "key": "s", "mods": ["cmd"], "code": 1, "flags": 1048576 }, "code": 1, "flags": 1048576 },
+    { "name": "opt+tab", "app": { "t": "key", "seq": 6, "key": "tab", "mods": ["opt"] },
+      "bridge": { "seq": 6, "t": "key", "key": "tab", "mods": ["opt"], "code": 48, "flags": 524288 }, "code": 48, "flags": 524288 }
+  ]
+}
