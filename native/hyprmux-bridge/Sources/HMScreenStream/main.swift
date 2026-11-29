@@ -228,7 +228,30 @@ func cursorReport() -> [String: Any] {
   return ["api": "NSCursor.currentSystem", "available": true,
           "w": Double(img.size.width), "h": Double(img.size.height),
           "hotX": Double(c.hotSpot.x), "hotY": Double(c.hotSpot.y), "isArrow": isArrow,
-          "v1": "candidate; confirm it tracks another app's I-beam/resize cursor, else showsCursor=true"]
+          "v1": "k220-P1: shape sent as cursorShape (showsCursor=false); confirm it tracks another app's I-beam/resize cursor"]
+}
+
+/// The current system cursor as a PNG (capped at 64x64 pt, drawn at 2x) + hotspot in PNG pixels (top-left origin).
+struct CursorImage { let png: [UInt8]; let hotX: UInt16; let hotY: UInt16 }
+
+func currentCursorImage() -> CursorImage? {
+  guard let c = NSCursor.currentSystem else { return nil }
+  let img = c.image, s = img.size
+  guard s.width > 0, s.height > 0 else { return nil }
+  let k = min(1, 64 / max(s.width, s.height))
+  let wPt = s.width * k, hPt = s.height * k
+  let pw = max(Int((wPt * 2).rounded()), 1), ph = max(Int((hPt * 2).rounded()), 1)
+  guard let rep = NSBitmapImageRep(bitmapDataPlanes: nil, pixelsWide: pw, pixelsHigh: ph, bitsPerSample: 8, samplesPerPixel: 4,
+                                   hasAlpha: true, isPlanar: false, colorSpaceName: .deviceRGB, bytesPerRow: 0, bitsPerPixel: 0),
+        let ctx = NSGraphicsContext(bitmapImageRep: rep) else { return nil }
+  rep.size = NSSize(width: wPt, height: hPt)
+  NSGraphicsContext.saveGraphicsState()
+  NSGraphicsContext.current = ctx
+  img.draw(in: NSRect(x: 0, y: 0, width: wPt, height: hPt), from: .zero, operation: .copy, fraction: 1)
+  NSGraphicsContext.restoreGraphicsState()
+  guard let png = rep.representation(using: .png, properties: [:]) else { return nil }
+  func px(_ v: CGFloat, _ cap: Int) -> UInt16 { UInt16(min(max(Int((v * k * 2).rounded()), 0), cap - 1)) }
+  return CursorImage(png: [UInt8](png), hotX: px(c.hotSpot.x, pw), hotY: px(c.hotSpot.y, ph))
 }
 
 // MARK: probe
@@ -270,7 +293,7 @@ func runProbe() async -> [String: Any] {
       cfg.pixelFormat = kCVPixelFormatType_420YpCbCr8BiPlanarVideoRange
       cfg.minimumFrameInterval = CMTime(value: 1, timescale: 60)
       cfg.queueDepth = 3
-      cfg.showsCursor = false
+      cfg.showsCursor = NSCursor.currentSystem == nil // k220-P1: same rule as the helper (§4.4 fallback)
       let sem = DispatchSemaphore(value: 0)
       let cap = Capture { pb, _ in
         encodeQ.sync {
@@ -492,10 +515,19 @@ final class Streamer: NSObject, SCStreamOutput, SCStreamDelegate {
   var synthIndex = 0
   let input: InputPoster
   var postedInput: UInt32 = 0
+  // k220-P1 cursor (p43 §4.4): position up to 60 Hz, shape when it changes. No shape API -> SCStream draws the cursor.
+  let cursorShapeAPI: Bool
+  var cursorSampler = CursorSampler()
+  var shapes = CursorShapeLedger()
+  var shapeId: UInt16 = 0
+  var cursorTimer: DispatchSourceTimer?
+  static let shapeEveryTicks = 6 // shape read every 6th 60 Hz tick (~100 ms): PNG encode is the cost, not the read
   init(synthetic: Bool, dryInput: Bool) {
     self.synthetic = synthetic
     input = InputPoster(dry: dryInput)
+    cursorShapeAPI = NSCursor.currentSystem != nil
     super.init()
+    startCursorTimer()
     input.display = { [weak self] in self?.q.sync { self?.geometry } ?? nil }
     input.emit = { [weak self] o in self?.q.async { self?.meta(o) } }
     input.onPosted = { [weak self] s in self?.q.async { self?.postedInput = s } }
@@ -535,6 +567,38 @@ final class Streamer: NSObject, SCStreamOutput, SCStreamDelegate {
 
   func newGen(_ g: UInt32) {
     gen = g; ledger.reset(gen: g); seqs = [:]; needsIDR = true; input.gen(g)
+    cursorSampler.reset()
+  }
+
+  /// Main queue, 1/60 s: read the pointer (and every 6th tick the system cursor image), then hand off to q.
+  func startCursorTimer() {
+    let t = DispatchSource.makeTimerSource(queue: .main)
+    var tick = 0
+    let shapeAPI = cursorShapeAPI
+    t.schedule(deadline: .now() + .nanoseconds(16_666_667), repeating: .nanoseconds(16_666_667), leeway: .microseconds(500))
+    t.setEventHandler { [weak self] in
+      guard let self else { return }
+      let loc = CGEvent(source: nil)?.location
+      let img = shapeAPI && tick % Self.shapeEveryTicks == 0 ? currentCursorImage() : nil
+      tick &+= 1
+      let now = nowUs()
+      self.q.async { self.cursorTick(loc, img, now) }
+    }
+    t.resume(); cursorTimer = t
+  }
+
+  /// On q. Sends cursorShape once per new id per gen (before the cursorPos that names it), cursorPos only on change.
+  func cursorTick(_ loc: CGPoint?, _ img: CursorImage?, _ now: UInt64) {
+    guard let g = geometry, encoder != nil else { return }
+    if let img {
+      let id = CursorShapeId.of(img.png)
+      for p in shapes.observe(id: id, payload: CursorShapePayload.encode(shapeId: id, hotX: img.hotX, hotY: img.hotY, png: img.png)) {
+        out.send(Packet(type: .cursorShape, gen: gen, seq: nextSeq(.cursorShape), captureTs: now, rev: revs.rev, payload: p))
+      }
+      shapeId = id
+    }
+    guard let loc, let p = cursorSampler.sample(x: Double(loc.x), y: Double(loc.y), shapeId: shapeId, in: g, now: now) else { return }
+    out.send(Packet(type: .cursorPos, gen: gen, seq: nextSeq(.cursorPos), captureTs: now, rev: revs.rev, payload: p.payload))
   }
 
   func start(_ c: ControlOp) {
@@ -552,7 +616,11 @@ final class Streamer: NSObject, SCStreamOutput, SCStreamDelegate {
     guard encoder != nil else { meta(["kind": "error", "code": "encoder_failed", "gen": gen]); return }
     meta(["kind": "started", "gen": gen, "displayId": g.displayId, "encW": encW, "encH": encH, "nativeW": g.nativeW,
           "nativeH": g.nativeH, "ptsW": g.ptsW, "ptsH": g.ptsH, "originX": g.originX, "originY": g.originY, "scale": g.scale,
-          "kbps": kbps, "fps": fps])
+          "kbps": kbps, "fps": fps, "cursor": cursorShapeAPI ? "shape" : "drawn"])
+    // New gen: every shape this helper knows goes out again (the viewer may be new).
+    for p in shapes.newGen() {
+      out.send(Packet(type: .cursorShape, gen: gen, seq: nextSeq(.cursorShape), captureTs: nowUs(), rev: revs.rev, payload: p))
+    }
     if timer == nil { startTimer() }
     if synthetic { return }
     let id = g.displayId, w = encW, h = encH, f = fps
@@ -567,7 +635,7 @@ final class Streamer: NSObject, SCStreamOutput, SCStreamDelegate {
         cfg.pixelFormat = kCVPixelFormatType_420YpCbCr8BiPlanarVideoRange
         cfg.minimumFrameInterval = CMTime(value: 1, timescale: CMTimeScale(max(f, 1)))
         cfg.queueDepth = 3
-        cfg.showsCursor = false
+        cfg.showsCursor = !self.cursorShapeAPI // k220-P1: no shape API -> SCStream draws the cursor, position still sent
         let st = SCStream(filter: SCContentFilter(display: content.displays[idx], excludingWindows: []), configuration: cfg, delegate: self)
         try st.addStreamOutput(self, type: .screen, sampleHandlerQueue: q)
         try await st.startCapture()
@@ -706,7 +774,7 @@ final class Streamer: NSObject, SCStreamOutput, SCStreamDelegate {
   func stopCapture() {
     if let s = stream { stream = nil; Task { try? await s.stopCapture() } }
   }
-  func stopAll() { stopCapture(); encoder = nil; timer?.cancel(); timer = nil }
+  func stopAll() { stopCapture(); encoder = nil; timer?.cancel(); timer = nil; cursorTimer?.cancel() }
 }
 
 func runHelper(synthetic: Bool, dryInput: Bool) -> Never {
