@@ -554,3 +554,28 @@ test('k220-P0: IDR admission drops do not trip congested', async () => {
   s.rateTick();
   assert.strictEqual(ws.texts('rate').filter((r) => r.reason === 'congested').length, 0, 'no congested step from an IDR drop');
 });
+
+// HMX k215: a viewer that stopped sending (app gone, socket half-open) held the Mac forever: the second viewer got
+// Fallback{viewers} and its JPEG input 409 control_busy. The app pings every 1 s, so silence past SILENT_MS
+// retires the session: socket closed 4408, stream closed (the bridge releases video control), slot free.
+test('k215: a viewer silent past SILENT_MS is retired (close 4408, stream closed, slot free); pings keep it', async () => {
+  const { b, sw } = setup({ limits: { SILENT_MS: 60 } });
+  const a = await open(sw);
+  for (let i = 0; i < 4; i++) { await wait(30); a.ws.msg({ t: 'ping', id: i, clientTs: 1 }); }
+  assert.strictEqual(a.ws.closed, null, 'pinging viewer kept');
+  assert.strictEqual(sw.session('m1'), a.s);
+  await wait(120);
+  assert.strictEqual(a.ws.closed, 4408);
+  assert.strictEqual(b.closes, 1);
+  assert.strictEqual(sw.session('m1'), null);
+  const n = await open(sw);   // the next viewer gets video, not Fallback{viewers}
+  assert.strictEqual(n.ws.texts('fallback').length, 0);
+  assert.strictEqual(sw.session('m1'), n.s);
+  n.s.destroy();
+});
+
+test('k215: SILENT_MS default is 6 s (3 s stall < 6 s < the app 10 s control_busy wait)', () => {
+  const { LIMITS } = require('../lib/screen-ws');
+  assert.strictEqual(LIMITS.SILENT_MS, 6000);
+  assert.ok(LIMITS.SILENT_MS > LIMITS.STALL_MS && LIMITS.SILENT_MS < 10000);
+});
