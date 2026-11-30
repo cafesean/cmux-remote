@@ -18,6 +18,11 @@
 // with two claude panes in one cwd the newest file is whichever pane is busiest, so a caller that knows
 // which sessions other panes really hold passes deps.excludeSessionIds (a Set) and the fallback skips them.
 //
+// k235: a transcript whose rows say "entrypoint":"sdk-cli" is a headless `claude -p` run. Started inside a
+// pane it inherits CMUX_SURFACE_ID, so its hook events name the pane; it must never become the pane's
+// thread (any candidate: process, event or cwd). The entrypoint is read once per file from its head (the
+// first row that carries one, at most HEADLESS_HEAD_MAX bytes) and cached; unknown or absent = as before.
+//
 // The event log, the clock, the file system and the pane cwd/start time are injected (deps), so tests
 // never touch a real disk. cwdFor/startedAt are the bridge's to supply on cmux (its workspace cwd);
 // the defaults only know tmux panes (`%N`).
@@ -35,6 +40,10 @@ const WATCH_POLL_MS = 5000;
 // Codex files are walked newest day first; this bounds how many first lines one resolve reads.
 const MAX_CODEX_CANDIDATES = 200;
 const TMUX_TIMEOUT = 3000;
+
+// k235: how far into a transcript the entrypoint is looked for. A headless prompt can be ~120 KB, and the
+// entrypoint key sits after `message` in a user row.
+const HEADLESS_HEAD_MAX = 1024 * 1024;
 
 const slugOf = (cwd) => String(cwd).replace(/[^A-Za-z0-9]/g, '-');
 const isCodexPath = (p) => /[\\/]\.codex[\\/]sessions[\\/]/.test(String(p));
@@ -94,6 +103,15 @@ const defaultFs = {
   readdir: (dir) => fsp.readdir(dir),
   realpath: (p) => fsp.realpath(p),
   stat: (p) => fsp.stat(p),
+  // k235: the first n bytes of p (fewer at end of file), or null.
+  async head(p, n) {
+    let fh;
+    try {
+      fh = await fsp.open(p, 'r');
+      const { buffer, bytesRead } = await fh.read(Buffer.alloc(n), 0, n, 0);
+      return buffer.toString('utf8', 0, bytesRead);
+    } catch (_) { return null; } finally { if (fh) await fh.close().catch(() => {}); }
+  },
   async firstLine(p) {
     let fh;
     try {
@@ -127,6 +145,35 @@ const defaultStartedAt = async (id) => {
 async function list(fs, dir) { try { return await fs.readdir(dir); } catch (_) { return []; } }
 async function mtimeOf(fs, p) { try { return (await fs.stat(p)).mtimeMs; } catch (_) { return 0; } }
 
+// k235: path -> {mtime, entry}. entry: the entrypoint string once a row named one, '' when the head held
+// none within HEADLESS_HEAD_MAX (decided: never read again), null while undecided (read again only when
+// the file's mtime changes). One cache per injected fs.
+const ENTRY_CACHE = new WeakMap();
+const ENTRY_CACHE_MAX = 2000;
+async function entrypointOf(fs, p, mtime) {
+  if (typeof fs.head !== 'function') return null;
+  let cache = ENTRY_CACHE.get(fs);
+  if (!cache) { cache = new Map(); ENTRY_CACHE.set(fs, cache); }
+  const hit = cache.get(p);
+  if (hit && (hit.entry !== null || hit.mtime === mtime)) return hit.entry || null;
+  let text = null;
+  try { text = await fs.head(p, HEADLESS_HEAD_MAX); } catch (_) { text = null; }
+  let entry = null;
+  if (typeof text === 'string') {
+    const lines = text.split('\n');
+    const whole = text.length >= HEADLESS_HEAD_MAX ? lines.length - 1 : lines.length;   // a cut last line is not read
+    for (let i = 0; i < whole && entry === null; i++) {
+      if (lines[i].indexOf('"entrypoint"') < 0) continue;
+      try { const r = JSON.parse(lines[i]); if (r && typeof r.entrypoint === 'string') entry = r.entrypoint; } catch (_) { /* torn */ }
+    }
+    if (entry === null && text.length >= HEADLESS_HEAD_MAX) entry = '';
+  }
+  if (cache.size >= ENTRY_CACHE_MAX) cache.delete(cache.keys().next().value);
+  cache.set(p, { mtime, entry });
+  return entry || null;
+}
+const isHeadless = async (fs, p, mtime) => (await entrypointOf(fs, p, mtime)) === 'sdk-cli';
+
 const excluded = (deps, sessionId) => !!(deps.excludeSessionIds && deps.excludeSessionIds.has(sessionId));
 
 async function claudeByCwd(cwd, since, deps) {
@@ -144,6 +191,7 @@ async function claudeByCwd(cwd, since, deps) {
       const p = path.join(dir, name);
       const mtime = await mtimeOf(fs, p);
       if (mtime < since || (best && mtime <= best.mtime)) continue;
+      if (await isHeadless(fs, p, mtime)) continue;   // k235: a headless claude -p run is never the pane's thread
       best = { kind: 'claude', path: p, sessionId, mtime };
     }
   }
@@ -208,8 +256,12 @@ async function transcriptFor(surface, deps) {
   }
   if (cands.length) {
     let best = null;
-    for (const c of cands) { const m = await mtimeOf(fsx, c.path); if (!best || m > best.m) best = { c, m }; }
-    return best.c;
+    for (const c of cands) {
+      const m = await mtimeOf(fsx, c.path);
+      if (c.kind === 'claude' && await isHeadless(fsx, c.path, m)) continue;   // k235
+      if (!best || m > best.m) best = { c, m };
+    }
+    if (best) return best.c;
   }
 
   let cwd = null;
