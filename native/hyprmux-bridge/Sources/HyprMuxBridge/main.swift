@@ -93,6 +93,10 @@ final class MenuController: NSObject, NSApplicationDelegate, NSMenuDelegate, NSW
   var timer: Timer?
   var permissions: PermissionStatus?
   var permissionWatcher = PermissionWatcher()
+  /// k126: the poll's launchctl / SMAppService / healthz work runs off the main thread, so Quit (menu item or
+  /// `osascript ... to quit`, both served by the main run loop) is answered at once, even mid-update.
+  lazy var poller = MenuPoller<PollOutcome>(work: { MenuController.pollWork() },
+                                            deliver: { [weak self] r in DispatchQueue.main.async { self?.apply(r) } })
 
   override init() {
     super.init()
@@ -216,19 +220,39 @@ final class MenuController: NSObject, NSApplicationDelegate, NSMenuDelegate, NSW
     }
   }
 
-  func poll() {
-    switch coordinator.tick() {
+  struct PollOutcome { let phase: AgentCoordinator.Phase; let needsApproval: Bool; let healthy: Bool }
+
+  /// Never blocks: the work runs on the poller's queue and lands in apply(_:) on main.
+  func poll() { poller.request() }
+
+  /// Poll queue only (launchctl prints, SMAppService calls, up to 2 s healthz wait).
+  static func pollWork() -> PollOutcome {
+    let phase = coordinator.tick()
+    guard case .registered = phase else { return PollOutcome(phase: phase, needsApproval: false, healthy: false) }
+    let approval = agents.needsApproval()
+    return PollOutcome(phase: phase, needsApproval: approval, healthy: approval ? false : healthOK())
+  }
+
+  func apply(_ r: PollOutcome) {
+    switch r.phase {
     case .waitingForLegacy:
       statusText = "Stopped"
       noticeText = LegacyGuard.message
     case .registered:
       noticeText = nil
-      statusText = agents.needsApproval() ? "Needs approval" : (healthOK() ? "Online" : "Starting")
+      statusText = r.needsApproval ? "Needs approval" : (r.healthy ? "Online" : "Starting")
     case .failed(let why):
       statusText = "Stopped"
       noticeText = why
     }
     updateButton()
+  }
+
+  /// k126: every quit path (menu item, `osascript ... to quit`, logout) ends here: stop polling first so no late
+  /// poll re-registers agents an updater is stopping. Agents keep running (see the header note).
+  func applicationWillTerminate(_ notification: Notification) {
+    timer?.invalidate()
+    poller.stop()
   }
 
   /// Logo only; the status goes to the tooltip (and the first menu line). Not Online draws the logo dimmed.
@@ -257,7 +281,7 @@ final class MenuController: NSObject, NSApplicationDelegate, NSMenuDelegate, NSW
     }
   }
 
-  func healthOK() -> Bool {
+  static func healthOK() -> Bool {
     let port = serverPort()
     guard port > 0, let url = URL(string: "http://127.0.0.1:\(port)/healthz") else { return false }
     var ok = false
