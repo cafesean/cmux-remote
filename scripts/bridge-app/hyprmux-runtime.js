@@ -108,7 +108,9 @@ if (mode === 'tunnel') {
   if (!port) fail('no_port');
   if (!portIsOurs(port)) { console.error(`hyprmux-runtime: port ${port} not served by this HyprMux; tunnel waits`); process.exit(75); }
   const fd = logged ? null : openLog();
-  supervise(cloudflared, ['tunnel', '--no-autoupdate', 'run'], env, fd === null ? 'inherit' : ['ignore', fd, fd]);
+  // k252: http2, not QUIC: on networks that block UDP (the mini) QUIC made the tunnel drop and re-register every few
+  // minutes; http2 held. LIMITS-free (a transport choice, not a cap).
+  supervise(cloudflared, ['tunnel', '--no-autoupdate', '--protocol', 'http2', 'run'], env, fd === null ? 'inherit' : ['ignore', fd, fd]);
   setInterval(() => {
     if (portIsOurs(port)) return;
     console.error(`hyprmux-runtime: port ${port} no longer served by this HyprMux; stopping the tunnel`);
