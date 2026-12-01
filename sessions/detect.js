@@ -23,6 +23,8 @@ const tmuxCli = require('../lib/tmux-cli');
 
 // Interpreters that front a CLI: for these the script path (not the interpreter) names the program.
 const RUNTIMES = new Set(['node', 'nodejs', 'bun', 'deno', 'npx', 'bunx', 'tsx', 'python', 'python3']);
+// Shells that can lead a foreground group with an agent inside it (hmx k25, see tmuxForeground).
+const SHELLS = new Set(['zsh', 'bash', 'sh', 'fish', 'login'])   // base() drops a login dash;
 const CLAUDE_RE = /^claude(-code)?(\.js|\.mjs|\.cjs)?$/;
 const CODEX_RE = /^codex(\.js|\.mjs|\.cjs)?$/;
 const CLAUDE_PKG = /@anthropic-ai[\\/]claude-code/;
@@ -212,8 +214,14 @@ async function tmuxForeground(surface, deps) {
   } catch (_) { return null; }
   const [cmd, tty] = String(out || '').replace(/\n$/, '').split('\x1f');
   if (!cmd) return null;
-  if (!RUNTIMES.has(base(cmd))) return cmd;
-  return (await psForeground(deps.ps || defaultPs, tty)) || cmd;
+  if (RUNTIMES.has(base(cmd))) return (await psForeground(deps.ps || defaultPs, tty)) || cmd;
+  if (!SHELLS.has(base(cmd))) return cmd;
+  // hmx k25: tmux names only the foreground group's LEADER. A shell that ran `claude` without job control
+  // (`zsh -c claude`, a tmux new-session command) keeps claude in its own group, so the pane reads "zsh"
+  // while claude runs. Count an agent in that group; anything else leaves the shell's name.
+  const fg = await psForeground(deps.ps || defaultPs, tty);
+  const k = fg && kindOfCommand(fg);
+  return k === 'claude' || k === 'codex' ? fg : cmd;
 }
 
 // surface: a loadTree tab ({id, ref, type, tty?}) on cmux, or {id: '%3'} (the pane id) on tmux.

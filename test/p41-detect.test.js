@@ -193,6 +193,26 @@ test('tmux: node with ps unavailable stays "node"; tmux failing -> null', async 
   assert.strictEqual(await foregroundCommand({ id: '%3' }, 'tmux', { tmux: async () => { throw new Error('no server'); } }), null);
 });
 
+// k25 (panes flipped between terminal and agent format): a shell started `claude` without job control,
+// so claude shares the shell's foreground process group and tmux names only the group leader ("zsh").
+// When the process-tree probe missed for one build, that "zsh" read as a conclusive terminal.
+test('tmux: a shell leader with claude in its foreground group is claude (k25)', async () => {
+  const tmux = async () => 'zsh\x1f/dev/ttys009\n';
+  const ps = async (args) => { assert.deepStrictEqual(args.slice(0, 2), ['-t', 'ttys009']); return 'Ss+  -zsh\nS+   /Users/u/.local/bin/claude --resume\n'; };
+  const cmd = await foregroundCommand({ id: '%3' }, 'tmux', { tmux, ps });
+  assert.strictEqual(cmd, '/Users/u/.local/bin/claude --resume');
+  assert.strictEqual(detectKind({ surfaceType: 'terminal', foregroundCmd: cmd }), 'claude');
+});
+
+test('tmux: a shell whose foreground group holds no agent stays the shell; vim is not widened (k25)', async () => {
+  const tmux = async () => 'zsh\x1f/dev/ttys009\n';
+  assert.strictEqual(await foregroundCommand({ id: '%3' }, 'tmux', { tmux, ps: async () => 'Ss+  -zsh\nS+   tail -f x.log\n' }), 'zsh');
+  let psCalls = 0;
+  const vim = await foregroundCommand({ id: '%3' }, 'tmux', { tmux: async () => 'vim\x1f/dev/ttys009\n', ps: async () => { psCalls++; return ''; } });
+  assert.strictEqual(vim, 'vim');
+  assert.strictEqual(psCalls, 0);
+});
+
 test('unknown backend throws', async () => {
   await assert.rejects(() => foregroundCommand({ id: 'x' }, 'screen', {}), /backend/);
 });
