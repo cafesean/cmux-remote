@@ -69,10 +69,21 @@ const isSwapProjects = (home, r) => {
   const parts = r.slice(b.length).split(path.sep);
   return parts.length > 2 && parts[0] && parts[1] === 'projects';
 };
-async function swapRoots(home, fs) {
-  let names = [];
-  try { names = await fs.readdir(swapBase(home)); } catch (_) { return []; }
-  return names.slice(0, SWAP.maxAccounts).map((n) => path.join(swapBase(home), n, 'projects'));
+// k254b: a list build hands every pane one Map (deps.dirListing); a directory listing (and the file mtimes
+// it carries) is read once per build and shared. Absent (single-row reads, watchers): read every time.
+// Scoped to one build, so nothing is kept across builds: no staleness and no size limit.
+function buildMemo(deps, key, make) {
+  const m = deps && deps.dirListing;
+  if (!m) return make();
+  if (!m.has(key)) m.set(key, make());
+  return m.get(key);
+}
+function swapRoots(home, fs, deps) {
+  return buildMemo(deps, `swap\0${home}`, async () => {
+    let names = [];
+    try { names = await fs.readdir(swapBase(home)); } catch (_) { return []; }
+    return names.slice(0, SWAP.maxAccounts).map((n) => path.join(swapBase(home), n, 'projects'));
+  });
 }
 const within = (root, p) => p.startsWith(root.endsWith(path.sep) ? root : root + path.sep);
 
@@ -92,7 +103,7 @@ async function allowedRealPath(p, deps) {
   try {
     const real = await fs.realpath(path.resolve(p));
     if (!real.endsWith('.jsonl')) return null;
-    for (const root of [...rootsOf(home), ...(await swapRoots(home, fs))]) {
+    for (const root of [...rootsOf(home), ...(await swapRoots(home, fs, d))]) {
       let realRoot;
       try { realRoot = await fs.realpath(root); } catch (_) { continue; }
       if (within(realRoot, real)) return real;
@@ -150,6 +161,9 @@ const defaultStartedAt = async (id) => {
 
 async function list(fs, dir) { try { return await fs.readdir(dir); } catch (_) { return []; } }
 async function mtimeOf(fs, p) { try { return (await fs.stat(p)).mtimeMs; } catch (_) { return 0; } }
+// k254b: the same two, shared across one list build (buildMemo); a plain read without a build memo.
+const listShared = (fs, dir, deps) => buildMemo(deps, `ls\0${dir}`, () => list(fs, dir));
+const mtimeShared = (fs, p, deps) => buildMemo(deps, `mt\0${p}`, () => mtimeOf(fs, p));
 
 // k235: path -> {mtime, entry}. entry: the entrypoint string once a row named one, '' when the head held
 // none within HEADLESS_HEAD_MAX (decided: never read again), null while undecided (read again only when
@@ -200,24 +214,38 @@ const isHeadless = async (fs, p, mtime) => (await entrypointOf(fs, p, mtime)) ==
 
 const excluded = (deps, sessionId) => !!(deps.excludeSessionIds && deps.excludeSessionIds.has(sessionId));
 
+// A claude project dir's transcripts: {path, sessionId, mtime} in listing order, agent-* side threads left
+// out. In a list build the listing is the build's (every file stat'ed once, whoever asks); without one the
+// D299 excludes are skipped before their stat, as before.
+function claudeListing(fs, dir, deps) {
+  const read = async (skip) => {
+    const out = [];
+    for (const name of await list(fs, dir)) {
+      if (!name.endsWith('.jsonl') || name.startsWith('agent-')) continue;   // agent-*: sub-agent side threads
+      const sessionId = name.slice(0, -'.jsonl'.length);
+      if (skip && excluded(deps, sessionId)) continue;
+      const p = path.join(dir, name);
+      out.push({ path: p, sessionId, mtime: await mtimeOf(fs, p) });
+    }
+    return out;
+  };
+  return deps.dirListing ? buildMemo(deps, `claude\0${dir}`, () => read(false)) : read(true);
+}
+
 async function claudeByCwd(cwd, since, deps) {
   const fs = deps.fs || defaultFs;
   const home = deps.home || os.homedir();
   // ~/.claude plus every `cswap run` account dir; the newest matching transcript across them wins.
   const dirs = [path.join(home, '.claude', 'projects', slugOf(cwd))];
-  for (const r of await swapRoots(home, fs)) dirs.push(path.join(r, slugOf(cwd)));
+  for (const r of await swapRoots(home, fs, deps)) dirs.push(path.join(r, slugOf(cwd)));
   // k254: newest first, and the first non-headless one wins, so a dir of thousands of headless runs is not
   // head-read file by file on every resolve; at most CWD_HEAD_READS_MAX uncached heads per resolve.
   const cands = [];
   for (const dir of dirs) {
-    for (const name of await list(fs, dir)) {
-      if (!name.endsWith('.jsonl') || name.startsWith('agent-')) continue;   // agent-*: sub-agent side threads
-      const sessionId = name.slice(0, -'.jsonl'.length);
-      if (excluded(deps, sessionId)) continue;   // D299: another pane holds it
-      const p = path.join(dir, name);
-      const mtime = await mtimeOf(fs, p);
-      if (mtime < since) continue;
-      cands.push({ kind: 'claude', path: p, sessionId, mtime });
+    for (const f of await claudeListing(fs, dir, deps)) {
+      if (excluded(deps, f.sessionId)) continue;   // D299: another pane holds it
+      if (f.mtime < since) continue;
+      cands.push({ kind: 'claude', path: f.path, sessionId: f.sessionId, mtime: f.mtime });
     }
   }
   cands.sort((a, b) => b.mtime - a.mtime);   // stable: equal mtimes keep listing order (the old first-wins)
@@ -258,15 +286,16 @@ async function codexByCwd(cwd, since, deps) {
   const fs = deps.fs || defaultFs;
   const root = path.join(deps.home || os.homedir(), '.codex', 'sessions');
   let seen = 0;
-  for (const y of desc(await list(fs, root))) {
-    for (const m of desc(await list(fs, path.join(root, y)))) {
-      for (const d of desc(await list(fs, path.join(root, y, m)))) {
+  // k254b: in a list build the walk's listings and mtimes are the build's, shared by every pane.
+  for (const y of desc(await listShared(fs, root, deps))) {
+    for (const m of desc(await listShared(fs, path.join(root, y), deps))) {
+      for (const d of desc(await listShared(fs, path.join(root, y, m), deps))) {
         const dayDir = path.join(root, y, m, d);
-        for (const name of desc(await list(fs, dayDir))) {   // names embed the start time: newest first
+        for (const name of desc(await listShared(fs, dayDir, deps))) {   // names embed the start time: newest first
           if (!/^rollout-.*\.jsonl$/.test(name)) continue;
           if (++seen > MAX_CODEX_CANDIDATES) return null;
           const p = path.join(dayDir, name);
-          const mtime = await mtimeOf(fs, p);
+          const mtime = await mtimeShared(fs, p, deps);
           if (mtime < since) continue;
           const meta = await codexMetaOf(fs, p, mtime);
           if (!meta) continue;

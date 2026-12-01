@@ -543,6 +543,9 @@ function createSessionRoutes(deps) {
   async function buildListTimed(steps) {
     const d = requestDeps();
     d.steps = steps;
+    // k254b: one listing per transcript dir per build, shared by every pane's cwd join (sessions/join.js
+    // buildMemo). This build only: single-row reads keep reading the dir themselves.
+    d.dirListing = new Map();
     const all = await timed(d, 'tree', () => treeTabs(d.procSnapshot));
     if (!all) return { code: 502, body: { error: 'cmux_failed' } };
     const isPriv = await timed(d, 'private', () => privateCheck(all.map((e) => e.tab.id)));
