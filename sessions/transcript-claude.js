@@ -26,6 +26,9 @@
 //     sender's from-name ("another session" when unknown), `text` the body without the wrapper tag or
 //     the harness note after it. The same sender + body seen again (queued, then delivered) is shown once.
 //     Task notifications and system reminders are still never shown.
+//   - k235: an in-process teammate message (a plain user row: "Another Claude session sent a message:" +
+//     <teammate-message teammate_id=…> tags) is never a user message: each tag is a `peer` message (see
+//     teammatesOf); protocol JSON bodies show only an idle_notification's `result`.
 //   - AskUserQuestion is a `question`, TodoWrite a `todo`, a base64 image an `attachment`.
 //   - ids are `<record uuid>:<content index>`, so reading the file again gives the same ids.
 //
@@ -124,6 +127,38 @@ function peerOf(rec) {
   return { from: from || PEER_FALLBACK, text };
 }
 
+// k235: an in-process teammate (agent-team) message. Claude Code writes it as a plain user row (no peer
+// origin, not meta): "Another Claude session sent a message:" + one or more <teammate-message> tags + a
+// harness note. Such a row is never a user message: each tag is a peer {from, text}; an idle_notification
+// JSON body is its `result` (none: nothing), any other protocol JSON body (shutdown_request…) is nothing.
+// -> [{i, from, text}] (i = the tag's index in the row), or null when the row is not a teammate row.
+const TEAMMATE_LEAD = 'Another Claude session sent a message:';
+const TEAMMATE_TAG_RE = /<teammate-message\b([^>]*)>([\s\S]*?)<\/teammate-message>/g;
+function teammatesOf(rec) {
+  if (!rec || rec.type !== 'user' || rec.isSidechain || (rec.origin && rec.origin.kind === 'peer')) return null;
+  const c = rec.message && rec.message.content;
+  const raw = typeof c === 'string' ? c : Array.isArray(c) ? c.map((b) => (b && b.type === 'text' && typeof b.text === 'string' ? b.text : '')).join('\n') : '';
+  if (!raw.trimStart().startsWith(TEAMMATE_LEAD) || !raw.includes('<teammate-message')) return null;
+  const out = [];
+  let m;
+  let i = 0;
+  TEAMMATE_TAG_RE.lastIndex = 0;
+  while ((m = TEAMMATE_TAG_RE.exec(raw))) {
+    const k = i++;
+    const n = /\bteammate_id="([^"]*)"/.exec(m[1]);
+    let text = m[2].replace(/\uFFFC/g, '').trim();
+    if (text.startsWith('{') && text.endsWith('}')) {
+      let j = null;
+      try { j = JSON.parse(text); } catch (_) { j = null; }
+      if (j && typeof j === 'object' && typeof j.type === 'string') {
+        text = j.type === 'idle_notification' && typeof j.result === 'string' ? j.result.trim() : '';
+      }
+    }
+    if (text) out.push({ i: k, from: (n && n[1].trim()) || PEER_FALLBACK, text });
+  }
+  return out;
+}
+
 const isSkippedText = (t) => !t.trim() || t.startsWith('<') || t.startsWith('Base directory for this skill');
 
 // Image blocks that count as attachments, in order. One rule for the reader, the tail and the scans.
@@ -201,6 +236,8 @@ class Normaliser {
       return changed;
     }
     if (rec.type !== 'user' && rec.type !== 'assistant') return changed;
+    const mates = teammatesOf(rec);
+    if (mates) { this.teammates(off, rec, mates, changed); return changed; }
     const parsed = Date.parse(rec.timestamp);
     const ts = Number.isNaN(parsed) ? this.lastTs : parsed;
     this.lastTs = ts;
@@ -246,6 +283,20 @@ class Normaliser {
     this.peers.add(key);
     this.add({ id: `${rec.uuid || `@${off}`}:0`, ts, kind: 'peer', from: p.from, text: p.text }, off, changed);
     return true;
+  }
+
+  // k235: each <teammate-message> of a teammate row is a peer message, id `<uuid>:t<tag index>`. Same
+  // sender + body seen again (a summary message, then the idle_notification carrying it) is shown once.
+  teammates(off, rec, mates, changed) {
+    const parsed = Date.parse(rec.timestamp);
+    const ts = Number.isNaN(parsed) ? this.lastTs : parsed;
+    this.lastTs = ts;
+    for (const p of mates) {
+      const key = `${p.from}\u0000${p.text}`;
+      if (this.peers.has(key)) continue;
+      this.peers.add(key);
+      this.add({ id: `${rec.uuid || `@${off}`}:t${p.i}`, ts, kind: 'peer', from: p.from, text: p.text }, off, changed);
+    }
   }
 
   // D55: a human message queued while a turn ran (Claude Code's queued_command attachment).
@@ -670,4 +721,4 @@ async function* tailThread(p, fromOffset, opts = {}) {
 }
 
 module.exports = {
-  peerOf, readThread, tailThread, readAttachment, uploadRefs, BadCursorError, AGENT_ID_RE };
+  peerOf, teammatesOf, readThread, tailThread, readAttachment, uploadRefs, BadCursorError, AGENT_ID_RE };
