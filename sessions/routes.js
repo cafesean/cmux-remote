@@ -325,12 +325,12 @@ function createSessionRoutes(deps) {
     const be = tab.tmuxPane ? 'tmux' : backend;
     // A11: title never comes from a process/wrapper name (cswap, zsh...); see sessions/titles.js.
     let tmuxName = tab.tmuxPane ? tab.title : null;
-    if (!tmuxName && d.procSnapshot) { try { tmuxName = procs.tmuxNameFor(await d.procSnapshot(), js); } catch (_) { tmuxName = null; } }
+    if (!tmuxName && d.procSnapshot) { try { tmuxName = procs.tmuxNameFor(await timed(d, 'rows.snap', () => d.procSnapshot()), js); } catch (_) { tmuxName = null; } }
     keys.tmuxName = tmuxName;
     // D280: the tmux panes of the session this tab shows, so hook events with no surface id find it.
     if (tmuxName && d.procSnapshot) {
       try {
-        const snap = await d.procSnapshot();
+        const snap = await timed(d, 'rows.snap', () => d.procSnapshot());
         const sess = ((snap && snap.sessions) || []).filter((x) => x.name === tmuxName && (!tab.tmuxSocket || x.socket === tab.tmuxSocket));
         if (sess.length === 1) js.tmuxPanes = new Set(sess[0].panes.map((p) => `${sess[0].socket}|${p.id}`));
       } catch (_) { /* no snapshot: events with a surface id still match */ }
@@ -364,12 +364,12 @@ function createSessionRoutes(deps) {
     if (userName) s.userNamed = true;
     s.title = titleOf('', s.kind === 'terminal');
     if (s.kind !== 'claude' || !join) return { session: s, join: s.kind === 'codex' ? join : null };
-    const o = await safeOpen(join.path);
+    const o = await timed(d, 'rows.open', () => safeOpen(join.path));
     if (!o) return { session: s, join: null };
     s.lastActivity = Math.floor(o.st.mtimeMs);
     let thread = null;
     try { thread = await timed(d, 'rows.thread', () => readThread(join.path, { limit: LIMITS.statusTailMsgs, sessionId: id, fs: shim(o.fh) })); } catch (_) { thread = null; }
-    const o2 = await safeOpen(join.path);
+    const o2 = await timed(d, 'rows.open', () => safeOpen(join.path));
     const cu = o2 ? await timed(d, 'rows.usage', () => contextUsage(join.path, { fs: shim(o2.fh) })) : null;
     s.title = titleOf(thread && thread.title, false);
     if (thread && thread.color) s.color = thread.color;   // D130: Claude Code /color; omitted when none
@@ -377,7 +377,7 @@ function createSessionRoutes(deps) {
     const tail = lastMsgs[lastMsgs.length - 1];
     const running = tail && tail.kind === 'tools' ? (tail.items || []).filter((t) => t.status === 'running').pop() : null;
     const st = statusFor({
-      lastMsgs, events: await timed(d, 'rows.events', () => sessionEvents(d, join.sessionId)), marker: await readMarker(join.sessionId),
+      lastMsgs, events: await timed(d, 'rows.events', () => sessionEvents(d, join.sessionId)), marker: await timed(d, 'rows.marker', () => readMarker(join.sessionId)),
       toolRunning: running || false, surfaceId: tab.id, unread: unread == null ? true : unread,
       usage: cu && cu.usage, model: cu && cu.model, now: d.now(),
     });
@@ -393,11 +393,20 @@ function createSessionRoutes(deps) {
     await timed(d, 'rows.statusline', () => addStatusLine(s, join, tab, d));
     if (choice.WAITING.has(s.status)) {
       try {
-        const c = await choices.choiceFor({ status: s.status, lastMsgs, surface: tab.id, screen: true, fresh: !!d.freshChoice });
+        const c = await timed(d, 'rows.choice', () => choices.choiceFor({ status: s.status, lastMsgs, surface: tab.id, screen: true, fresh: !!d.freshChoice }));
         if (c) s.choice = c;
       } catch (_) { /* optional */ }
     }
     return { session: s, join };
+  }
+  // k263b: run fn over items, at most `limit` at once; a free slot takes the next item at once, so a slow
+  // item holds only its own slot (batches of Promise.all held the whole batch). Results keep item order.
+  async function pool(items, limit, fn) {
+    const out = new Array(items.length);
+    let next = 0;
+    const worker = async () => { while (next < items.length) { const i = next++; out[i] = await fn(items[i], i); } };
+    await Promise.all(Array.from({ length: Math.min(limit, items.length) }, worker));
+    return out;
   }
   // k254: per-build step timing. d.steps exists only inside a list build; single-row reads time nothing.
   async function timed(d, name, fn) {
@@ -557,10 +566,7 @@ function createSessionRoutes(deps) {
     const results = [];
     steps.describe = 0;
     await timed(d, 'describe', async () => {
-      for (let i = 0; i < tabs.length; i += LIMITS.listConcurrency) {
-        const part = await Promise.all(tabs.slice(i, i + LIMITS.listConcurrency).map((e) => describe(e, d, unreadOf(e))));
-        results.push(...part);
-      }
+      results.push(...await pool(tabs, LIMITS.listConcurrency, (e) => describe(e, d, unreadOf(e))));
     });
     // D299 (Bridge 0.3.4, mini: a worker row vanished for 4-40 s, folded into the CHIEF pane in the same
     // cwd): a cwd-fallback join is the newest transcript in the cwd's project dir, which with two claude
@@ -576,14 +582,12 @@ function createSessionRoutes(deps) {
     if (redo.length) {
       const t = Date.now();
       const dx = { ...d, excludeSessionIds: new Set(claimed.keys()) };
-      for (let i = 0; i < redo.length; i += LIMITS.listConcurrency) {
-        await Promise.all(redo.slice(i, i + LIMITS.listConcurrency).map(async (ri) => {
-          const e = tabs[ri];
-          const prev = memoBefore.get(e.tab.id);   // this build's first pass remembered the stolen join
-          if (prev) kindMemo.set(e.tab.id, prev); else kindMemo.delete(e.tab.id);
-          results[ri] = await describe(e, dx, unreadOf(e));
-        }));
-      }
+      await pool(redo, LIMITS.listConcurrency, async (ri) => {
+        const e = tabs[ri];
+        const prev = memoBefore.get(e.tab.id);   // this build's first pass remembered the stolen join
+        if (prev) kindMemo.set(e.tab.id, prev); else kindMemo.delete(e.tab.id);
+        results[ri] = await describe(e, dx, unreadOf(e));
+      });
       steps.redo = Date.now() - t;
     }
     // A11: one claude transcript session is one list row. A tmux session shown by a cmux surface
