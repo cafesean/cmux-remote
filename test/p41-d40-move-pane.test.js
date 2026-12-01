@@ -161,3 +161,38 @@ test('a later tab refused -> 502 names what moved and what stayed; no more calls
   assert.equal(r.json.rolledBack, false);
   assert.equal(calls().length, 3);
 });
+
+// k244: every pane write logs exactly one line (route, result, status, total ms; move-pane adds step ms),
+// with no pane/surface/workspace ids and no payload text.
+const writeLines = () => bridge.stdout().split('\n').filter((l) => l.includes('pane-write '));
+const waitLines = async (n) => {
+  for (let i = 0; i < 50 && writeLines().length < n; i++) await new Promise((r) => setTimeout(r, 20));
+  return writeLines();
+};
+const settle = async () => {   // earlier tests' lines can still be in the child's stdout pipe
+  let n = -1;
+  while (n !== writeLines().length) { n = writeLines().length; await new Promise((r) => setTimeout(r, 150)); }
+  return n;
+};
+test('k244: one pane-write log line per request with route, result and ms', async () => {
+  const before = await settle();
+  assert.equal((await post(ok)).status, 200);
+  let lines = (await waitLines(before + 1)).slice(before);
+  assert.equal(lines.length, 1, lines.join('\n'));
+  assert.match(lines[0], /pane-write \/cmux\/move-pane result=ok status=200 ms=\d+ steps=loadTree:\d+,move-surface:\d+,drag-surface-to-split:\d+,move-surface:\d+,move-surface:\d+,answer:\d+$/);
+  for (const id of [WS, P1, P2, A, B, C]) assert.ok(!lines[0].includes(id), 'no ids in the line');
+
+  const b2 = await settle();
+  assert.equal((await post({ ...ok, edge: 'center' })).json.error, 'bad_edge');
+  await waitLines(b2 + 1);
+  lines = writeLines().slice(b2, (await settle()));
+  assert.equal(lines.length, 1, lines.join('\n'));
+  assert.match(lines[0], /pane-write \/cmux\/move-pane result=bad_edge status=400 ms=\d+$/);
+
+  const b3 = await settle();
+  await fetch(bridge.base + '/cmux/equalize', { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ workspace: WS }) }).then((r) => r.text());
+  await waitLines(b3 + 1);
+  lines = writeLines().slice(b3, (await settle()));
+  assert.equal(lines.length, 1, lines.join('\n'));
+  assert.match(lines[0], /pane-write \/cmux\/equalize result=\w+ status=\d{3} ms=\d+/);
+});

@@ -134,6 +134,43 @@ const BROWSER_KEYMAP = { enter: 'Enter', backspace: 'Backspace', tab: 'Tab', esc
 const CMUX_GRID_MAX_ROWS = 2000;   // scrollback + viewport rows to mirror (was 300 — the scroll-history ceiling)
 const CMUX_SCROLLBACK_MAX = 5000;  // hard cap for on-demand history paging
 
+// k244: one log line per pane write request: route, result (ok / the answer's error code), HTTP status,
+// total ms and, where a handler records them (move-pane), the ms of each step. A dropped tunnel
+// connection otherwise leaves no trace that a write ever reached the Bridge. No ids, no payload text:
+// the error code is cut to [a-z0-9_] and the route is the fixed path.
+const PANE_WRITE_ROUTES = new Set([
+  '/cmux/new-pane', '/cmux/split-off', '/cmux/drop-surface', '/cmux/move-pane', '/cmux/move-to-workspace',
+  '/cmux/close-pane', '/cmux/focus-pane', '/cmux/focus-surface', '/cmux/resize-pane', '/cmux/equalize',
+]);
+const paneWriteSteps = new WeakMap();
+function logPaneWrite(route, res) {
+  const t0 = Date.now(), steps = [];
+  paneWriteSteps.set(res, steps);
+  let code = null, done = false;
+  const end = res.end;
+  res.end = function (chunk, ...rest) {
+    if (chunk && code === null) {
+      try { const j = JSON.parse(String(chunk)); if (j && typeof j.error === 'string') code = j.error; } catch (_) {}
+    }
+    return end.call(this, chunk, ...rest);
+  };
+  const line = (gone) => {
+    if (done) return;
+    done = true;
+    const err = code && String(code).toLowerCase().replace(/[^a-z0-9_]/g, '').slice(0, 40);
+    const result = gone ? 'client_gone' : res.statusCode < 400 ? 'ok' : (err || `http_${res.statusCode}`);
+    const st = steps.length ? ' steps=' + steps.map(([n, ms]) => `${n}:${ms}`).join(',') : '';
+    console.log(`pane-write ${route} result=${result} status=${res.statusCode} ms=${Date.now() - t0}${st}`);
+  };
+  res.on('finish', () => line(false));
+  res.on('close', () => line(!res.writableFinished));
+}
+/** Record one step's ms for this request's pane-write log line (no-op for other requests). */
+async function timedStep(res, name, fn) {
+  const t = Date.now();
+  try { return await fn(); } finally { const st = paneWriteSteps.get(res); if (st) st.push([name, Date.now() - t]); }
+}
+
 function send(res, code, obj) {
   res.writeHead(code, {
     'content-type': 'application/json',
@@ -1879,7 +1916,7 @@ async function movePane(res, b) {
   const workspace = String(b.workspace || '');
   if (!WORKSPACE_RE.test(workspace)) return send(res, 400, { error: 'bad_workspace' });
 
-  const tree = await loadTree();
+  const tree = await timedStep(res, 'loadTree', () => loadTree());
   if (!tree) return send(res, 502, { error: 'cmux_failed', detail: 'tree unavailable' });
   const ws = tree.find((w) => w.id === workspace || w.ref === workspace);
   const find = (ref) => ws && (ws.panes || []).find((pn) => pn.id === ref || pn.ref === ref);
@@ -1891,8 +1928,8 @@ async function movePane(res, b) {
   const active = tabs.includes(src.selected) ? src.selected : null;
   const order = tabs.filter((t) => t !== active).concat(active ? [active] : []);
   const moved = [];
-  const call = (args) => new Promise((resolve) =>
-    cmux(args, (err, stdout, stderr) => resolve(err ? String(stderr || err.message || 'failed') : null), 15000));
+  const call = (args) => timedStep(res, args[0], () => new Promise((resolve) =>
+    cmux(args, (err, stdout, stderr) => resolve(err ? String(stderr || err.message || 'failed') : null), 15000)));
   const fail = (detail, extra) => send(res, 502, Object.assign({
     error: 'cmux_failed', detail: String(detail || '').slice(0, 400),
     moved: moved.slice(), remaining: tabs.filter((t) => !moved.includes(t)),
@@ -1923,7 +1960,7 @@ async function movePane(res, b) {
     if (e) return fail(e, { rolledBack: false });
     moved.push(sf);
   }
-  const [workspaces, layout] = await Promise.all([treePayload(), layoutPayload(workspace)]);
+  const [workspaces, layout] = await timedStep(res, 'answer', () => Promise.all([treePayload(), layoutPayload(workspace)]));
   send(res, 200, { ok: true, moved, workspaces: workspaces || [], layout });
 }
 
@@ -3178,6 +3215,7 @@ function dispatchCmux(req, res, u) {
   if (p === '/cmux/orphans' || p === '/cmux/orphans/close') return cmuxOrphans(req, res, p);
   if (req.method === 'POST' && p === '/cmux/rename-workspace') return cmuxRenameWorkspace(req, res);
   if (req.method === 'POST' && p === '/cmux/close-workspace') return cmuxCloseWorkspace(req, res);
+  if (req.method === 'POST' && PANE_WRITE_ROUTES.has(p)) logPaneWrite(p, res);   // k244
   if (req.method === 'POST' && p === '/cmux/new-pane') return cmuxNewPane(req, res);
   if (req.method === 'POST' && p === '/cmux/split-off') return cmuxSplitOff(req, res);
   if (req.method === 'POST' && p === '/cmux/drop-surface') return cmuxDropSurface(req, res);
