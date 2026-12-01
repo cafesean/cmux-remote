@@ -340,9 +340,9 @@ function createSessionRoutes(deps) {
       workspaceTitle: ws.title || ws.ref, surfaceRef: tab.ref || tab.id, tabTitle: tab.title });
     s.title = titleOf('', true);
     let join = null;
-    try { join = await transcriptFor(js, d); } catch (_) { join = null; }
+    try { join = await timed(d, 'rows.join', () => transcriptFor(js, d)); } catch (_) { join = null; }
     let fg = null;
-    try { fg = await foregroundCommand(js, be, d); } catch (_) { fg = null; }
+    try { fg = await timed(d, 'rows.fg', () => foregroundCommand(js, be, d)); } catch (_) { fg = null; }
     s.kind = detectKind({ surfaceType: tab.type, foregroundCmd: fg, transcriptPath: join && join.path });
     // D279 (panes flipped between terminal format and agent format): on a slow cmux the
     // agent probe can come back empty (no process match, no recent hook event, no transcript join). That is
@@ -368,16 +368,16 @@ function createSessionRoutes(deps) {
     if (!o) return { session: s, join: null };
     s.lastActivity = Math.floor(o.st.mtimeMs);
     let thread = null;
-    try { thread = await readThread(join.path, { limit: LIMITS.statusTailMsgs, sessionId: id, fs: shim(o.fh) }); } catch (_) { thread = null; }
+    try { thread = await timed(d, 'rows.thread', () => readThread(join.path, { limit: LIMITS.statusTailMsgs, sessionId: id, fs: shim(o.fh) })); } catch (_) { thread = null; }
     const o2 = await safeOpen(join.path);
-    const cu = o2 ? await contextUsage(join.path, { fs: shim(o2.fh) }) : null;
+    const cu = o2 ? await timed(d, 'rows.usage', () => contextUsage(join.path, { fs: shim(o2.fh) })) : null;
     s.title = titleOf(thread && thread.title, false);
     if (thread && thread.color) s.color = thread.color;   // D130: Claude Code /color; omitted when none
     const lastMsgs = thread ? thread.messages : [];
     const tail = lastMsgs[lastMsgs.length - 1];
     const running = tail && tail.kind === 'tools' ? (tail.items || []).filter((t) => t.status === 'running').pop() : null;
     const st = statusFor({
-      lastMsgs, events: await sessionEvents(d, join.sessionId), marker: await readMarker(join.sessionId),
+      lastMsgs, events: await timed(d, 'rows.events', () => sessionEvents(d, join.sessionId)), marker: await readMarker(join.sessionId),
       toolRunning: running || false, surfaceId: tab.id, unread: unread == null ? true : unread,
       usage: cu && cu.usage, model: cu && cu.model, now: d.now(),
     });
@@ -389,8 +389,8 @@ function createSessionRoutes(deps) {
     if (cu && cu.model) s.model = cu.model;
     if (cu && cu.at) s.modelAt = cu.at;   // D145: last model response (prompt-cache age); lastActivity stays file mtime
     if (st.contextPct !== undefined) s.contextPct = st.contextPct;
-    s.subagents = await subagents.countSubagents(join.path, { home, now: d.now() });
-    await addStatusLine(s, join, tab, d);
+    s.subagents = await timed(d, 'rows.subagents', () => subagents.countSubagents(join.path, { home, now: d.now() }));
+    await timed(d, 'rows.statusline', () => addStatusLine(s, join, tab, d));
     if (choice.WAITING.has(s.status)) {
       try {
         const c = await choices.choiceFor({ status: s.status, lastMsgs, surface: tab.id, screen: true, fresh: !!d.freshChoice });
@@ -398,6 +398,12 @@ function createSessionRoutes(deps) {
       } catch (_) { /* optional */ }
     }
     return { session: s, join };
+  }
+  // k254: per-build step timing. d.steps exists only inside a list build; single-row reads time nothing.
+  async function timed(d, name, fn) {
+    if (!d || !d.steps) return fn();
+    const t = Date.now();
+    try { return await fn(); } finally { d.steps[name] = (d.steps[name] || 0) + (Date.now() - t); }
   }
   const nameStore = deps.nameStore || names.createNameStore({ home, limits: LIMITS });
   const nameKey = (join, tab) => (join && join.sessionId) || tab.id;
@@ -520,21 +526,39 @@ function createSessionRoutes(deps) {
     }
   }
 
+  // k254: ONE bridge log line per build: `list-build ms=<total> steps=<name:ms,...> sessions=<n> ok|fail`.
+  // tree/private/unread/describe/redo/lineage/screen are wall time; rows.* are summed over every row
+  // (rows run listConcurrency at once, so a rows.* sum can exceed the build's total).
+  const log = deps.log || ((line) => console.log(line));
   async function buildList() {
+    const t0 = Date.now();
+    const steps = {};
+    let r = null;
+    try { r = await buildListTimed(steps); return r; } finally {
+      const n = r && r.body && Array.isArray(r.body.sessions) ? r.body.sessions.length : 0;
+      const list = Object.entries(steps).map(([k, v]) => `${k}:${v}`).join(',');
+      try { log(`list-build ms=${Date.now() - t0} steps=${list} sessions=${n} ${r && r.code === 200 ? 'ok' : 'fail'}`); } catch (_) { /* logging never fails a build */ }
+    }
+  }
+  async function buildListTimed(steps) {
     const d = requestDeps();
-    const all = await treeTabs(d.procSnapshot);
+    d.steps = steps;
+    const all = await timed(d, 'tree', () => treeTabs(d.procSnapshot));
     if (!all) return { code: 502, body: { error: 'cmux_failed' } };
-    const isPriv = await privateCheck(all.map((e) => e.tab.id));
+    const isPriv = await timed(d, 'private', () => privateCheck(all.map((e) => e.tab.id)));
     const tabs = all.filter((e) => !isPriv(e.tab.id));
     let by = null;
-    try { by = await unreadBySurface(); } catch (_) { by = null; }
+    try { by = await timed(d, 'unread', () => unreadBySurface()); } catch (_) { by = null; }
     const memoBefore = new Map(kindMemo);   // D299: what each pane remembered before this build
     const unreadOf = (e) => (by ? by.has(String(e.tab.id).toUpperCase()) : null);
     const results = [];
-    for (let i = 0; i < tabs.length; i += LIMITS.listConcurrency) {
-      const part = await Promise.all(tabs.slice(i, i + LIMITS.listConcurrency).map((e) => describe(e, d, unreadOf(e))));
-      results.push(...part);
-    }
+    steps.describe = 0;
+    await timed(d, 'describe', async () => {
+      for (let i = 0; i < tabs.length; i += LIMITS.listConcurrency) {
+        const part = await Promise.all(tabs.slice(i, i + LIMITS.listConcurrency).map((e) => describe(e, d, unreadOf(e))));
+        results.push(...part);
+      }
+    });
     // D299 (Bridge 0.3.4, mini: a worker row vanished for 4-40 s, folded into the CHIEF pane in the same
     // cwd): a cwd-fallback join is the newest transcript in the cwd's project dir, which with two claude
     // panes there can be the OTHER pane's session. A session a pane holds by its own process or hook event
@@ -547,6 +571,7 @@ function createSessionRoutes(deps) {
       if (r.join && r.join.via === 'cwd' && claimed.has(r.join.sessionId) && claimed.get(r.join.sessionId) !== i) redo.push(i);
     });
     if (redo.length) {
+      const t = Date.now();
       const dx = { ...d, excludeSessionIds: new Set(claimed.keys()) };
       for (let i = 0; i < redo.length; i += LIMITS.listConcurrency) {
         await Promise.all(redo.slice(i, i + LIMITS.listConcurrency).map(async (ri) => {
@@ -556,6 +581,7 @@ function createSessionRoutes(deps) {
           results[ri] = await describe(e, dx, unreadOf(e));
         }));
       }
+      steps.redo = Date.now() - t;
     }
     // A11: one claude transcript session is one list row. A tmux session shown by a cmux surface
     // (attach client) can also surface as a tmux-only orphan; it folds into the cmux surface entry (it
@@ -582,7 +608,7 @@ function createSessionRoutes(deps) {
       }
     }
     const kept = results.filter((r) => !folded.has(r));
-    await enrichLineage(kept);
+    await timed(d, 'lineage', () => enrichLineage(kept));
     const sessions = kept.map((r) => r.session);
     const claims = new Map();
     results.forEach((r, i) => { if (r.join && r.join.via !== 'cwd' && !claims.has(r.join.sessionId)) claims.set(r.join.sessionId, tabs[i].tab.id); });
@@ -592,7 +618,7 @@ function createSessionRoutes(deps) {
     lastAmbiguous = new Set([...codexByRollout].filter(([, n]) => n > 1).map(([sid]) => sid));
     // p41 D189 (additive): Remote Desktop TCC setup status, so the app can say "needs setup on this Mac".
     let screen = null;
-    if (deps.screenStatus) { try { screen = await deps.screenStatus(); } catch (_) { screen = null; } }
+    if (deps.screenStatus) { try { screen = await timed(d, 'screen', () => deps.screenStatus()); } catch (_) { screen = null; } }
     return { code: 200, body: { machineId, sessions, ...(screen ? { screen } : {}) } };
   }
 

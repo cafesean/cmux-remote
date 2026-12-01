@@ -44,6 +44,12 @@ const TMUX_TIMEOUT = 3000;
 // k235: how far into a transcript the entrypoint is looked for. A headless prompt can be ~120 KB, and the
 // entrypoint key sits after `message` in a user row.
 const HEADLESS_HEAD_MAX = 1024 * 1024;
+// k254 (LIMITS.md rows): the first head window read for the entrypoint. A row that names it within this
+// window decides the file with no 1 MB read; only a first row longer than this reads HEADLESS_HEAD_MAX.
+const HEADLESS_HEAD_FIRST = 64 * 1024;
+// k254: most UNCACHED transcript heads one cwd join reads (newest first). A dir holding thousands of
+// headless runs costs this many reads per resolve until every head is cached; the join waits a resolve or two.
+const CWD_HEAD_READS_MAX = 64;
 
 const slugOf = (cwd) => String(cwd).replace(/[^A-Za-z0-9]/g, '-');
 const isCodexPath = (p) => /[\\/]\.codex[\\/]sessions[\\/]/.test(String(p));
@@ -149,24 +155,42 @@ async function mtimeOf(fs, p) { try { return (await fs.stat(p)).mtimeMs; } catch
 // none within HEADLESS_HEAD_MAX (decided: never read again), null while undecided (read again only when
 // the file's mtime changes). One cache per injected fs.
 const ENTRY_CACHE = new WeakMap();
-const ENTRY_CACHE_MAX = 2000;
-async function entrypointOf(fs, p, mtime) {
+// k254: was 2000. A project dir with more transcripts than that (a Mac with 4341 headless claude-mem runs)
+// evicted every entry within one pass, so every list build re-read every head (~200 MB). An entry is a path
+// plus two scalars (~200 B), so 20000 is a few MB.
+const ENTRY_CACHE_MAX = 20000;
+// The entrypoint named by a whole row of `text` (a cut last line is not read when `full`), else null.
+function entryIn(text, full) {
+  const lines = text.split('\n');
+  const whole = full ? lines.length - 1 : lines.length;
+  for (let i = 0; i < whole; i++) {
+    if (lines[i].indexOf('"entrypoint"') < 0) continue;
+    try { const r = JSON.parse(lines[i]); if (r && typeof r.entrypoint === 'string') return r.entrypoint; } catch (_) { /* torn */ }
+  }
+  return null;
+}
+// A head that filled its window (a split multi-byte char at the cut decodes to U+FFFD: allow 4 bytes).
+const filled = (text, n) => Buffer.byteLength(text, 'utf8') >= n - 4;
+// budget (k254): { left } uncached reads this resolve may still spend; undefined when spent (undecided).
+async function entrypointOf(fs, p, mtime, budget) {
   if (typeof fs.head !== 'function') return null;
   let cache = ENTRY_CACHE.get(fs);
   if (!cache) { cache = new Map(); ENTRY_CACHE.set(fs, cache); }
   const hit = cache.get(p);
   if (hit && (hit.entry !== null || hit.mtime === mtime)) return hit.entry || null;
-  let text = null;
-  try { text = await fs.head(p, HEADLESS_HEAD_MAX); } catch (_) { text = null; }
+  if (budget) { if (budget.left <= 0) return undefined; budget.left--; }
   let entry = null;
+  let text = null;
+  try { text = await fs.head(p, HEADLESS_HEAD_FIRST); } catch (_) { text = null; }
   if (typeof text === 'string') {
-    const lines = text.split('\n');
-    const whole = text.length >= HEADLESS_HEAD_MAX ? lines.length - 1 : lines.length;   // a cut last line is not read
-    for (let i = 0; i < whole && entry === null; i++) {
-      if (lines[i].indexOf('"entrypoint"') < 0) continue;
-      try { const r = JSON.parse(lines[i]); if (r && typeof r.entrypoint === 'string') entry = r.entrypoint; } catch (_) { /* torn */ }
+    entry = entryIn(text, filled(text, HEADLESS_HEAD_FIRST));
+    if (entry === null && filled(text, HEADLESS_HEAD_FIRST)) {   // k254: only now the full k235 window
+      try { text = await fs.head(p, HEADLESS_HEAD_MAX); } catch (_) { text = null; }
+      if (typeof text === 'string') {
+        entry = entryIn(text, filled(text, HEADLESS_HEAD_MAX));
+        if (entry === null && filled(text, HEADLESS_HEAD_MAX)) entry = '';
+      }
     }
-    if (entry === null && text.length >= HEADLESS_HEAD_MAX) entry = '';
   }
   if (cache.size >= ENTRY_CACHE_MAX) cache.delete(cache.keys().next().value);
   cache.set(p, { mtime, entry });
@@ -182,7 +206,9 @@ async function claudeByCwd(cwd, since, deps) {
   // ~/.claude plus every `cswap run` account dir; the newest matching transcript across them wins.
   const dirs = [path.join(home, '.claude', 'projects', slugOf(cwd))];
   for (const r of await swapRoots(home, fs)) dirs.push(path.join(r, slugOf(cwd)));
-  let best = null;
+  // k254: newest first, and the first non-headless one wins, so a dir of thousands of headless runs is not
+  // head-read file by file on every resolve; at most CWD_HEAD_READS_MAX uncached heads per resolve.
+  const cands = [];
   for (const dir of dirs) {
     for (const name of await list(fs, dir)) {
       if (!name.endsWith('.jsonl') || name.startsWith('agent-')) continue;   // agent-*: sub-agent side threads
@@ -190,15 +216,43 @@ async function claudeByCwd(cwd, since, deps) {
       if (excluded(deps, sessionId)) continue;   // D299: another pane holds it
       const p = path.join(dir, name);
       const mtime = await mtimeOf(fs, p);
-      if (mtime < since || (best && mtime <= best.mtime)) continue;
-      if (await isHeadless(fs, p, mtime)) continue;   // k235: a headless claude -p run is never the pane's thread
-      best = { kind: 'claude', path: p, sessionId, mtime };
+      if (mtime < since) continue;
+      cands.push({ kind: 'claude', path: p, sessionId, mtime });
     }
   }
-  return best;
+  cands.sort((a, b) => b.mtime - a.mtime);   // stable: equal mtimes keep listing order (the old first-wins)
+  const budget = { left: CWD_HEAD_READS_MAX };
+  for (const c of cands) {
+    const e = await entrypointOf(fs, c.path, c.mtime, budget);
+    if (e === undefined) return null;          // budget spent before a decision: no join this resolve
+    if (e === 'sdk-cli') continue;             // k235: a headless claude -p run is never the pane's thread
+    return c;
+  }
+  return null;
 }
 
 const desc = (a) => a.slice().sort().reverse();
+
+// k254: rollout path -> {mtime, meta}. The first line (session_meta) is written once at start, so a parsed
+// one is kept for good; an unparsed one (not written yet, or longer than the 64 KB read) is read again only
+// when the file's mtime changes. Without it every cwd join re-read up to MAX_CODEX_CANDIDATES first lines.
+const CODEX_META_CACHE = new WeakMap();
+const CODEX_META_CACHE_MAX = 20000;   // ~200 B an entry: a few MB
+async function codexMetaOf(fs, p, mtime) {
+  let cache = CODEX_META_CACHE.get(fs);
+  if (!cache) { cache = new Map(); CODEX_META_CACHE.set(fs, cache); }
+  const hit = cache.get(p);
+  if (hit && (hit.meta || hit.mtime === mtime)) return hit.meta;
+  let meta = null;
+  try {
+    const r = JSON.parse(await fs.firstLine(p));
+    const pl = r && r.payload;
+    meta = { payload: pl ? { cwd: pl.cwd, id: pl.id } : null };   // only what the join reads is kept
+  } catch (_) { meta = null; }
+  if (cache.size >= CODEX_META_CACHE_MAX) cache.delete(cache.keys().next().value);
+  cache.set(p, { mtime, meta });
+  return meta;
+}
 
 async function codexByCwd(cwd, since, deps) {
   const fs = deps.fs || defaultFs;
@@ -214,8 +268,8 @@ async function codexByCwd(cwd, since, deps) {
           const p = path.join(dayDir, name);
           const mtime = await mtimeOf(fs, p);
           if (mtime < since) continue;
-          let meta = null;
-          try { meta = JSON.parse(await fs.firstLine(p)); } catch (_) { continue; }
+          const meta = await codexMetaOf(fs, p, mtime);
+          if (!meta) continue;
           const pl = meta && meta.payload;
           if (pl && pl.cwd === cwd && pl.id && !excluded(deps, String(pl.id))) return { kind: 'codex', path: p, sessionId: String(pl.id), mtime };
         }
@@ -301,4 +355,6 @@ function watchJoin(surface, onChange, deps) {
   return function stop() { stopped = true; stopTimer(timer); };
 }
 
-module.exports = { SWAP, transcriptFor, watchJoin, isAllowedTranscriptPath, WATCH_POLL_MS };
+const LIMITS = { headlessHeadMax: HEADLESS_HEAD_MAX, headlessHeadFirst: HEADLESS_HEAD_FIRST, cwdHeadReadsMax: CWD_HEAD_READS_MAX, entryCacheMax: ENTRY_CACHE_MAX, codexMetaCacheMax: CODEX_META_CACHE_MAX };
+
+module.exports = { SWAP, LIMITS, transcriptFor, watchJoin, isAllowedTranscriptPath, WATCH_POLL_MS };

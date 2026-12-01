@@ -61,7 +61,8 @@ test('k235 case 2: the sdk-cli transcript keeps growing (newer every poll) -> ne
     const j = await transcriptFor(SURFACE, deps(fs, [sideEvent(NOW + i * 1000)], { agentFor }));
     assert.strictEqual(j.path, CLI, `poll ${i}`);
   }
-  assert.strictEqual(fs.reads[SDK], 1);
+  // k254: decided on the first poll and never read again; a 200 KB first row takes the 64 KB window, then the 1 MB one.
+  assert.strictEqual(fs.reads[SDK], 2);
 });
 
 test('k235 a headless run is skipped by the cwd fallback too', async () => {
