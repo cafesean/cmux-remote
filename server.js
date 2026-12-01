@@ -86,11 +86,15 @@ let SERVER_SOCKET = '';
 try { SERVER_SOCKET = unixListen.socketSetting('SERVER_SOCKET', process.env, emptyShadowed); }
 catch (e) { console.error(`refusing to start: ${e.code}: ${e.detail}`); process.exit(1); }
 
+// k250: this Mac's machine id, `mac-` + the first 8 of the pairing server id (random, kept in the
+// server-id file next to devices.json), so it is the same across restarts and never a hostname.
+const LOCAL_MACHINE_ID = () => `mac-${String(pairing.serverId).slice(0, 8)}`;
 // Build the machine registry from env + optional config file. Later sources override earlier by id.
 function loadMachines() {
   const byId = new Map();
+  let envLocal = null;
   if (process.env.CMUX_MACHINE_URL) {
-    byId.set('default', {
+    byId.set('default', envLocal = {
       id: 'default',
       label: process.env.CMUX_MACHINE_LABEL || 'My Mac',
       baseUrl: process.env.CMUX_MACHINE_URL,
@@ -110,6 +114,15 @@ function loadMachines() {
       const j = JSON.parse(fs.readFileSync(process.env.CMUX_CONFIG, 'utf8'));
       if (j && Array.isArray(j.machines)) for (const m of j.machines) if (m && m.id) byId.set(m.id, m);
     } catch (_) { console.error(`CMUX_CONFIG (${process.env.CMUX_CONFIG}): unreadable / invalid JSON — ignored`); }
+  }
+  // k250: the CMUX_MACHINE_URL machine was 'default' on every Bridge, so an app merging several Bridges
+  // by machine id lost the second Mac. It now carries a stable per-Mac id (LOCAL_MACHINE_ID); 'default'
+  // stays an alias of it (machineById). A CMUX_MACHINES / CMUX_CONFIG row with id 'default' keeps it.
+  if (envLocal && byId.get('default') === envLocal && !byId.has(LOCAL_MACHINE_ID())) {
+    const id = LOCAL_MACHINE_ID();
+    const kept = [...byId];   // same slot: MACHINES[0] is the pick when a request names no machine
+    byId.clear();
+    for (const [k, m] of kept) if (k === 'default') byId.set(id, { ...m, id, aliasDefault: true }); else byId.set(k, m);
   }
   // p19: a `unix:<path>` baseUrl is a bridge on a UNIX socket. Its path gets the same rules as a
   // listener's, and its directory the same 0700/owner/ancestor check, before this server sends the
@@ -185,10 +198,12 @@ if (RADAR_ENABLED && SOCKET_MODE) {
 // (the native app sends session.machine) via the map lib/sessions-proxy.js learns. Callers that can
 // miss it await ensureMachine(id) first (readBody / handleApi below).
 // p42 R9: an omitted id selects the first machine the plan allows (the local one first); pure and sync.
-const findMachine = (id) => (id ? MACHINES.find((m) => m.id === id) || sessionsProxy.lookup(id) : (planPolicy ? visibleMachinesOrdered()[0] : MACHINES[0])) || null;
+// k250: a registry id, or 'default' for the CMUX_MACHINE_URL machine (its id before k250; saved pins keep it).
+const machineById = (id) => MACHINES.find((m) => m.id === id) || (id === 'default' ? MACHINES.find((m) => m.aliasDefault) : null) || null;
+const findMachine = (id) => (id ? machineById(id) || sessionsProxy.lookup(id) : (planPolicy ? visibleMachinesOrdered()[0] : MACHINES[0])) || null;
 const planAllowed = (m) => !planPolicy || !m || planPolicy.allowedMachines(machineOrder()).includes(m.id);
 const machinesRefusal = () => planPolicyLib.planLimit('machines');
-const ensureMachine = async (id) => { if (id && !MACHINES.some((m) => m.id === id)) await sessionsProxy.ensure(id); };
+const ensureMachine = async (id) => { if (id && !machineById(id)) await sessionsProxy.ensure(id); };
 
 // Cloudflare Access service-token headers, for machines reached over a named tunnel gated by CF Access.
 // Empty accessId/accessSecret → no headers (LAN / quick-tunnel machines).

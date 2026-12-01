@@ -177,7 +177,7 @@ test('real server: hello names the loopback machine, its package version, and ke
     assert.strictEqual(r.status, 200, r.text);
     assert.strictEqual(r.json.app, 'cmux-remote');
     assert.strictEqual(r.json.version, version);
-    assert.strictEqual(r.json.localMachine, 'default');
+    assert.match(r.json.localMachine, /^mac-[0-9a-f]{8}$/, 'k250: a per-Mac id, not \'default\'');
     assert.strictEqual(r.json.hasPublicUrl, false);
     assert.strictEqual(r.json.autoPair, false);
     assert.match(r.json.serverId, ID_RE);

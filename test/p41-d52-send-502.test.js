@@ -87,7 +87,7 @@ test('D52: send to a bridge that is restarting retries once, then 503 bridge_res
   const line = srv.stderr().split('\n').map((l) => l.replace(/^\d{4}-\d\d-\d\dT[\d:.]+Z /, '')).find((l) => l.startsWith('relay_fail '));
   const rec = JSON.parse(line.slice('relay_fail '.length));
   assert.equal(rec.path, '/cmux/send');
-  assert.equal(rec.machine, 'default');
+  assert.match(rec.machine, /^mac-[0-9a-f]{8}$/);   // k250: per-Mac id
   assert.equal(rec.cause, 'ECONNREFUSED');
   assert.equal(rec.attempts, 2);
   assert.equal(typeof rec.ms, 'number');

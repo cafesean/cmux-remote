@@ -101,7 +101,8 @@ test('D121 ids: format check and per machine + surface scope', () => {
 test('D121 route: the same sendId is typed once, also after a server restart', async (t) => {
   const up = await stubBridge();
   const file = tmpFile();
-  const env = { CMUX_MACHINE_URL: up.base, CMUX_MACHINE_SECRET: SECRET, PUSH_ENABLED: '0', SEND_IDS_FILE: file };
+  // k250: the machine id comes from the server-id file next to DEVICES_FILE, so a restart keeps that state too
+  const env = { CMUX_MACHINE_URL: up.base, CMUX_MACHINE_SECRET: SECRET, PUSH_ENABLED: '0', SEND_IDS_FILE: file, DEVICES_FILE: path.join(path.dirname(file), 'devices.json') };
   let srv = await bootServer({ env });
   t.after(async () => { await srv.stop(); await up.close(); });
   const msg = { surface: 's1', text: 'hello', submit: true, sendId: 'aaaaaaaa-1111-4222-8333-444444444444' };

@@ -280,7 +280,7 @@ trusted LAN. Both processes print a warning at startup when a secret is missing.
 | `SERVER_SOCKET` | unset | the same for the server, instead of `PORT` / `HOST` |
 | `CMUX_BIN` | macOS app path | path to the cmux CLI |
 | `BACKEND` | `cmux` | `tmux` drives a tmux server instead of the cmux app — see [Headless backend (tmux)](#headless-backend-tmux) |
-| `CMUX_MACHINE_LABEL` | `My Mac` | display name for the single default machine |
+| `CMUX_MACHINE_LABEL` | `My Mac` | display name for the single default machine. Its id is `mac-` + the first 8 characters of the server id (the `server-id` file next to `DEVICES_FILE`), so it stays the same across restarts and differs per Mac; `default` (its id before 0.6.0) is still accepted as an alias |
 | `CMUX_MACHINE_ACCESS_ID` / `CMUX_MACHINE_ACCESS_SECRET` | — | optional Cloudflare Access service token for a bridge behind a gated named tunnel |
 | `FS_ROOTS` | `workspace-cwds` | directories the Files tab may read: colon-separated absolute paths and/or the literal `workspace-cwds`. `FS_ROOTS=/` exposes the whole disk — see Security notes |
 | `FS_READ_MAX` | `1048576` | max bytes read from one file; larger files are shown truncated |

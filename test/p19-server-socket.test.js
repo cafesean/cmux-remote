@@ -89,7 +89,8 @@ test('socket mode: boot line, `→ unix:` machine line, and no TCP listener in e
   const p = await socketPair();
   try {
     assert.equal(p.server.socketPath, p.ssock);
-    await waitFor(() => p.server.stdout().includes(`  machine "default" (My Mac) → unix:${p.bsock}\n`), { what: 'the machine line' });
+    // k250: the local machine's id is per-Mac (`mac-<8 hex>`), no longer 'default'
+    await waitFor(() => new RegExp(`  machine "mac-[0-9a-f]{8}" \\(My Mac\\) → unix:${p.bsock.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')}\n`).test(p.server.stdout()), { what: 'the machine line' });
     const out = p.server.stdout();
     assert.ok(out.includes(`cmux-remote server on unix:${p.ssock} with 1 machine(s)\n`), out);
     assert.ok(out.includes('note: SERVER_SOCKET is set — PORT/HOST/SERVER_HOST are ignored; no TCP port is opened'), out);
@@ -106,7 +107,9 @@ test('over the server socket: machines 401/200, tree, bootstrap and fleet throug
     assert.equal((await call(p.ssock, 'GET', '/api/cmux/machines')).status, 401);
     const m = await call(p.ssock, 'GET', '/api/cmux/machines', { token: TOKEN });
     assert.equal(m.status, 200);
-    assert.deepEqual(m.json, { machines: [{ id: 'default', label: 'My Mac' }] }, 'labels only — never the socket path');
+    assert.equal(m.json.machines.length, 1);
+    assert.match(m.json.machines[0].id, /^mac-[0-9a-f]{8}$/, 'k250: a per-Mac id, not \'default\'');
+    assert.deepEqual(m.json, { machines: [{ id: m.json.machines[0].id, label: 'My Mac' }] }, 'labels only — never the socket path');
 
     const direct = await call(p.bsock, 'GET', '/cmux/tree', { secret: SECRET });
     const tree = await call(p.ssock, 'GET', '/api/cmux/tree', { token: TOKEN });
@@ -116,7 +119,7 @@ test('over the server socket: machines 401/200, tree, bootstrap and fleet throug
 
     const boot = await call(p.ssock, 'GET', '/api/cmux/bootstrap', { token: TOKEN });
     assert.equal(boot.status, 200);
-    assert.equal(boot.json.machine, 'default');
+    assert.equal(boot.json.machine, m.json.machines[0].id);
     assert.equal(boot.json.capabilities.backend, 'cmux');
     assert.equal(boot.json.error, undefined);
     const fleet = await call(p.ssock, 'GET', '/api/cmux/fleet', { token: TOKEN });
@@ -171,12 +174,12 @@ test('refusals exit 1 before binding: bad unix: machine URLs (named by id) and a
   fs.mkdirSync(open);
   fs.chmodSync(open, 0o755);
   const cases = [
-    [{ CMUX_MACHINE_URL: 'unix://x/b.sock' }, /refusing to start: socket_path_invalid: machine "default"/],
-    [{ CMUX_MACHINE_URL: 'unix:rel.sock' }, /refusing to start: socket_path_invalid: machine "default"/],
-    [{ CMUX_MACHINE_URL: long }, /refusing to start: socket_path_too_long: machine "default"/],
+    [{ CMUX_MACHINE_URL: 'unix://x/b.sock' }, /refusing to start: socket_path_invalid: machine "mac-[0-9a-f]{8}"/],
+    [{ CMUX_MACHINE_URL: 'unix:rel.sock' }, /refusing to start: socket_path_invalid: machine "mac-[0-9a-f]{8}"/],
+    [{ CMUX_MACHINE_URL: long }, /refusing to start: socket_path_too_long: machine "mac-[0-9a-f]{8}"/],
     [{ CMUX_MACHINES: JSON.stringify([{ id: 'good', baseUrl: 'http://127.0.0.1:9' }, { id: 'lab', baseUrl: 'unix:rel.sock' }]) },
       /refusing to start: socket_path_invalid: machine "lab"/],
-    [{ CMUX_MACHINE_URL: `unix:${open}/bridge.sock` }, /refusing to start: socket_dir_open_mode: machine "default"/],
+    [{ CMUX_MACHINE_URL: `unix:${open}/bridge.sock` }, /refusing to start: socket_dir_open_mode: machine "mac-[0-9a-f]{8}"/],
     [{ SERVER_SOCKET: path.join(open, 'server.sock') }, /refusing to start: socket_dir_open_mode: /],
     [{ SERVER_SOCKET: 'rel/server.sock' }, /refusing to start: socket_path_invalid: SERVER_SOCKET: /],
   ];
@@ -196,7 +199,7 @@ test('socket mode refuses an http(s) machine on this Mac (loopback TCP); remote 
   for (const url of ['http://127.0.0.1:19999', 'http://localhost:19999', 'http://[::1]:19999', 'http://127.1.2.3:9', 'http://0.0.0.0:9', 'https://localhost.']) {
     const r = await runRefused({ SERVER_SOCKET: ssock, CMUX_MACHINE_URL: url, CMUX_MACHINE_SECRET: SECRET });
     assert.equal(r.code, 1, `${url}: exit ${r.code} ${r.signal}\n${r.out}\n${r.err}`);
-    assert.match(r.err, /refusing to start: loopback_tcp_machine: machine "default": https?:\/\/\S+ is a TCP port on this Mac/, url);
+    assert.match(r.err, /refusing to start: loopback_tcp_machine: machine "mac-[0-9a-f]{8}": https?:\/\/\S+ is a TCP port on this Mac/, url);
     assert.ok(!r.out.includes('cmux-remote server on'), `${url}: never announced a listener`);
     assert.equal(fs.existsSync(ssock), false, `${url}: no server socket was created`);
   }
@@ -205,7 +208,7 @@ test('socket mode refuses an http(s) machine on this Mac (loopback TCP); remote 
     CMUX_MACHINE_URL: 'http://127.0.0.1:19999', CMUX_MACHINE_SECRET: SECRET });
   assert.equal(typo.code, 1);
   assert.match(typo.err, /CMUX_CONFIG \(.*no-such-config\.json\): unreadable/);
-  assert.match(typo.err, /loopback_tcp_machine: machine "default"/);
+  assert.match(typo.err, /loopback_tcp_machine: machine "mac-[0-9a-f]{8}"/);
   // socket mode through a unix: machine (TCP listener): the http loopback machine next to it is named
   const mixed = await runRefused({ CMUX_MACHINES: JSON.stringify([
     { id: 'sock', baseUrl: `unix:${d}/bridge.sock`, secret: SECRET }, { id: 'old', baseUrl: 'http://127.0.0.1:19999', secret: SECRET }]) });
@@ -215,7 +218,7 @@ test('socket mode refuses an http(s) machine on this Mac (loopback TCP); remote 
   // a remote http(s) machine is fine in socket mode
   const s = await bootServer({ socket: ssock, env: { SERVER_TOKEN: TOKEN, CMUX_MACHINE_URL: 'http://192.0.2.10:8799', CMUX_MACHINE_SECRET: SECRET } });
   try {
-    await waitFor(() => s.stdout().includes('  machine "default" (My Mac) → 192.0.2.10:8799\n'), { what: 'the machine line' });
+    await waitFor(() => /  machine "mac-[0-9a-f]{8}" \(My Mac\) → 192\.0\.2\.10:8799\n/.test(s.stdout()), { what: 'the machine line' });   // k250: per-Mac id
     assert.equal((await call(ssock, 'GET', '/api/cmux/machines', { token: TOKEN })).status, 200);
   } finally { await s.stop(); }
 });
@@ -282,7 +285,7 @@ test('TCP unchanged: SERVER_SOCKET unset with an http machine -> the same boot a
   const s = await bootServer({ env: { SERVER_TOKEN: TOKEN, CMUX_MACHINE_URL: 'http://127.0.0.1:9/', CMUX_MACHINE_SECRET: SECRET } });
   try {
     assert.match(s.stdout(), /cmux-remote server on http:\/\/[^:\s]+:(\d+)/);
-    await waitFor(() => s.stdout().includes('  machine "default" (My Mac) → 127.0.0.1:9\n'), { what: 'the machine line' });
+    await waitFor(() => /  machine "mac-[0-9a-f]{8}" \(My Mac\) → 127\.0\.0\.1:9\n/.test(s.stdout()), { what: 'the machine line' });   // k250: per-Mac id
     assert.ok(!s.stdout().includes('unix:') && !s.stdout().includes('SERVER_SOCKET'), s.stdout());
     assert.ok(tcpListeners(s.child.pid).includes(`127.0.0.1:${s.port}`));
     const tree = await call(s.base, 'GET', '/api/cmux/tree', { token: TOKEN });
