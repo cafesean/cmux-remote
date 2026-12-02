@@ -33,7 +33,7 @@ test('k250: the local machine has a per-Mac id from the server id, the same acro
   const b = await fakeBridge();
   t.after(() => b.close());
   const dir = tmp();
-  const env = { CMUX_MACHINE_URL: b.base, CMUX_MACHINE_SECRET: SECRET, DEVICES_FILE: path.join(dir, 'devices.json'), PUSH_ENABLED: '0', PAIR_LOCAL: 'off' };
+  const env = { CMUX_MACHINE_URL: b.base, CMUX_MACHINE_SECRET: SECRET, CMUX_MACHINE_LABEL: 'Example Mac', DEVICES_FILE: path.join(dir, 'devices.json'), PUSH_ENABLED: '0', PAIR_LOCAL: 'off' };
   const ids = [];
   for (let i = 0; i < 2; i++) {
     const s = await bootServer({ env });
@@ -44,7 +44,7 @@ test('k250: the local machine has a per-Mac id from the server id, the same acro
       const id = m.json.machines[0].id;
       assert.match(id, ID_RE);
       ids.push(id);
-      assert.ok(s.stdout().includes(`machine "${id}" (My Mac)`), s.stdout());
+      assert.ok(s.stdout().includes(`machine "${id}" (Example Mac)`), s.stdout());
       const sl = await get(s.base, '/api/sessions');
       assert.equal(sl.status, 200);
       assert.equal(sl.json.machines[0].id, id, 'the sessions list reports the same id');
@@ -71,7 +71,7 @@ test('k250: the local machine has a per-Mac id from the server id, the same acro
 test("k250: a request naming machine=default still reaches the local machine", async (t) => {
   const b = await fakeBridge();
   t.after(() => b.close());
-  const s = await bootServer({ env: { CMUX_MACHINE_URL: b.base, CMUX_MACHINE_SECRET: SECRET, DEVICES_FILE: path.join(tmp(), 'devices.json'), PUSH_ENABLED: '0' } });
+  const s = await bootServer({ env: { CMUX_MACHINE_URL: b.base, CMUX_MACHINE_SECRET: SECRET, CMUX_MACHINE_LABEL: 'Example Mac', DEVICES_FILE: path.join(tmp(), 'devices.json'), PUSH_ENABLED: '0' } });
   t.after(() => s.stop());
   const id = (await get(s.base, '/api/cmux/machines')).json.machines[0].id;
   assert.match(id, ID_RE);

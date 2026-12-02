@@ -90,13 +90,14 @@ catch (e) { console.error(`refusing to start: ${e.code}: ${e.detail}`); process.
 // server-id file next to devices.json), so it is the same across restarts and never a hostname.
 const LOCAL_MACHINE_ID = () => `mac-${String(pairing.serverId).slice(0, 8)}`;
 // Build the machine registry from env + optional config file. Later sources override earlier by id.
+const MACHINE_LABEL = require('./lib/machine-label').machineLabel();   // k266: read once at start
 function loadMachines() {
   const byId = new Map();
   let envLocal = null;
   if (process.env.CMUX_MACHINE_URL) {
     byId.set('default', envLocal = {
       id: 'default',
-      label: process.env.CMUX_MACHINE_LABEL || 'My Mac',
+      label: MACHINE_LABEL,
       baseUrl: process.env.CMUX_MACHINE_URL,
       secret: secretsIn.get('CMUX_MACHINE_SECRET'),
       accessId: process.env.CMUX_MACHINE_ACCESS_ID || '',
