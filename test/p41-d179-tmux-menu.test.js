@@ -58,16 +58,19 @@ function setup(frames) {
   const tab = { id, ref: '%7', title: 'x-worker', type: 'terminal', tmuxPane: '%7', tmuxSocket: '/s' };
   const reads = [];
   let k = 0;
-  const r = createSessionRoutes({ machineId: 'mini', backend: 'cmux', home,
+  const r = createSessionRoutes({ machineId: 'mini', backend: 'cmux', home, listSnapshotMs: 0,
     loadTree: async () => [{ ref: 'tmux', title: 'tmux', tabs: [tab] }],
     readEvents: async () => ({ events, more: false }), procSnapshot: async () => snap,
     readGrid: async () => { throw new Error('a tmux-only id must not be read through cmux'); },
     tmuxGrid: async (tgt) => { reads.push(tgt); return procs.tmuxGrid(tgt, { run: fakeRun(frames[Math.min(k++, frames.length - 1)]) }); } });
   return { r, id, reads, home };
 }
-const list = (r) => new Promise((resolve) => {
+const get = (r) => new Promise((resolve) => {
   r.handle({ method: 'GET', headers: {} }, { writeHead() {}, end: (b) => resolve(JSON.parse(b)) }, new URL('http://x/cmux/sessions'));
 });
+// k254c: a list build shows the menu of the last COMPLETED screen read and starts a refresh read, so the
+// menu shows on the second build (two reads: the first build's and the second build's refresh).
+const list = async (r) => { await get(r); await new Promise((res) => setImmediate(res)); return get(r); };
 
 test('tmux-only session at a permission prompt lists Session.choice from its live screen (was: no buttons)', async () => {
   const { r, id, reads } = setup([ANSI]);
@@ -91,8 +94,8 @@ test('choose on a tmux-only session: Yes = Enter; No = Down, readback shows No h
   assert.deepEqual(a, { code: 200, body: { ok: true } });
   assert.deepEqual(keysYes, ['enter']);
 
-  // frames: list read, choose's describe read, commit's first read (Yes marked), then the readback (No marked)
-  const no = setup([ANSI, ANSI, ANSI, ANSI_NO]);
+  // frames: two list reads, choose's describe read, commit's first read (Yes marked), then the readback (No marked)
+  const no = setup([ANSI, ANSI, ANSI, ANSI, ANSI_NO]);
   const ch2 = (await list(no.r)).sessions[0].choice;
   const keysNo = [];
   const b = await no.r.choose({ surface: no.id, choiceId: ch2.choiceId, index: 1, label: 'No' }, io(keysNo));

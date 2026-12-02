@@ -404,11 +404,24 @@ test('cmux backend: detached tmux claude session listed with reach tmux; /cmux/s
 });
 
 // A14: Session.choice on the list, from the live screen (fake cmux replays the permission prompt).
+// k254c: a list build shows the live menu from the last COMPLETED screen read (it never waits on one), so
+// the menu appears on the build after the one that started the read. Answers the first list GET from a
+// build newer than the first one.
+async function laterBuild(sock) {
+  const first = await call(sock, 'GET', '/cmux/sessions', { secret: SECRET });
+  for (let i = 0; i < 40; i++) {
+    await new Promise((r) => setTimeout(r, 250));
+    const r = await call(sock, 'GET', '/cmux/sessions', { secret: SECRET });
+    if (r.json && r.json.snapshotAt > first.json.snapshotAt) return r;
+  }
+  throw new Error('no newer list build');
+}
+
 test('A14: waiting session carries choice from the live menu; slash menu gives none', async () => {
   const { h } = home([user(1, 'go'), asst(2, 'Deleting build.')]);
   const b = await boot(h, {}, { grid: 'a14-permission' });
   try {
-    const r = await call(b.socketPath, 'GET', '/cmux/sessions', { secret: SECRET });
+    const r = await laterBuild(b.socketPath);
     assert.equal(r.status, 200, r.text);
     const a1 = r.json.sessions.find((s) => s.surface === IDS.sfA1);
     assert.equal(a1.status, 'your-turn');
@@ -418,7 +431,7 @@ test('A14: waiting session carries choice from the live menu; slash menu gives n
   } finally { await b.stop(); }
   const b2 = await boot(h, {}, {});
   try {
-    const r = await call(b2.socketPath, 'GET', '/cmux/sessions', { secret: SECRET });
+    const r = await laterBuild(b2.socketPath);
     assert.equal(r.json.sessions.find((s) => s.surface === IDS.sfA1).choice, undefined, 'a slash completion menu is not a question');
   } finally { await b2.stop(); }
 });
@@ -431,7 +444,7 @@ test('A14: /cmux/choose — stale choiceId and label mismatch are 409 and send n
   const sent = () => (fs.existsSync(logFile) ? fs.readFileSync(logFile, 'utf8') : '').split('\n').filter(Boolean)
     .map((l) => JSON.parse(l)).filter((a) => a[0] === 'send-key' || a[0] === 'send');
   try {
-    const list = await call(b.socketPath, 'GET', '/cmux/sessions', { secret: SECRET });
+    const list = await laterBuild(b.socketPath);
     const ch = list.json.sessions.find((s) => s.surface === IDS.sfA1).choice;
     const post = (body) => call(b.socketPath, 'POST', '/cmux/choose', { secret: SECRET, body: { surface: IDS.sfA1, ...body } });
     const stale = await post({ choiceId: '0000000000000000', index: 0, label: 'Yes' });

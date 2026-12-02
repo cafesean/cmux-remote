@@ -393,7 +393,7 @@ function createSessionRoutes(deps) {
     await timed(d, 'rows.statusline', () => addStatusLine(s, join, tab, d));
     if (choice.WAITING.has(s.status)) {
       try {
-        const c = await timed(d, 'rows.choice', () => choices.choiceFor({ status: s.status, lastMsgs, surface: tab.id, screen: true, fresh: !!d.freshChoice }));
+        const c = await timed(d, 'rows.choice', () => choices.choiceFor({ status: s.status, lastMsgs, surface: tab.id, screen: d.choicePeek ? 'peek' : true, fresh: !!d.freshChoice }));
         if (c) s.choice = c;
       } catch (_) { /* optional */ }
     }
@@ -555,12 +555,16 @@ function createSessionRoutes(deps) {
     // k254b: one listing per transcript dir per build, shared by every pane's cwd join (sessions/join.js
     // buildMemo). This build only: single-row reads keep reading the dir themselves.
     d.dirListing = new Map();
+    // k254c: a waiting row's live menu comes from the last completed screen read (never awaited here).
+    d.choicePeek = true;
+    // k254c: unread does not depend on the tree; both run at once. Keys seeded so the log line keeps its order.
+    Object.assign(steps, { tree: 0, private: 0, unread: 0 });
+    const unreadP = timed(d, 'unread', () => unreadBySurface()).catch(() => null);
     const all = await timed(d, 'tree', () => treeTabs(d.procSnapshot));
-    if (!all) return { code: 502, body: { error: 'cmux_failed' } };
+    if (!all) { delete steps.private; await unreadP; return { code: 502, body: { error: 'cmux_failed' } }; }
     const isPriv = await timed(d, 'private', () => privateCheck(all.map((e) => e.tab.id)));
     const tabs = all.filter((e) => !isPriv(e.tab.id));
-    let by = null;
-    try { by = await timed(d, 'unread', () => unreadBySurface()); } catch (_) { by = null; }
+    const by = await unreadP;
     const memoBefore = new Map(kindMemo);   // D299: what each pane remembered before this build
     const unreadOf = (e) => (by ? by.has(String(e.tab.id).toUpperCase()) : null);
     const results = [];

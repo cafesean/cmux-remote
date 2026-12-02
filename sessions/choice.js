@@ -58,31 +58,57 @@ function createChoiceReader({ readGrid, now = Date.now } = {}) {
     while (cache.size > LIMITS.choiceCacheMax) cache.delete(cache.keys().next().value);
   };
 
+  // A read's grid parses into e.menu once it lands (parse cached by screen hash). e.last = the menu of
+  // the last COMPLETED read of this surface (null: no menu), carried to the next entry until its read lands.
+  function startRead(surface, prev) {
+    const e = { at: now(), hash: prev && prev.hash, menu: prev && prev.menu, last: prev ? prev.last : null, done: false };
+    e.read = withTimeout(readGrid(surface), LIMITS.choiceScreenTimeoutMs);
+    e.parsed = e.read.then((r) => {
+      const sc = screenOf(r);
+      const grid = sc && sc.grid;
+      let m = null;
+      if (grid && !grid.plain) {
+        const h = gridHash(grid);
+        if (h !== e.hash) {
+          e.hash = h;
+          try { e.menu = menuparse.menuChoice(grid, { tailRows: LIMITS.choiceScreenTailRows }); } catch (_) { e.menu = null; }
+        }
+        m = e.menu;
+      }
+      e.last = m;
+      e.done = true;
+      const cur = cache.get(surface);
+      if (cur && cur !== e && !cur.done) cur.last = m;   // a newer read still in flight: this is the latest completed
+      return m;
+    });
+    touch(surface, e);
+    return e;
+  }
+
   async function menuFor(surface, fresh) {
     if (!readGrid || !surface) return null;
     let e = cache.get(surface);
-    if (fresh || !e || now() - e.at >= LIMITS.choiceScreenTtlMs) {
-      e = { at: now(), read: withTimeout(readGrid(surface), LIMITS.choiceScreenTimeoutMs), hash: e && e.hash, menu: e && e.menu };
-      touch(surface, e);
-    }
-    const sc = screenOf(await e.read);
-    const grid = sc && sc.grid;
-    if (!grid || grid.plain) return null;
-    const h = gridHash(grid);
-    if (h !== e.hash) {
-      e.hash = h;
-      try { e.menu = menuparse.menuChoice(grid, { tailRows: LIMITS.choiceScreenTailRows }); } catch (_) { e.menu = null; }
-    }
-    return e.menu;
+    if (fresh || !e || now() - e.at >= LIMITS.choiceScreenTtlMs) e = startRead(surface, e);
+    return e.parsed;
   }
 
-  // input: {status, lastMsgs, surface, screen: bool}. Returns a Choice or null.
+  // k254c: the list build never waits on a screen. Answers the last completed read's menu at once and
+  // starts a refresh read when none is in flight for this surface (at most one per surface).
+  function menuPeek(surface) {
+    if (!readGrid || !surface) return null;
+    let e = cache.get(surface);
+    if (!e || e.done) e = startRead(surface, e);
+    return e.last || null;
+  }
+
+  // input: {status, lastMsgs, surface, screen: true | false | 'peek'}. Returns a Choice or null.
+  // 'peek' (list build only): the live menu from the last completed read, never awaiting one (k254c).
   async function choiceFor(input) { return withId(await rawChoice(input)); }
   async function rawChoice({ status, lastMsgs = [], surface, screen = true, fresh = false }) {
     if (!WAITING.has(status)) return null;
     const form = askFormOf(lastMsgs);
     if (form) return form;
-    const m = screen ? await menuFor(surface, fresh) : null;
+    const m = screen === 'peek' ? menuPeek(surface) : screen ? await menuFor(surface, fresh) : null;
     if (m && m.options.length) {
       return { source: 'menu', question: clip(m.question),
         options: m.options.slice(0, LIMITS.choiceOptionsMax).map((o) => ({ label: clip(o.label), send: { keys: o.send.keys } })) };
