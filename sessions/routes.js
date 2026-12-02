@@ -556,7 +556,7 @@ function createSessionRoutes(deps) {
     // buildMemo). This build only: single-row reads keep reading the dir themselves.
     d.dirListing = new Map();
     // k254c: a waiting row's live menu comes from the last completed screen read (never awaited here).
-    d.choicePeek = true;
+    d.choicePeek = require('../config/limits').get('listBuild', 'choicePeek');
     // k254c: unread does not depend on the tree; both run at once. Keys seeded so the log line keeps its order.
     Object.assign(steps, { tree: 0, private: 0, unread: 0 });
     const unreadP = timed(d, 'unread', () => unreadBySurface()).catch(() => null);

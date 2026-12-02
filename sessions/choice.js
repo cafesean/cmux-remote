@@ -15,22 +15,8 @@ const crypto = require('crypto');
 const menuparse = require('../public/menuparse.js');
 const { tailOf } = require('./status');
 
-const LIMITS = {
-  choiceScreenTailRows: 40,     // bottom grid rows the menu parser looks at
-  choiceScreenTimeoutMs: 1500,  // a screen read slower than this is "no live menu"
-  choiceScreenTtlMs: 1500,      // one screen read per surface is shared this long (list + streams)
-  choiceCacheMax: 64,           // surfaces whose last read/parse is cached
-  choiceOptionsMax: 9,          // buttons per choice
-  choiceLabelMax: 200,          // chars per label / question
-  choiceReadbackTimeoutMs: 4000, // POST /cmux/choose: wait this long for a frame newer than the arrows (= app.js READBACK_TIMEOUT_MS)
-  choiceReadbackPollMs: 150,    // screen re-read cadence while waiting for that frame
-  // A17 askForm (multi-question / multi-select AskUserQuestion)
-  askFormQuestionsMax: 8,       // questions per form offered as buttons (more -> no askForm choice)
-  askFormOtherMax: 500,         // chars of "Other" free text per answer
-  askFormLookbackRows: 16,      // grid rows above option 1 searched for the question text
-  askFormStepTimeoutMs: 4000,   // per key step: wait this long for the screen to show the expected state
-  askFormRelayTimeoutMs: 90000, // server.js relay timeout for an askForm choose (a single pick keeps 20000)
-};
+// Values live in config/limits.js (LIMITS.choice); same object, so tests may still override a key.
+const LIMITS = require('../config/limits').LIMITS.choice;
 const WAITING = new Set(['needs-you', 'your-turn']);
 
 // Stable id of WHAT is being asked: source + question + option labels. POST /cmux/choose refuses a pick
