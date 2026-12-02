@@ -337,7 +337,7 @@ final class MenuController: NSObject, NSApplicationDelegate, NSMenuDelegate, NSW
     var problems: [String] = []
     if let n = noticeText { problems.append(n) }
     let s = session
-    let signedIn = s?.ownerSub != nil
+    let signedIn = s?.ownerSub != nil && s?.needsSignIn != true
     if let s, s.config.signInVisible {
       if !signedIn, let why = accountText { problems.append(why) }
       switch s.tunnelState {

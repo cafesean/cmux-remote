@@ -76,6 +76,12 @@ public final class OwnerFiles {
     try? FileManager.default.removeItem(atPath: paths.ownerEmailPath)
     try? keychain.delete(service: InstallKeyStore.service, account: Self.refreshAccount)
   }
+
+  /// Refresh answered invalid_grant: drop only the unusable tokens. owner.json, owner-email and the tunnel stay.
+  public func dropTokens() {
+    try? FileManager.default.removeItem(atPath: paths.hubAccessTokenPath)
+    try? keychain.delete(service: InstallKeyStore.service, account: Self.refreshAccount)
+  }
 }
 
 // MARK: pending tunnel delete queue (persisted before send)
@@ -208,8 +214,10 @@ public final class OwnerChange {
   }
 
   /// (1) stop tunnel + Phone access off, (2) owner.json epoch+1, (3) persist delete intent, (4) delete credentials,
-  /// then send the queued DELETE. `newOwner` nil = sign-out.
+  /// then send the queued DELETE. `newOwner` nil = sign-out. Only an explicit Sign Out or a sign-in as a different
+  /// account runs this (never a token refresh failure). core.log gets one line with the reason.
   public func run(newOwner: String?) throws {
+    CoreLog.append("sign-out", [("reason", newOwner == nil ? "explicit" : "owner_change")], logsDir: state.paths.logsDir)
     try? agents.unregister(.tunnel)
     try state.setPhoneAccess(false)
     let old = owner.readOwner()

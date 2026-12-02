@@ -199,14 +199,20 @@ public final class BridgeSession {
     return .signedIn(ownerSub: t.sub)
   }
 
-  /// Core: refresh 60 s before expiry. invalid_grant (revoked) → sign-out; a network failure keeps the owner.
+  /// Signed in (owner.json kept) but the tokens were dropped after invalid_grant: the menu offers Sign In… again.
+  public var needsSignIn: Bool { ownerSub != nil && owner.refreshToken() == nil }
+
+  /// Core: refresh 60 s before expiry. A failure never signs out or deletes the tunnel (HMX20-04): invalid_grant
+  /// (revoked, or rotated by a refresh whose answer was lost) drops only the tokens → needs sign-in; owner,
+  /// tunnel agent, Phone access and last-tunnel stay. A network failure keeps everything.
   public func refreshIfNeeded(tokenEndpoint: String?) {
     guard let sub = ownerSub, owner.needsRefresh(now: clock.now()), let rt = owner.refreshToken(), let ep = tokenEndpoint else { return }
     let r = auth.send(HubRequest(method: "POST", path: ep, query: nil, headers: ["content-type": "application/x-www-form-urlencoded"],
                                  body: Self.form([("grant_type", "refresh_token"), ("refresh_token", rt), ("client_id", config.clientId),
                                                   ("resource", config.resource)])), timeout: Self.hubTimeout)
     if case .response(let s, let d) = r, s == 400 || s == 401, HubEnvelope.errorCode(s, d) == "invalid_grant" {
-      try? signOut()
+      owner.dropTokens()
+      CoreLog.append("needs-sign-in", [("reason", "refresh_invalid_grant")], logsDir: state.paths.logsDir)
       return
     }
     guard case .response(200, let d) = r, let j = HubEnvelope.json(d), let at = j["access_token"] as? String else { return }
