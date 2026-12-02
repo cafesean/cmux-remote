@@ -143,7 +143,15 @@ function loadMachines() {
   }
   return list;
 }
-const MACHINES = loadMachines();
+// HMX21-03 (BJ-03): an unreadable server-id is never replaced; the machine id depends on it, so start is
+// refused (logged) and the supervisor's restart is the retry.
+const MACHINES = (() => {
+  try { return loadMachines(); } catch (e) {
+    if (e.code !== 'SERVER_ID_UNREADABLE') throw e;
+    console.error(`refusing to start: ${e.message}`);
+    process.exit(1);
+  }
+})();
 
 // p19: socket mode (SERVER_SOCKET set, or any unix: machine) exists because on a shared Mac another
 // user can bind a loopback TCP port first. A bridge on THIS Mac still reached over http(s) — a stale

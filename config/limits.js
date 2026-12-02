@@ -8,6 +8,15 @@ const LIMITS = Object.freeze({
   }),
   listBuild: Object.freeze({
     choicePeek: true,             // k254c: a waiting row's live menu comes from the last completed screen read
+    coldAnswerMs: 4000,           // HMX21-04: a GET with no good list yet waits this long for the build, then answers warming: true
+  }),
+  sessionsProxy: Object.freeze({
+    listStaleRaceMs: 4000,        // HMX21-04: with a last good list, a live list read slower than this answers that list (stale) and finishes behind it
+  }),
+  pairing: Object.freeze({
+    devicesRetryMs: 5000,         // HMX21-03: an unreadable devices.json is re-read at most this often on the auth path
+    unreadableSuffix: '.unreadable-', // HMX21-03: an unreadable state file is copied aside once to <file><suffix><ms>
+    serverIdReadAttempts: 3,      // HMX21-03: reads of server-id before an error is reported (never re-minted)
   }),
   choice: {
     choiceScreenTailRows: 40,     // bottom grid rows the menu parser looks at

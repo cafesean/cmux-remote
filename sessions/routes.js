@@ -19,6 +19,7 @@
 const fs = require('fs');
 const fsp = require('fs/promises');
 const os = require('os');
+const cfgLimits = require('../config/limits');
 const { redactTokens } = require('../lib/redact-tokens');
 const path = require('path');
 
@@ -491,8 +492,16 @@ function createSessionRoutes(deps) {
   async function list(res) {
     listAskedAt = listNow();
     let snap = goodSnap();
-    if (!listSnapshotMs || !snap) snap = await rebuildList();
-    else if (listDue(listSnapshotMs)) rebuildList().catch(() => {});
+    if (!listSnapshotMs) snap = await rebuildList();
+    else if (!snap) {
+      // HMX21-04 (BJ-02): a cold Bridge (no good list yet) never holds a GET past coldAnswerMs, which is under
+      // the app's read timeout: it answers warming: true (reachable, no rows yet) and the build finishes behind it.
+      const build = rebuildList();
+      let timer;
+      const cold = new Promise((r) => { timer = setTimeout(r, deps.listColdAnswerMs ?? cfgLimits.get('listBuild', 'coldAnswerMs'), null); });
+      snap = await Promise.race([build, cold]).finally(() => clearTimeout(timer));
+      if (!snap) { build.catch(() => {}); armListLoop(); return send(res, 200, { machineId, sessions: [], warming: true, snapshotAge: 0 }); }
+    } else if (listDue(listSnapshotMs)) rebuildList().catch(() => {});
     armListLoop();
     if (snap.code !== 200) return send(res, snap.code, snap.body);
     const age = Math.max(0, listNow() - snap.at);

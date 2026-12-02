@@ -138,7 +138,7 @@ test('serverId stable across two createPairing() on the same dir', () => {
   assert.notStrictEqual(c.serverId, a.serverId, 'another server dir is another server');
 });
 
-test('explicit idFile is honoured; a corrupt id file is replaced and logged', () => {
+test('explicit idFile is honoured; a corrupt id file is kept, never replaced, and logged (HMX21-03)', () => {
   const dir = tmp();
   const idFile = path.join(dir, 'nested', 'my-id');
   const a = createPairing({ file: path.join(dir, 'devices.json'), idFile, log: { error() {} } });
@@ -148,9 +148,8 @@ test('explicit idFile is honoured; a corrupt id file is replaced and logged', ()
   fs.writeFileSync(idFile, 'not-an-id\n');
   const errors = [];
   const b = createPairing({ file: path.join(dir, 'devices.json'), idFile, log: { error: (s) => errors.push(s) } });
-  assert.match(b.serverId, ID_RE);
-  assert.notStrictEqual(b.serverId, a.serverId);
-  assert.strictEqual(fs.readFileSync(idFile, 'utf8').trim(), b.serverId);
+  assert.throws(() => b.serverId, (e) => e.code === 'SERVER_ID_UNREADABLE');
+  assert.strictEqual(fs.readFileSync(idFile, 'utf8'), 'not-an-id\n', 'the file is kept');
   assert.strictEqual(errors.length, 1);
 });
 
