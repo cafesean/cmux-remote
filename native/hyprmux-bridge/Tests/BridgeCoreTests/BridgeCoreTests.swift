@@ -125,8 +125,9 @@ final class BridgeCoreTests: XCTestCase {
     agents.registered = []
     runner.loaded = []
     agents.failOn = .core
-    if case .failed = coord.tick() {} else { XCTFail("expected failure") }
-    XCTAssertTrue(agents.registered.isEmpty)
+    // HMX21-05 B1: one agent's register error keeps the others (core loop retries it); never "all off".
+    if case .failed(let why) = coord.tick() { XCTAssertTrue(why.hasPrefix("core:"), why) } else { XCTFail("expected failure") }
+    XCTAssertEqual(agents.registered, [.daemon, .server])
   }
 
   func testTunnelOnlyWithPhoneAccessAndOwnToken() throws {

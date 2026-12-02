@@ -218,9 +218,15 @@ public final class OwnerChange {
   /// account runs this (never a token refresh failure). core.log gets one line with the reason.
   public func run(newOwner: String?) throws {
     CoreLog.append("sign-out", [("reason", newOwner == nil ? "explicit" : "owner_change")], logsDir: state.paths.logsDir)
+    let old = owner.readOwner()
+    // HMX21-05: record "Phone access was on" for this owner before turning it off; a same-account sign-in restores it.
+    if newOwner == nil, let sub = old.ownerSub, state.phoneAccessOn {
+      try? BridgeState.writePrivate(state.paths.phoneAccessRestorePath, sub + "\n")
+    } else {
+      try? FileManager.default.removeItem(atPath: state.paths.phoneAccessRestorePath)
+    }
     try? agents.unregister(.tunnel)
     try state.setPhoneAccess(false)
-    let old = owner.readOwner()
     try owner.writeOwner(OwnerRecord(ownerSub: newOwner, ownerEpoch: old.ownerEpoch + 1))
     if let sub = old.ownerSub, let last = state.readLastTunnel() {
       let now = clock.now()

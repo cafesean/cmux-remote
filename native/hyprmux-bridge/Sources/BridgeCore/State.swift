@@ -26,6 +26,8 @@ public struct BridgePaths: Sendable {
   public var hostOwnerPath: String { stateDir + "/host-owner" }
   public var lastRunVersionPath: String { stateDir + "/last-run-version" }
   public var phoneAccessPath: String { stateDir + "/phone-access" }
+  /// The owner sub whose Sign Out turned Phone access off; a same-account sign-in turns it back on.
+  public var phoneAccessRestorePath: String { stateDir + "/phone-access-restore" }
   public var coreStatusPath: String { stateDir + "/core-status.json" }
   /// The owner sub whose hub app session (POST /apps/hyprmux/session) succeeded.
   public var hubSessionPath: String { stateDir + "/hub-session" }
@@ -100,7 +102,7 @@ public struct BridgeState: Sendable {
   /// (a user's SCREEN_CONTROL=0 stays). Runs before the upgrade restart (menu launch and core launch both call
   /// ensure() first), so restarted agents read the appended keys.
   func appendMissingKeys() throws {
-    let text = (try? String(contentsOfFile: paths.envPath, encoding: .utf8)) ?? ""
+    let text = try envTextForEdit()
     let have = Set(text.split(separator: "\n").compactMap { $0.split(separator: "=", maxSplits: 1).first.map { $0.trimmingCharacters(in: .whitespaces) } })
     let add = defaultKeyLines().filter { !have.contains(String($0.split(separator: "=", maxSplits: 1)[0])) }
     if add.isEmpty { return }
@@ -132,6 +134,13 @@ public struct BridgeState: Sendable {
 
   public func readTunnelToken() -> String? { try? String(contentsOfFile: paths.tunnelTokenPath, encoding: .utf8) }
 
+  /// B7: the env file text an editor rewrites. Missing = empty; present but unreadable (I/O error, invalid UTF-8)
+  /// throws, so no writer ever replaces a real env file with only its own keys.
+  func envTextForEdit() throws -> String {
+    guard fm.fileExists(atPath: paths.envPath) else { return "" }
+    return try String(contentsOfFile: paths.envPath, encoding: .utf8)
+  }
+
   public var phoneAccessOn: Bool { fm.fileExists(atPath: paths.phoneAccessPath) }
 
   public func setPhoneAccess(_ on: Bool) throws {
@@ -149,7 +158,7 @@ public struct BridgeState: Sendable {
   @discardableResult
   public func setEnvValue(_ key: String, _ value: String) throws -> Bool {
     guard !key.contains("="), !key.contains("\n"), !value.contains("\n") else { throw BridgeError.io("env value") }
-    let text = (try? String(contentsOfFile: paths.envPath, encoding: .utf8)) ?? ""
+    let text = try envTextForEdit()
     var lines = text.components(separatedBy: "\n")
     if lines.last == "" { lines.removeLast() }
     let want = "\(key)=\(value)"
@@ -177,7 +186,7 @@ public struct BridgeState: Sendable {
   /// One KEY= line in the env file: replaced in place (duplicates dropped), else appended; nil removes it. Every
   /// other line is kept as written; the file stays 0600.
   func setEnvKey(_ key: String, _ value: String?) throws {
-    let text = (try? String(contentsOfFile: paths.envPath, encoding: .utf8)) ?? ""
+    let text = try envTextForEdit()
     var lines = text.split(separator: "\n", omittingEmptySubsequences: false).map(String.init)
     if lines.last == "" { lines.removeLast() }
     let isKey = { (l: String) in l.trimmingCharacters(in: .whitespaces).hasPrefix(key + "=") }

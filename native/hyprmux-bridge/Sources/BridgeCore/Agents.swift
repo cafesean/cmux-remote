@@ -75,7 +75,7 @@ public struct ProcessRunner: CommandRunner {
     let out = Pipe()
     p.standardOutput = out
     p.standardError = FileHandle.nullDevice
-    do { try p.run() } catch { return (127, "") }
+    do { try p.run() } catch { return (Launchctl.spawnFailedStatus, "") }
     let data = out.fileHandleForReading.readDataToEndOfFile()
     p.waitUntilExit()
     return (p.terminationStatus, String(decoding: data, as: UTF8.self))
@@ -107,6 +107,15 @@ public struct Launchctl: Sendable {
   }
 
   public func isLoaded(_ label: String) -> Bool { print(label).status == 0 }
+
+  /// B1: true only when launchctl ran and said the job is not loaded; a spawn failure (127) is unknown.
+  public func isKnownNotLoaded(_ label: String) -> Bool {
+    let s = print(label).status
+    return s != 0 && s != Self.spawnFailedStatus
+  }
+
+  /// ProcessRunner's status when /bin/launchctl could not be spawned.
+  public static let spawnFailedStatus: Int32 = 127
 
   /// True when the job is `state = running` and its program lives inside `bundlePath`.
   /// A plain job prints `program = /abs/path`; an SMAppService BundleProgram job prints only
