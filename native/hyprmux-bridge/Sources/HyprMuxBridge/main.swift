@@ -22,8 +22,11 @@ let clock = SystemClock()
 let permissionProbe = SystemPermissionProbe()
 let permissionMarker = SetupMarker(path: paths.stateDir + "/remote-desktop-setup-asked")
 
-func makeSession() -> BridgeSession? {
-  guard let key = try? InstallKeyStore(store: LoginKeychain()).loadOrCreate() else { return nil }
+func makeSession() -> BridgeSession? { try? makeSessionThrowing() }
+
+/// B4: throws the Keychain error so core can log the reason and retry.
+func makeSessionThrowing() throws -> BridgeSession {
+  let key = try InstallKeyStore(store: LoginKeychain()).loadOrCreate()
   let cfg = ConnectConfig(clientId: hubClientId)
   return BridgeSession(config: cfg, hub: HTTPHubTransport(base: URL(string: "https://hub.appmatic.io")!),
                        auth: HTTPHubTransport(base: URL(string: cfg.issuer)!), state: state,
@@ -46,27 +49,38 @@ if CommandLine.arguments.contains("--core") {
   let manifest = outcome == .updateDidNotStart ? UpdateCheck.fetch() : nil
   try? CoreStatus.from(outcome, version: bundleVersion, manifest: manifest, at: Date().timeIntervalSince1970)
     .write(to: paths.coreStatusPath)
-  // Core loop: delete queue, token refresh 60 s before expiry, plan re-check (300 s), checkout poll (10 s).
-  if let session = makeSession() {
-    let tokenEndpoint = session.discover()?.token
-    // An owner from an earlier version never created the hub app session (team gate): do it once now.
-    session.refreshIfNeeded(tokenEndpoint: tokenEndpoint)
-    session.ensureHubSession()
-    let timer = DispatchSource.makeTimerSource(queue: DispatchQueue(label: "core"))
-    timer.schedule(deadline: .now(), repeating: CheckoutPoller.interval)
-    timer.setEventHandler {
-      // k123: a replaced bundle (manual DMG update with the menu app closed) must not keep running old code.
-      let onDisk = BundleSwap.onDiskVersion(bundlePath: Bundle.main.bundlePath)
-      if BundleSwap.replaced(running: bundleVersion, onDisk: onDisk) {
-        CoreLog.append("bundle-replaced-restart", [("running", bundleVersion), ("disk", onDisk ?? "-")], logsDir: paths.logsDir)
-        exit(0)
-      }
-      session.coreTick(port: serverPort(), tokenEndpoint: tokenEndpoint)
+  // Core loop: delete queue, token refresh 60 s before expiry, plan re-check (300 s), checkout poll (10 s),
+  // agent heal (B1/B2), lazy token-endpoint discovery (B3), session build retry (B4). One pass every 10 s.
+  let heal = CoreHeal(coordinator: coordinator, clock: clock, logsDir: paths.logsDir)
+  let loader = CoreSessionLoader<BridgeSession>(clock: clock, logsDir: paths.logsDir) { try makeSessionThrowing() }
+  var started = false
+  let timer = DispatchSource.makeTimerSource(queue: DispatchQueue(label: "core"))
+  timer.schedule(deadline: .now(), repeating: CheckoutPoller.interval)
+  timer.setEventHandler {
+    // k123: a replaced bundle (manual DMG update with the menu app closed) must not keep running old code.
+    let onDisk = BundleSwap.onDiskVersion(bundlePath: Bundle.main.bundlePath)
+    if BundleSwap.replaced(running: bundleVersion, onDisk: onDisk) {
+      CoreLog.append("bundle-replaced-restart", [("running", bundleVersion), ("disk", onDisk ?? "-")], logsDir: paths.logsDir)
+      exit(0)
     }
-    timer.resume()
-    withExtendedLifetime(timer) { dispatchMain() }
+    heal.pass()
+    guard let session = loader.current() else {
+      if loader.shouldExit {
+        CoreLog.append("core-exit", [("reason", "session_unavailable"), ("failures", String(loader.failures))], logsDir: paths.logsDir)
+        exit(1)
+      }
+      return
+    }
+    if !started {
+      started = true
+      // An owner from an earlier version never created the hub app session (team gate): do it once now.
+      session.refreshIfNeeded(tokenEndpoint: session.resolveTokenEndpoint())
+      session.ensureHubSession()
+    }
+    session.coreTick(port: serverPort())
   }
-  dispatchMain()
+  timer.resume()
+  withExtendedLifetime(timer) { dispatchMain() }
 }
 
 /// The HyprMux logo as a template image (Contents/Resources); nil under a bare `swift run`.
@@ -78,7 +92,8 @@ let statusIcon: NSImage? = {
 }()
 
 final class MenuController: NSObject, NSApplicationDelegate, NSMenuDelegate, NSWindowDelegate, ASWebAuthenticationPresentationContextProviding {
-  let session = makeSession()
+  /// B4: rebuilt on Sign In… when the first build failed (Keychain not readable yet).
+  var session = makeSession()
   var authSession: ASWebAuthenticationSession?
   var accountText: String?
 
@@ -401,41 +416,57 @@ final class MenuController: NSObject, NSApplicationDelegate, NSMenuDelegate, NSW
   }
 
   @objc func signIn() {
-    guard let s = session else { return }
+    if session == nil { session = makeSession() }
+    guard let s = session else { accountText = "Couldn't read this Mac's key from the Keychain"; return }
     DispatchQueue.global().async { [weak self] in
       let begun = s.beginSignInResult()
       DispatchQueue.main.async {
         guard let self else { return }
         self.accountText = nil
-        let pending: BridgeSession.PendingSignIn
         switch begun {
-        case .failure(let f): self.accountText = f.text; return
-        case .success(let p): pending = p
-        }
-        let a = ASWebAuthenticationSession(url: pending.url, callbackURLScheme: "hyprmux-bridge") { url, error in
-          DispatchQueue.global().async {
-            if url == nil, let error {
-              let f: SignInFailure = (error as? ASWebAuthenticationSessionError)?.code == .canceledLogin
-                ? .cancelled : .browserError(code: (error as NSError).code)
-              let m = s.signInFailed(f, step: "browser")
-              DispatchQueue.main.async { self.accountText = m }
-            } else if case .signedOut(let m) = s.completeSignIn(pending, callback: url) {
-              DispatchQueue.main.async { self.accountText = m }
-            } else {
-              _ = s.readEntitlement()
-              DispatchQueue.main.async { self.runPermissionSetup(.signIn) }
-            }
-          }
-        }
-        a.presentationContextProvider = self
-        a.prefersEphemeralWebBrowserSession = false
-        self.authSession = a
-        if a.start() {
-          s.logSignIn("window")
-        } else {
-          self.accountText = s.signInFailed(.windowNotOpened, step: "window")
+        case .failure(let f): self.accountText = f.text
+        case .success(let p): self.openSignIn(p, session: s, attempt: 0)
         }
       }
+    }
+  }
+
+  /// One browser step. A previous in-flight session is cancelled first (no orphan completing later). A cancel
+  /// right after the window opened (cold browser launch showing a blank page) re-opens the same URL once.
+  func openSignIn(_ pending: BridgeSession.PendingSignIn, session s: BridgeSession, attempt: Int) {
+    authSession?.cancel()
+    let opened = Date()
+    var a: ASWebAuthenticationSession!
+    a = ASWebAuthenticationSession(url: pending.url, callbackURLScheme: "hyprmux-bridge") { [weak self] url, error in
+      DispatchQueue.main.async {
+        guard let self, self.authSession === a else { return }
+        let cancelled = url == nil && (error as? ASWebAuthenticationSessionError)?.code == .canceledLogin
+        if SignInBrowserRetry.shouldRetry(cancelled: cancelled, elapsed: Date().timeIntervalSince(opened), attempt: attempt) {
+          s.logSignIn("browser", error: "quick_cancel_retry")
+          self.openSignIn(pending, session: s, attempt: attempt + 1)
+          return
+        }
+        DispatchQueue.global().async {
+          if url == nil, let error {
+            let f: SignInFailure = cancelled ? .cancelled : .browserError(code: (error as NSError).code)
+            let m = s.signInFailed(f, step: "browser")
+            DispatchQueue.main.async { self.accountText = m }
+          } else if case .signedOut(let m) = s.completeSignIn(pending, callback: url) {
+            DispatchQueue.main.async { self.accountText = m }
+          } else {
+            _ = s.readEntitlement()
+            DispatchQueue.main.async { self.poll(); self.runPermissionSetup(.signIn) }
+          }
+        }
+      }
+    }
+    a.presentationContextProvider = self
+    a.prefersEphemeralWebBrowserSession = false
+    authSession = a
+    if a.start() {
+      s.logSignIn("window")
+    } else {
+      accountText = s.signInFailed(.windowNotOpened, step: "window")
     }
   }
 

@@ -29,6 +29,9 @@ public final class BridgeSession {
   /// The tunnel token a 'Tunnel not found' re-ensure already ran for (once per token, never a loop).
   var notFoundHandledFor: String?
   var tunnelLogOffset: UInt64 = 0
+  /// B3: the OIDC token endpoint, discovered lazily on core passes (cached on success).
+  var tokenEndpoint: String?
+  var lastDiscoverAttempt: TimeInterval = -.infinity
 
   public init(config: ConnectConfig, hub: HubTransport, auth: HubTransport, state: BridgeState, owner: OwnerFiles,
               coordinator: AgentCoordinator, agents: AgentService, clock: BridgeClock, key: Curve25519.Signing.PrivateKey) {
@@ -64,6 +67,22 @@ public final class BridgeSession {
     guard s == 200, let j = HubEnvelope.json(d), let a = j["authorization_endpoint"] as? String,
           let t = j["token_endpoint"] as? String else { return (nil, s) }
     return (Endpoints(authorize: a, token: t), s)
+  }
+
+  /// B3 (HMX21-05): the token endpoint, re-discovered on a later core pass while it is unknown (offline boot,
+  /// issuer down); at most one attempt per BridgeLimits.discoverRetrySeconds; failures go to core.log.
+  public func resolveTokenEndpoint() -> String? {
+    if let tokenEndpoint { return tokenEndpoint }
+    let now = clock.now()
+    guard now - lastDiscoverAttempt >= BridgeLimits.discoverRetrySeconds else { return nil }
+    lastDiscoverAttempt = now
+    let (found, status) = discoverWithStatus()
+    guard let ep = found else {
+      CoreLog.append("token-discover", [("result", "failed"), ("status", status.map(String.init) ?? "unreachable")], logsDir: state.paths.logsDir)
+      return nil
+    }
+    tokenEndpoint = ep.token
+    return ep.token
   }
 
   /// Appends one sign-in step to logs/core.log (step, http status, error code only).
@@ -177,8 +196,10 @@ public final class BridgeSession {
     case .success(let got): t = got; logSignIn("token", status: 200)
     }
     let refresh = t.refresh!
+    let restorePhone: Bool
     do {
       let cur = owner.readOwner()
+      restorePhone = shouldRestorePhoneAccess(current: cur.ownerSub, signingIn: t.sub)
       if cur.ownerSub != t.sub {
         if cur.ownerSub != nil {
           try OwnerChange(state: state, coordinator: coordinator, agents: agents, owner: owner, queue: queue, clock: clock).run(newOwner: t.sub)
@@ -196,7 +217,31 @@ public final class BridgeSession {
     storeEmail(t.email, sub: t.sub)
     logSignIn("done")
     registerHubSession()
+    try? FileManager.default.removeItem(atPath: state.paths.phoneAccessRestorePath)
+    if restorePhone {
+      let r = setPhoneAccess(true, port: Int(state.readEnv()["PORT"] ?? "") ?? 0)
+      CoreLog.append("phone-access-restore", [("result", r.map(Self.stateCode) ?? "off")], logsDir: state.paths.logsDir)
+    }
     return .signedIn(ownerSub: t.sub)
+  }
+
+  /// HMX21-05: a same-account sign-in turns Phone access back on (and re-ensures the tunnel) when it was on:
+  /// after Sign Out (restore marker = this sub) or after needs-sign-in (owner kept, Phone access still on).
+  func shouldRestorePhoneAccess(current: String?, signingIn sub: String) -> Bool {
+    if current == sub { return needsSignIn && state.phoneAccessOn }
+    guard current == nil, let s = try? String(contentsOfFile: state.paths.phoneAccessRestorePath, encoding: .utf8) else { return false }
+    return s.trimmingCharacters(in: .whitespacesAndNewlines) == sub
+  }
+
+  static func stateCode(_ t: TunnelState) -> String {
+    switch t {
+    case .ready: return "ready"
+    case .limit: return "limit"
+    case .signInRequired: return "sign_in_required"
+    case .fairUse: return "fair_use"
+    case .unreachable: return "unreachable"
+    case .failed: return "failed"
+    }
   }
 
   /// Signed in (owner.json kept) but the tokens were dropped after invalid_grant: the menu offers Sign In… again.
@@ -216,7 +261,11 @@ public final class BridgeSession {
       return
     }
     guard case .response(200, let d) = r, let j = HubEnvelope.json(d), let at = j["access_token"] as? String else { return }
-    if let newRT = j["refresh_token"] as? String { try? owner.storeRefreshToken(newRT) }
+    if let newRT = j["refresh_token"] as? String {
+      do { try owner.storeRefreshToken(newRT) } catch {
+        CoreLog.append("refresh-store-failed", [("code", String((error as NSError).code))], logsDir: state.paths.logsDir)
+      }
+    }
     storeEmail(Self.email(j, sub: sub), sub: sub)
     let exp = clock.now() + ((j["expires_in"] as? Double) ?? 300)
     try? owner.writeAccessToken(OwnerAccessToken(ownerSub: sub, ownerEpoch: owner.readOwner().ownerEpoch, accessToken: at, exp: exp))
@@ -338,9 +387,10 @@ public final class BridgeSession {
   }
 
   /// One core pass: delete queue, token refresh, tunnel log check, plan re-check, checkout poll.
-  public func coreTick(port: Int, tokenEndpoint: String?) {
+  public func coreTick(port: Int, tokenEndpoint: String? = nil) {
+    if let tokenEndpoint, self.tokenEndpoint == nil { self.tokenEndpoint = tokenEndpoint }
     try? queue.process()
-    refreshIfNeeded(tokenEndpoint: tokenEndpoint)
+    refreshIfNeeded(tokenEndpoint: resolveTokenEndpoint())
     checkTunnelLog(port: port)
     planRecheck(port: port)
     poller.tick(currentOwner: ownerSub) { readEntitlement(for: $0)?.plan }
