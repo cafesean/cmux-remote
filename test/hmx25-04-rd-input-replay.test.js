@@ -4,7 +4,8 @@
 // screen-stream input(), with an in-process fake helper that keeps the helper's InputEngine rules
 // (ScreenStreamCore/InputCore.swift: gen gate, acceptedEpoch, release retires epoch -> acceptedEpoch = epoch + 1,
 // drag needs left held). The client side copies screen-ws: a 4xx answer or a helper `failed` of the current epoch
-// bumps the epoch and sends release{epoch: the NEW epoch} (lib/screen-ws.js bumpEpoch).
+// bumps the epoch and releases the RETIRED epoch (lib/screen-ws.js bumpEpoch, HMX25-04 fix). The root-cause tests
+// below drive the real screen-ws wired to the real screen-stream.
 const test = require('node:test');
 const assert = require('node:assert');
 const { EventEmitter } = require('events');
@@ -16,7 +17,7 @@ const until = async (f, ms = 2000) => { const t0 = Date.now(); while (!f()) { if
 
 // Fake hm-screen-stream with the InputEngine gate. Every stdin op is recorded.
 function fakeHelper() {
-  const st = { gen: 0, acceptedEpoch: 0, leftHeld: false, ops: [], procs: 0 };
+  const st = { gen: 0, acceptedEpoch: 0, leftHeld: false, ops: [], procs: 0, failSeqs: new Set(), inputs: [] };
   const spawn = () => {
     st.procs++;
     const proc = new EventEmitter();
@@ -34,6 +35,8 @@ function fakeHelper() {
           if (gen !== st.gen || epoch < st.acceptedEpoch) { meta({ kind: 'failed', epoch, seq: it.seq, why: 'stale' }); continue; }
           st.acceptedEpoch = epoch;
           const k = it.t === 'mouse' ? it.type : it.t;
+          st.inputs.push([epoch, it.seq, k]);
+          if (st.failSeqs.has(it.seq)) { meta({ kind: 'failed', epoch, seq: it.seq, why: 'post_failed' }); continue; }
           if (k === 'drag' && !st.leftHeld) { meta({ kind: 'failed', epoch, seq: it.seq, why: 'not_down' }); continue; }
           if (k === 'down') st.leftHeld = true;
           if (k === 'up') st.leftHeld = false;
@@ -65,7 +68,7 @@ function viewer(ss, displayId, gen) {
     if (m.kind === 'posted' && m.epoch === v.epoch) v.posted.add(m.seq);
     if (m.kind === 'failed') { v.failed.push(m); if (m.epoch === v.epoch) bump('failed'); }
   }, onError: () => {} }).push(b) };
-  function bump(reason) { v.epoch++; v.bumps.push(reason); ss.op({ op: 'release', epoch: v.epoch, displayId }); }
+  function bump(reason) { const retired = v.epoch; v.epoch++; v.bumps.push(reason); ss.op({ op: 'release', epoch: retired, displayId }); }
   // The app's literal InputMsg shapes; the native module adds seq.
   v.send = async (...msgs) => {
     const items = msgs.map((m) => videoItem({ ...m, seq: ++v.seq })).filter(Boolean);
@@ -125,30 +128,98 @@ test('second viewer with a new gen mid-drag: the first viewer is retired (409 st
   // The phone up was refused before forward, so no up went out for it: held_stuck stays quiet; the refused line is the evidence.
 });
 
-test('ROOT CAUSE (not fixed here): after one helper failure the screen-ws epoch release retires the new epoch, so every later input is stale forever', async (t) => {
+// ---- real screen-ws (server) -> bridge route (videoItem) -> real screen-stream -> fake helper ----
+const { createScreenWs } = require('../lib/screen-ws');
+function wired(over = {}) {
   const { ss, f, lines } = mk();
-  t.after(() => ss.stopAll());
-  const v = viewer(ss, 1, 1);
-  assert.ok(ss.attach(1, 1, v.sink).ok);
-  await ss.openControl(1, 1, 0);
-  // Any single helper refusal starts it. Here: a drag that reaches the helper with no press held (not_down), as when
-  // the drag batch overtakes its down batch (screen-ws flushes without one POST in flight) or the D159 watchdog upped it.
-  await v.send(drag(0.3, 0.3));
-  await until(() => v.bumps.length >= 1);
-  assert.strictEqual(v.failed[0].why, 'not_down');
-  assert.strictEqual(v.epoch, 1);
-  await until(() => f.st.ops.some((o) => o.op === 'release' && o.epoch === 1));
-  assert.strictEqual(f.st.acceptedEpoch, 2, 'helper release{1} retires epoch 1 itself');
-  // Now nothing works: each tap goes out at epoch N, the helper wants N+1, answers failed stale, screen-ws bumps again.
+  const posts = [];
+  const bridge = {
+    open: (m, q, onChunk) => {
+      const a = ss.attach(q.displayId || 1, q.gen, { write: onChunk });
+      ss.openControl(q.displayId || 1, q.gen, q.epoch);   // bridge.js cmuxScreenVideo
+      return { close: () => a.detach && a.detach() };
+    },
+    op: (m, op) => ss.op(op).then((r) => r.body),
+    input: async (m, body) => {                            // bridge.js POST /cmux/screen/video/in
+      posts.push(body.items.map((x) => x.seq));
+      if (over.delay) await over.delay(posts.length);
+      return ss.input({ ...body, items: body.items.map(videoItem).filter(Boolean) });
+    },
+    info: async () => ({ w: 1280, h: 800, displayW: 2560, displayH: 1600, displayId: 1, fps: 30, axTrusted: true, control: true, focusSecure: false }),
+  };
+  const sw = createScreenWs({ serverToken: () => 'tok', authed: () => true, findMachine: () => ({ id: 'm1' }), accept: () => null, refuse: () => {},
+    policy: null, bridge, kbps: () => 100000, log: () => {} });
+  const ws = new EventEmitter();
+  ws.sent = []; ws.bufferedAmount = 0;
+  ws.send = (d) => { ws.sent.push(typeof d === 'string' ? JSON.parse(d) : { bin: true }); return true; };
+  ws.close = () => {}; ws.markHello = () => {};
+  ws.msg = (o) => ws.emit('message', JSON.stringify(o), false);
+  ws.texts = (t) => ws.sent.filter((x) => x.t === t);
+  const s = sw.attach(ws, { req: {}, u: new URL('http://x.example.test/api/cmux/screen/ws?machine=m1'), m: { id: 'm1' }, display: 1, policyCtx: { cred: { kind: 'device' } } });
+  let seq = 0;
+  const send = (m) => { const q = ++seq; ws.msg({ ...m, seq: q }); return q; };
+  const posted = (q) => ws.texts('posted').some((x) => x.seq === q);
+  return { ss, f, lines, ws, s, send, posted, posts };
+}
+async function hello(w) {
+  w.ws.msg({ t: 'hello', v: 1, codecs: ['h264'], maxW: 780, maxH: 506, maxFps: 30, clientTs: 1 });
+  await until(() => w.ss.state().control && w.ss.state().control.open);
+}
+
+test('fix: a drag item the helper refuses (not_down) costs one epoch, then 4 taps are all posted', async (t) => {
+  const w = wired();
+  t.after(() => { w.s.cleanup(w.s.connId); w.ss.stopAll(); });
+  await hello(w);
+  const d = w.send(drag(0.3, 0.3));
+  await until(() => w.ws.texts('epoch').length === 1);
+  assert.strictEqual(w.ws.texts('epoch')[0].reason, 'failed');
+  await until(() => w.f.st.ops.some((o) => o.op === 'release'));
+  assert.deepStrictEqual(w.f.st.ops.filter((o) => o.op === 'release').map((o) => o.epoch), [0], 'release names the retired epoch');
+  assert.strictEqual(w.f.st.acceptedEpoch, 1);
   for (let i = 0; i < 4; i++) {
-    const tp = await v.send(tap(0.5, 0.5));
-    assert.strictEqual(tp.r.status, 200, 'the Bridge forwards it (its own gate passes)');
-    await until(() => v.failed.some((m) => m.seq === tp.seqs[0]));
-    assert.strictEqual(v.posted.has(tp.seqs[0]), false, 'tap ' + i + ' never posted');
+    const q = w.send(tap(0.5, 0.5));
+    await until(() => w.posted(q));
   }
-  assert.deepStrictEqual(v.failed.slice(1).map((m) => m.why), ['stale', 'stale', 'stale', 'stale']);
-  assert.ok(lines.some((l) => /^screen-input: refused reason=helper_stale gen=1 epoch=\d+ held=/.test(l)), lines.join(' | '));
-  assert.strictEqual(lines.filter((l) => l.startsWith('screen-input: refused reason=helper_stale')).length, 1, 'rate limited');
+  assert.strictEqual(w.ws.texts('epoch').length, 1, 'no further bumps');
+  assert.ok(w.lines.some((l) => l.startsWith('screen-input: refused reason=helper_not_down')), 'the one refusal is logged');
+  assert.ok(d);
+});
+
+test('fix: a drag whose down fails -> its drags/up settle and the next tap is posted', async (t) => {
+  const w = wired();
+  t.after(() => { w.s.cleanup(w.s.connId); w.ss.stopAll(); });
+  await hello(w);
+  w.f.st.failSeqs.add(1);                                  // the down (seq 1) is refused by the helper
+  w.send(down(0.2, 0.2));
+  await until(() => w.ws.texts('epoch').length >= 1);
+  w.send(drag(0.25, 0.2)); w.send(drag(0.3, 0.2));
+  const u = w.send(up(0.3, 0.2));
+  await until(() => w.posted(u) || w.f.st.inputs.some((x) => x[1] === u));
+  await tick(20);
+  const q = w.send(tap(0.5, 0.5));
+  await until(() => w.posted(q));
+  await until(() => w.ss.held.empty());
+  assert.deepStrictEqual(w.f.st.ops.filter((o) => o.op === 'release').map((o) => o.epoch).every((e, i, a) => i === 0 || e > a[i - 1]), true);
+});
+
+test('one input POST in flight: with the first POST delayed, the drag/up batches wait and arrive in order', async (t) => {
+  let release1;
+  const gate1 = new Promise((r) => { release1 = r; });
+  const w = wired({ delay: (n) => (n === 1 ? gate1 : null) });
+  t.after(() => { w.s.cleanup(w.s.connId); w.ss.stopAll(); });
+  await hello(w);
+  const dn = w.send(down(0.2, 0.2));
+  await tick(15);                                          // batch timer fired: POST 1 (the down) is in flight
+  w.send(drag(0.25, 0.2)); w.send(drag(0.3, 0.2));
+  await tick(15);
+  const u = w.send(up(0.3, 0.2));
+  await tick(15);
+  assert.deepStrictEqual(w.posts, [[dn]], 'nothing overtakes the delayed down');
+  release1();
+  await until(() => w.posted(u));
+  assert.deepStrictEqual(w.posts.flat(), [dn, dn + 1, dn + 2, u], 'in order');
+  assert.deepStrictEqual(w.ws.texts('epoch'), [], 'no not_down, no bump');
+  assert.ok(w.ss.held.empty());
 });
 
 test('held_stuck: an up forwarded but never posted logs once with the parts and lastUpSeq', async (t) => {

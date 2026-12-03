@@ -236,11 +236,15 @@ test('epoch: posted/released carry connId+gen+epoch; older-epoch answers ignored
   assert.deepStrictEqual(ws.texts('posted')[0], { t: 'posted', connId: s.connId, gen: 1, epoch: 0, seq: 2 });
   b.push(meta({ kind: 'failed', epoch: 0, seq: 3, why: 'x' }));
   assert.deepStrictEqual(ws.texts('epoch')[0], { t: 'epoch', connId: s.connId, gen: 1, epoch: 1, reason: 'failed' });
-  assert.ok(b.ops.some((o) => o.op === 'release' && o.epoch === 1));
-  b.push(meta({ kind: 'posted', epoch: 0, seq: 4 })); b.push(meta({ kind: 'released', epoch: 0 }));
-  assert.strictEqual(ws.texts('posted').length, 1); assert.strictEqual(ws.texts('released').length, 0);
-  b.push(meta({ kind: 'released', epoch: 1 }));
+  // HMX25-04: the release names the RETIRED epoch (helper release(e) -> acceptedEpoch = e + 1), never the new one.
+  assert.deepStrictEqual(b.ops.filter((o) => o.op === 'release').map((o) => o.epoch), [0]);
+  b.push(meta({ kind: 'posted', epoch: 0, seq: 4 }));
+  assert.strictEqual(ws.texts('posted').length, 1, 'older-epoch posted ignored');
+  b.push(meta({ kind: 'released', epoch: 0 }));   // the answer to that release: told in the current epoch
   assert.deepStrictEqual(ws.texts('released')[0], { t: 'released', connId: s.connId, gen: 1, epoch: 1 });
+  b.push(meta({ kind: 'failed', epoch: 1, seq: 5, why: 'x' }));   // epoch 2, release 1
+  b.push(meta({ kind: 'released', epoch: 0 }));
+  assert.strictEqual(ws.texts('released').length, 1, 'a release two epochs back is ignored');
 });
 
 test('revoke during a delayed POST: late answer of the older epoch is ignored', async () => {
