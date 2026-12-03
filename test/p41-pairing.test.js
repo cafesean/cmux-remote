@@ -128,7 +128,8 @@ test('devices.json never contains the raw key', async () => {
     assert.deepStrictEqual(Object.keys(stored).sort(), ['canInvite', 'createdAt', 'deviceName', 'id', 'invitedBy', 'keyHash', 'lastSeenAt', 'local']);
     assert.strictEqual(stored.deviceName, 'Test iPhone');
     assert.strictEqual(fs.statSync(m.file).mode & 0o777, 0o600);
-    assert.strictEqual(fs.readdirSync(m.dir).length, 1, 'the atomic-write temp file is gone');
+    // P48-S01: the claim reply carries serverId, so the server-id file now sits next to devices.json.
+    assert.deepStrictEqual(fs.readdirSync(m.dir).sort(), ['devices.json', 'server-id'], 'the atomic-write temp file is gone');
   } finally { await m.close(); }
 });
 
