@@ -76,3 +76,6 @@ HUB_CLIENT_ID=${HYPRMUX_HUB_CLIENT_ID-apmcnx_appmatic-hub.zDT0bZHA-Xs3xskZ7iiqyw
 sed -e "s/__VERSION__/$VERSION/g" -e "s/__HUB_CLIENT_ID__/$HUB_CLIENT_ID/g" $HERE/Info.plist > "$C/Info.plist"
 plutil -lint -s "$C/Info.plist"
 echo "packaged: $APP ($VERSION, cloudflared $(ref version))"
+# HMX23-05: a build output must not add a "HyprMux Bridge" icon to the Apps view: LaunchServices forgets it.
+# Unregister only (the app stays); a failure is logged and ignored.
+/System/Library/Frameworks/CoreServices.framework/Frameworks/LaunchServices.framework/Support/lsregister -u "$APP" >/dev/null 2>&1 && echo "lsregister -u: ok ($APP)" || echo "lsregister -u: failed, ignored ($APP)"

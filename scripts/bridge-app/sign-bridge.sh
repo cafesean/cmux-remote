@@ -73,3 +73,8 @@ spctl -a -vvv -t install "$OUT/HyprMuxBridge.dmg" 2>&1 | tee "$OUT/spctl-dmg.txt
 spctl -a -vvv -t execute "$APP" 2>&1 | tee "$OUT/spctl-app.txt"
 shasum -a 256 "$OUT/HyprMuxBridge.dmg" | tee "$OUT/HyprMuxBridge.dmg.sha256"
 echo "signed + notarized: $OUT/HyprMuxBridge.dmg"
+# HMX23-05: the signed app (and its DMG staging copy) must not add a "HyprMux Bridge" icon to the Apps view.
+# Unregister only (the files stay); a failure is logged and ignored.
+LSREG=/System/Library/Frameworks/CoreServices.framework/Frameworks/LaunchServices.framework/Support/lsregister
+$LSREG -u "$STAGE/HyprMux Bridge.app" >/dev/null 2>&1 || true
+$LSREG -u "$APP" >/dev/null 2>&1 && echo "lsregister -u: ok ($APP)" || echo "lsregister -u: failed, ignored ($APP)"
