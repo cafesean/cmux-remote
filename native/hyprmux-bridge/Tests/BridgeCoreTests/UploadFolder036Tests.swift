@@ -30,9 +30,11 @@ final class UploadFolder036Tests: XCTestCase {
     XCTAssertEqual(st.st_mode & 0o777, 0o600)
   }
 
-  func testMenuOffersUploadFolder() {
-    let m = MenuModel.items(MenuInput(status: "Online", version: "0.3.6"))
-    XCTAssertTrue(m.contains(.action("Upload Folder…", .chooseUploadFolder)))
+  /// k236: the upload folder choice moved from the menu to Settings > Folders (Change…).
+  func testSettingsOffersUploadFolder() {
+    let v = SettingsModel.view(SettingsInput(remoteAccessOn: false, version: "0.3.6", home: "/Users/x",
+                                             uploadDir: "/Users/x/HyprMux-Uploads", uploadDirIsDefault: true))
+    XCTAssertEqual(v.folders[0].buttons[0], SettingsButton(title: "Change…", action: .change(.upload), enabled: true))
   }
 }
 

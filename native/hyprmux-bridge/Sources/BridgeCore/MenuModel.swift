@@ -7,6 +7,8 @@ public enum MenuAction: Equatable, Sendable {
   case allowScreenRecording, allowAccessibility
   case chooseUploadFolder
   case chooseTasksFolder, clearTasksFolder   // p45 S7 (D11)
+  /// k236: the folder settings live in the Settings window (SettingsModel), not in the menu.
+  case openSettings
 }
 
 public indirect enum MenuItem: Equatable, Sendable {
@@ -63,6 +65,17 @@ public enum MenuModel {
   public static let tasksFolderTitle = "Session Tasks Folder…"
   public static let clearTasksFolderTitle = "Clear Session Tasks Folder"
   public static let upgradeSymbol = "arrow.up.circle.fill"
+  public static let settingsTitle = "Settings…"
+  public static let checkUpdatesTitle = "Check for Updates…"
+
+  /// Standard macOS shortcuts (HIG): ⌘, opens Settings, ⌘Q quits. Empty = no shortcut.
+  public static func keyEquivalent(_ a: MenuAction) -> String {
+    switch a {
+    case .openSettings: return ","
+    case .quit: return "q"
+    default: return ""
+    }
+  }
 
   /// "Stopped" reads as Offline; every other status word is shown as is.
   public static func statusWord(_ status: String) -> String { status == "Stopped" ? "Offline" : status }
@@ -97,13 +110,11 @@ public enum MenuModel {
     if signedIn { out.append(.action("Devices…", .devices)) }
     out.append(.separator)
     out.append(.action(remoteAccessTitle, .toggleRemoteAccess, checked: i.remoteAccessOn))
-    // k95: the user should be able to configure the destination folder for files dropped in.
-    out.append(.action("Upload Folder…", .chooseUploadFolder))
-    // p45 S7 (D11): the folder of this Mac's session task files (HYPERMUX_TASKS_DIR), for the session outline.
-    out.append(.action(tasksFolderTitle, .chooseTasksFolder))
-    if i.tasksFolderSet { out.append(.action(clearTasksFolderTitle, .clearTasksFolder)) }
+    out.append(.separator)
+    // k236: one Settings window holds the folders (Upload, Session Tasks) instead of three menu items.
+    out.append(.action(settingsTitle, .openSettings))
     // k195 (2026-11-26): "Doesn't the bridge need check for updates?" — always in the menu, not only with Option held.
-    out.append(.action("Check for Updates…", .checkUpdate))
+    out.append(.action(checkUpdatesTitle, .checkUpdate))
     out.append(.separator)
     if i.optionHeld {
       out += [.info("Troubleshooting"), .action("Restart", .restart), .action("Open Logs", .openLogs),

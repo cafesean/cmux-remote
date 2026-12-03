@@ -182,6 +182,10 @@ public struct BridgeState: Sendable {
   /// k95: the folder dropped files are saved to (Bridge menu "Upload Folder…"). One UPLOAD_DIR line: replaced in
   /// place, else appended; every other line is kept as written. The daemon reads it on its next start.
   public func setUploadDir(_ dir: String) throws { try setEnvKey("UPLOAD_DIR", dir) }
+  /// k236 Settings "Clear": drops the UPLOAD_DIR line, so the Bridge default folder is used again.
+  public func clearUploadDir() throws { try setEnvKey("UPLOAD_DIR", nil) }
+  /// True while an UPLOAD_DIR line is set (Settings enables Clear).
+  public var uploadDirIsSet: Bool { !(readEnv()["UPLOAD_DIR"] ?? "").isEmpty }
 
   /// One KEY= line in the env file: replaced in place (duplicates dropped), else appended; nil removes it. Every
   /// other line is kept as written; the file stays 0600.

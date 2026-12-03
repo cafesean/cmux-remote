@@ -105,6 +105,8 @@ final class MenuController: NSObject, NSApplicationDelegate, NSMenuDelegate, NSW
   var noticeText: String?
   var coreNoticeURL: URL?
   var updateText: String?
+  /// HMX23-02: an update install is running (one at a time).
+  var updating = false
   var timer: Timer?
   var permissions: PermissionStatus?
   var permissionWatcher = PermissionWatcher()
@@ -332,7 +334,7 @@ final class MenuController: NSObject, NSApplicationDelegate, NSMenuDelegate, NSW
         }
         menu.addItem(mi)
       case .action(let t, let a, let checked):
-        let mi = NSMenuItem(title: t, action: #selector(performMenuAction(_:)), keyEquivalent: "")
+        let mi = NSMenuItem(title: t, action: #selector(performMenuAction(_:)), keyEquivalent: MenuModel.keyEquivalent(a))
         mi.target = self
         mi.tag = menuActions.count
         menuActions.append(a)
@@ -402,7 +404,153 @@ final class MenuController: NSObject, NSApplicationDelegate, NSMenuDelegate, NSW
     case .chooseUploadFolder: chooseUploadFolder()
     case .chooseTasksFolder: chooseTasksFolder()
     case .clearTasksFolder: clearTasksFolder()
+    case .openSettings: showSettings()
     }
+  }
+
+  // MARK: Settings window (k236: General + Folders; HIG toolbar-tab Settings window, centered)
+
+  var settingsWindow: NSWindow?
+  var settingsActions: [SettingsAction] = []
+  var settingsTabs: NSTabViewController?
+
+  func settingsInput() -> SettingsInput {
+    SettingsInput(remoteAccessOn: state.phoneAccessOn, version: bundleVersion, home: paths.home, uploadDir: state.uploadDir(),
+                  uploadDirIsDefault: !state.uploadDirIsSet, tasksDir: state.tasksDir(), updateLine: updateText,
+                  updating: updating)
+  }
+
+  @objc func showSettings() {
+    let selected = settingsTabs?.selectedTabViewItemIndex ?? 0
+    let v = SettingsModel.view(settingsInput())
+    settingsActions = []
+    let tabs = NSTabViewController()
+    tabs.tabStyle = .toolbar
+    let general = NSTabViewItem(viewController: pane(generalRows(v)))
+    general.label = v.sections[0]
+    general.image = NSImage(systemSymbolName: "gearshape", accessibilityDescription: nil)
+    let folders = NSTabViewItem(viewController: pane(folderRows(v)))
+    folders.label = v.sections[1]
+    folders.image = NSImage(systemSymbolName: "folder", accessibilityDescription: nil)
+    tabs.addTabViewItem(general)
+    tabs.addTabViewItem(folders)
+    tabs.selectedTabViewItemIndex = min(selected, 1)
+    settingsTabs = tabs
+    let w: NSWindow
+    if let existing = settingsWindow {
+      w = existing
+      w.contentViewController = tabs
+    } else {
+      w = NSWindow(contentViewController: tabs)
+      w.styleMask = [.titled, .closable]
+      w.isReleasedWhenClosed = false
+      w.delegate = self
+      w.center()
+      settingsWindow = w
+    }
+    NSApp.activate(ignoringOtherApps: true)
+    w.makeKeyAndOrderFront(nil)
+  }
+
+  /// Re-render the open Settings window (after a change or an update check); no-op while it is closed.
+  func refreshSettings() { if settingsWindow?.isVisible == true { showSettings() } }
+
+  func pane(_ rows: [[NSView]]) -> NSViewController {
+    let grid = NSGridView(views: rows)
+    grid.rowSpacing = 10
+    grid.columnSpacing = 12
+    grid.column(at: 0).xPlacement = .trailing
+    grid.translatesAutoresizingMaskIntoConstraints = false
+    let vc = NSViewController()
+    let root = NSView()
+    root.addSubview(grid)
+    NSLayoutConstraint.activate([
+      grid.topAnchor.constraint(equalTo: root.topAnchor, constant: 20),
+      grid.bottomAnchor.constraint(equalTo: root.bottomAnchor, constant: -20),
+      grid.leadingAnchor.constraint(equalTo: root.leadingAnchor, constant: 20),
+      grid.trailingAnchor.constraint(equalTo: root.trailingAnchor, constant: -20),
+      root.widthAnchor.constraint(greaterThanOrEqualToConstant: 520),
+    ])
+    vc.view = root
+    return vc
+  }
+
+  func settingsButton(_ b: SettingsButton) -> NSButton {
+    let btn = NSButton(title: b.title, target: self, action: #selector(performSettingsAction(_:)))
+    btn.bezelStyle = .rounded
+    btn.isEnabled = b.enabled
+    btn.tag = settingsActions.count
+    settingsActions.append(b.action)
+    return btn
+  }
+
+  func small(_ s: String) -> NSTextField {
+    let l = NSTextField(wrappingLabelWithString: s)
+    l.font = .systemFont(ofSize: NSFont.smallSystemFontSize)
+    l.textColor = .secondaryLabelColor
+    return l
+  }
+
+  func generalRows(_ v: SettingsView) -> [[NSView]] {
+    let remote = NSButton(checkboxWithTitle: v.remoteAccessTitle, target: self, action: #selector(performSettingsAction(_:)))
+    remote.state = v.remoteAccessOn ? .on : .off
+    remote.tag = settingsActions.count
+    settingsActions.append(.toggleRemoteAccess)
+    var rows: [[NSView]] = [[NSTextField(labelWithString: "Remote access:"), remote],
+                            [NSTextField(labelWithString: "Updates:"), settingsButton(v.checkUpdates)],
+                            [NSGridCell.emptyContentView, small(v.versionLine)]]
+    if let u = v.updateLine { rows.append([NSGridCell.emptyContentView, small(u)]) }
+    return rows
+  }
+
+  func folderRows(_ v: SettingsView) -> [[NSView]] {
+    var rows: [[NSView]] = []
+    for f in v.folders {
+      let path = NSTextField(labelWithString: f.path)
+      path.font = .monospacedSystemFont(ofSize: NSFont.smallSystemFontSize, weight: .regular)
+      path.lineBreakMode = .byTruncatingMiddle
+      path.toolTip = f.path
+      let buttons = NSStackView(views: f.buttons.map(settingsButton))
+      buttons.spacing = 8
+      rows.append([NSTextField(labelWithString: f.title + ":"), path])
+      rows.append([NSGridCell.emptyContentView, buttons])
+      rows.append([NSGridCell.emptyContentView, small(f.hint)])
+    }
+    return rows
+  }
+
+  @objc func performSettingsAction(_ sender: NSButton) {
+    guard sender.tag >= 0, sender.tag < settingsActions.count else { return }
+    switch settingsActions[sender.tag] {
+    case .toggleRemoteAccess: togglePhone()
+    case .checkUpdate: checkUpdate()
+    case .change(.upload): chooseUploadFolder()
+    case .change(.tasks): chooseTasksFolder()
+    case .showInFinder(.upload): showInFinder(state.uploadDir())
+    case .showInFinder(.tasks): if let d = state.tasksDir() { showInFinder(d) }
+    case .clear(.upload): clearUploadFolder()
+    case .clear(.tasks): clearTasksFolder()
+    }
+    refreshSettings()
+  }
+
+  func showInFinder(_ path: String) {
+    let url = URL(fileURLWithPath: path)
+    if FileManager.default.fileExists(atPath: path) { NSWorkspace.shared.activateFileViewerSelecting([url]) }
+    else { alert("Folder not found", "It may have been moved or deleted. Choose it again with Change….") }
+  }
+
+  /// k236: Clear on the upload folder = back to the Bridge default folder; the daemon restarts to take it.
+  func clearUploadFolder() {
+    do { try state.clearUploadDir(); try agents.restart(.daemon) }
+    catch { alert("Couldn't reset the upload folder", "\(error)") }
+  }
+
+  func alert(_ title: String, _ text: String) {
+    let a = NSAlert()
+    a.messageText = title
+    a.informativeText = text
+    a.runModal()
   }
 
   /// Allow Remote Access: off stops the tunnel agent only (the tunnel and its hostname are kept, never deleted).
@@ -411,7 +559,7 @@ final class MenuController: NSObject, NSApplicationDelegate, NSMenuDelegate, NSW
     let port = serverPort()
     DispatchQueue.global().async { [weak self] in
       if let s = self?.session { s.setPhoneAccess(on, port: port) } else { try? state.setPhoneAccess(on) }
-      DispatchQueue.main.async { self?.poll() }
+      DispatchQueue.main.async { self?.poll(); self?.refreshSettings() }
     }
   }
 
@@ -639,6 +787,7 @@ final class MenuController: NSObject, NSApplicationDelegate, NSMenuDelegate, NSW
   }
 
   func windowWillClose(_ notification: Notification) {
+    if (notification.object as? NSWindow) === settingsWindow { settingsWindow = nil; settingsTabs = nil; return }
     guard (notification.object as? NSWindow) === connectWindow else { return }
     connectWindow = nil; connectQR = nil; connectStatus = nil; connectCode = nil; connectAddress = nil; connectCopy = nil
     connectLink = nil

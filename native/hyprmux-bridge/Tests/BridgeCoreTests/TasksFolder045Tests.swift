@@ -91,14 +91,15 @@ final class TasksFolder045Tests: XCTestCase {
     XCTAssertEqual(mode(state), 0o600)
   }
 
-  func testMenuShowsTasksFolderNextToUploadFolderAndClearWhenSet() {
-    let off = MenuModel.items(MenuInput(status: "Online", version: "0.3.14"))
-    guard let u = off.firstIndex(of: .action("Upload Folder…", .chooseUploadFolder)) else { return XCTFail("no Upload Folder…") }
-    XCTAssertEqual(off[u + 1], .action("Session Tasks Folder…", .chooseTasksFolder))
-    XCTAssertFalse(off.contains(.action("Clear Session Tasks Folder", .clearTasksFolder)))
-    let on = MenuModel.items(MenuInput(status: "Online", version: "0.3.14", tasksFolderSet: true))
-    guard let u2 = on.firstIndex(of: .action("Upload Folder…", .chooseUploadFolder)) else { return XCTFail("no Upload Folder…") }
-    XCTAssertEqual(Array(on[(u2 + 1)...(u2 + 2)]), [.action("Session Tasks Folder…", .chooseTasksFolder),
-                                                    .action("Clear Session Tasks Folder", .clearTasksFolder)])
+  /// k236: the tasks folder row lives in Settings > Folders, after the upload folder; Clear only when set.
+  func testSettingsShowsTasksFolderAfterUploadFolderAndClearWhenSet() {
+    let base = SettingsInput(remoteAccessOn: false, version: "0.3.14", home: "/Users/x", uploadDir: "/Users/x/HyprMux-Uploads",
+                             uploadDirIsDefault: true)
+    let off = SettingsModel.view(base)
+    XCTAssertEqual(off.folders.map(\.folder), [.upload, .tasks])
+    XCTAssertEqual(off.folders[1].buttons.first { $0.action == .clear(.tasks) }?.enabled, false)
+    var on = base; on.tasksDir = "/Users/x/tasks"
+    XCTAssertEqual(SettingsModel.view(on).folders[1].buttons.first { $0.action == .clear(.tasks) }?.enabled, true)
   }
+
 }
