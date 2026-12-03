@@ -27,6 +27,8 @@ public enum BridgeLimits {
   public static let updateMountTimeoutSeconds: TimeInterval = 60
   /// Seconds the relaunch helper waits for this process to quit before opening the new bundle.
   public static let updateRelaunchDelaySeconds: TimeInterval = 1
+  /// Seconds one lsregister run (-dump, -u, -f) may take before it is abandoned (HMX23-05; logged, never fatal).
+  public static let lsregisterTimeoutSeconds: TimeInterval = 60
 
   // HMX23-04: the Bridge installs updates by itself (AutoUpdater + AutoUpdateScheduler).
   /// Seconds after Bridge launch before the first automatic update check (agents and the tunnel settle first).

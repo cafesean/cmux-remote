@@ -20,6 +20,10 @@ public protocol UpdateIO {
   func trash(_ url: URL) throws -> URL
   func move(_ src: URL, to dst: URL) throws
   func remove(_ url: URL)
+  /// HMX23-05: LaunchServices forgets a bundle path (lsregister -u); true = ok. Never fails the update.
+  func lsUnregister(_ app: URL) -> Bool
+  /// HMX23-05: LaunchServices registers a bundle path (lsregister -f); true = ok. Never fails the update.
+  func lsRegister(_ app: URL) -> Bool
 }
 
 public enum UpdateInstallError: Error, Equatable {
@@ -47,10 +51,14 @@ public struct UpdateInstaller {
   /// Where the app is installed: /Applications/<bundle name>.
   public let destination: URL
   public let downloadTimeout: TimeInterval
+  /// CoreLog sink (event, fields).
+  public let log: (String, [(String, String?)]) -> Void
 
   public init(io: UpdateIO, running: URL, destination: URL,
-              downloadTimeout: TimeInterval = BridgeLimits.updateDownloadTimeoutSeconds) {
+              downloadTimeout: TimeInterval = BridgeLimits.updateDownloadTimeoutSeconds,
+              log: @escaping (String, [(String, String?)]) -> Void = { _, _ in }) {
     self.io = io; self.running = running; self.destination = destination; self.downloadTimeout = downloadTimeout
+    self.log = log
   }
 
   public static func isSHA256(_ s: String?) -> Bool {
@@ -95,7 +103,18 @@ public struct UpdateInstaller {
       trashed.append((o, t))
     }
     guard (try? io.move(staged, to: destination)) != nil else { rollback(); return .failure(.swap) }
+    reregister(trashed: trashed.map(\.to))
     return .success(destination)
+  }
+
+  /// HMX23-05: after a successful swap, LaunchServices forgets each trashed bundle (else every update adds an
+  /// "HyprMux Bridge" icon to the Apps view) and registers the new one. Logged; never fails the update.
+  func reregister(trashed: [URL]) {
+    let failed = trashed.filter { !io.lsUnregister($0) }.count
+    let registered = io.lsRegister(destination)
+    log("update-lsregister", [("result", failed == 0 && registered ? "ok" : "partial"),
+                              ("unregistered", String(trashed.count - failed)), ("failed", String(failed)),
+                              ("registered", registered ? "yes" : "no")])
   }
 }
 
@@ -165,6 +184,8 @@ public struct SystemUpdateIO: UpdateIO {
   }
 
   public func move(_ src: URL, to dst: URL) throws { try fm.moveItem(at: src, to: dst) }
+  public func lsUnregister(_ app: URL) -> Bool { SystemLSRegister().unregister(app.path) }
+  public func lsRegister(_ app: URL) -> Bool { SystemLSRegister().register(app.path) }
 
   public func remove(_ url: URL) {
     try? fm.removeItem(at: url)

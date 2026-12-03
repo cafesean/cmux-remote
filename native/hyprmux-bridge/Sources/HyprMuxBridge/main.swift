@@ -34,6 +34,9 @@ func makeSessionThrowing() throws -> BridgeSession {
                        clock: clock, key: key)
 }
 
+/// CoreLog sink for BridgeCore helpers that take a logger.
+func coreLog(_ event: String, _ fields: [(String, String?)]) { CoreLog.append(event, fields, logsDir: paths.logsDir) }
+
 func prepareState() {
   try? state.ensure()
   try? state.retireC3IfFirstLaunch()
@@ -49,6 +52,13 @@ if CommandLine.arguments.contains("--core") {
   let manifest = outcome == .updateDidNotStart ? UpdateCheck.fetch() : nil
   try? CoreStatus.from(outcome, version: bundleVersion, manifest: manifest, at: Date().timeIntervalSince1970)
     .write(to: paths.coreStatusPath)
+  // HMX23-05: once per version, LaunchServices forgets every other registered Bridge copy (Trash, old scratch
+  // builds) so the Apps view shows one icon. Unregister only; off the core loop (lsregister -dump is slow).
+  DispatchQueue.global(qos: .utility).async {
+    LaunchServicesCleanup(io: SystemLSRegister(), bundleID: Bundle.main.bundleIdentifier ?? BridgeAgent.bundleIdentifier,
+                          running: Bundle.main.bundlePath, version: bundleVersion,
+                          markerPath: paths.lsCleanupVersionPath, log: coreLog).runIfNewVersion()
+  }
   // Core loop: delete queue, token refresh 60 s before expiry, plan re-check (300 s), checkout poll (10 s),
   // agent heal (B1/B2), lazy token-endpoint discovery (B3), session build retry (B4). One pass every 10 s.
   let heal = CoreHeal(coordinator: coordinator, clock: clock, logsDir: paths.logsDir)
@@ -99,7 +109,7 @@ struct LiveAutoUpdateEnv: AutoUpdateEnv {
   func install(_ offer: UpdateOffer) -> Result<URL, UpdateInstallError> {
     let running = Bundle.main.bundleURL
     let dest = URL(fileURLWithPath: "/Applications").appendingPathComponent(running.lastPathComponent)
-    return UpdateInstaller(io: SystemUpdateIO(), running: running, destination: dest).install(offer)
+    return UpdateInstaller(io: SystemUpdateIO(), running: running, destination: dest, log: coreLog).install(offer)
   }
   func log(_ event: String, _ fields: [(String, String)]) { CoreLog.append(event, fields.map { ($0.0, Optional($0.1)) }, logsDir: paths.logsDir) }
 }
@@ -890,7 +900,7 @@ final class MenuController: NSObject, NSApplicationDelegate, NSMenuDelegate, NSW
     let running = Bundle.main.bundleURL
     let dest = URL(fileURLWithPath: "/Applications").appendingPathComponent(running.lastPathComponent)
     DispatchQueue.global().async { [weak self] in
-      let r = UpdateInstaller(io: SystemUpdateIO(), running: running, destination: dest).install(offer)
+      let r = UpdateInstaller(io: SystemUpdateIO(), running: running, destination: dest, log: coreLog).install(offer)
       CoreLog.append("update-install", [("version", offer.version), ("result", { if case .failure(let e) = r { return "\(e)" }; return "ok" }())],
                      logsDir: paths.logsDir)
       DispatchQueue.main.async {

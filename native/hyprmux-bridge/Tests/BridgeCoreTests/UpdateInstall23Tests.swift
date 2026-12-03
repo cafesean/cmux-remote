@@ -37,6 +37,9 @@ final class UpdateInstall23Tests: XCTestCase {
       log.append("move \(src.lastPathComponent)"); files.remove(src.path); files.insert(dst.path); version[dst.path] = version[src.path]
     }
     func remove(_ url: URL) { files.remove(url.path) }
+    var lsFail = false
+    func lsUnregister(_ app: URL) -> Bool { log.append("ls -u \(app.path)"); return !lsFail }
+    func lsRegister(_ app: URL) -> Bool { log.append("ls -f \(app.path)"); return !lsFail }
   }
 
   func io(digest: String? = nil) -> FakeIO {
@@ -119,6 +122,39 @@ final class UpdateInstall23Tests: XCTestCase {
     let f = io(); f.failTrashOf = running.path
     XCTAssertEqual(UpdateInstaller(io: f, running: running, destination: dest).install(offer), .failure(.swap))
     XCTAssertEqual(f.version[dest.path], "0.6.4")
+  }
+
+  // HMX23-05: each trashed bundle leaves LaunchServices, the new one is registered; rollback adds nothing.
+  func testSwapUnregistersEachTrashedCopyAndRegistersDest() {
+    let f = io()
+    let elsewhere = URL(fileURLWithPath: "/Users/x/Downloads/HyprMux Bridge.app")
+    f.files.insert(elsewhere.path); f.files.insert(dest.path); f.team[elsewhere.path] = "TEAMEXAMPLE"
+    var logged: [(String, [(String, String?)])] = []
+    let r = UpdateInstaller(io: f, running: elsewhere, destination: dest, log: { logged.append(($0, $1)) }).install(offer)
+    XCTAssertEqual(r, .success(dest))
+    let ls = f.log.filter { $0.hasPrefix("ls ") }
+    XCTAssertEqual(ls, ["ls -u /Users/x/.Trash/HyprMux Bridge.app", "ls -u /Users/x/.Trash/HyprMux Bridge.app", "ls -f \(dest.path)"])
+    // Unregister only after the new bundle is in place.
+    XCTAssertLessThan(f.log.firstIndex(of: "move .HyprMux Bridge.app.update")!, f.log.firstIndex { $0.hasPrefix("ls -u") }!)
+    XCTAssertEqual(logged.map(\.0), ["update-lsregister"])
+    XCTAssertEqual(logged[0].1.first?.1, "ok")
+  }
+
+  func testLsregisterFailureNeverFailsUpdate() {
+    let f = io(); f.lsFail = true
+    var logged: [(String, [(String, String?)])] = []
+    XCTAssertEqual(UpdateInstaller(io: f, running: running, destination: dest, log: { logged.append(($0, $1)) }).install(offer), .success(dest))
+    XCTAssertEqual(f.version[dest.path], "9.9.9")
+    XCTAssertEqual(logged[0].1.first?.1, "partial")
+  }
+
+  func testRollbackCallsNoLsregister() {
+    let f = io(); f.failMove = true
+    XCTAssertEqual(UpdateInstaller(io: f, running: running, destination: dest).install(offer), .failure(.swap))
+    XCTAssertFalse(f.log.contains { $0.hasPrefix("ls ") })
+    let g = io(); g.failTrashOf = running.path
+    XCTAssertEqual(UpdateInstaller(io: g, running: running, destination: dest).install(offer), .failure(.swap))
+    XCTAssertFalse(g.log.contains { $0.hasPrefix("ls ") })
   }
 
   func testSHA256Shape() {
