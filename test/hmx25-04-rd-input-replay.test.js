@@ -104,8 +104,8 @@ test('one drag (down, drag moves in 8 ms batches, up): held ends empty and the n
   assert.deepStrictEqual(lines.filter((l) => l.startsWith('screen-input:') && !l.includes('reason=control_busy gen=-')), [], 'no video-path refusal or stuck press');
 });
 
-test('second viewer with a new gen mid-drag: the first viewer is retired (409 stale, refused reason=stale_gen logged)', async (t) => {
-  const { ss, f, lines } = mk();
+test('HMX26-01: second viewer with a new gen mid-drag does not retire the first viewer (p43 §12.9 lease)', async (t) => {
+  const { ss, f, lines } = mk({ controlIdleMs: 60 });
   t.after(() => ss.stopAll());
   const phone = viewer(ss, 1, 2);               // phone stream after a downscale: gen 2
   assert.ok(ss.attach(1, 2, phone.sink).ok);
@@ -114,18 +114,57 @@ test('second viewer with a new gen mid-drag: the first viewer is retired (409 st
   await phone.send(drag(0.3, 0.2));
   const mac = viewer(ss, 1, 1);                 // a second screen-ws viewer starts at gen 1 (onHello: gen = 1)
   assert.ok(ss.attach(1, 1, mac.sink).ok);
-  await ss.openControl(1, 1, 0);
+  assert.deepStrictEqual(await ss.openControl(1, 1, 0), { ok: true, lease: 'busy' }, 'opening a viewer takes no control');
   assert.strictEqual(f.st.gen, 1, 'helper restarted capture in the new viewer gen');
   const u = await phone.send(up(0.4, 0.2));
-  assert.strictEqual(u.r.status, 409);
-  assert.strictEqual(u.r.body.error, 'stale');
-  assert.deepStrictEqual(ss.held.parts(), ['left'], 'the phone press stays held: its up never reached the helper');
-  const tp = await phone.send(tap(0.5, 0.5));
-  assert.strictEqual(tp.r.status, 409, 'every later phone tap is refused');
-  const refusals = lines.filter((l) => l.startsWith('screen-input: refused reason=stale_gen gen=2'));
-  assert.strictEqual(refusals.length, 1, 'one line per reason per viewer per window: ' + lines.join(' | '));
-  assert.match(refusals[0], /held=left control=retired viewers=2 controlGen=1/);
-  // The phone up was refused before forward, so no up went out for it: held_stuck stays quiet; the refused line is the evidence.
+  assert.strictEqual(u.r.status, 200, 'the phone keeps control: its up posts');
+  await until(() => f.st.inputs.some((x) => x[1] === u.seqs[0]));
+  await until(() => ss.held.empty());
+  assert.ok(!lines.some((l) => /reason=stale_gen|control=retired/.test(l)), lines.join(' | '));
+});
+
+// Mirrors the app/screen-ws answer handling: input_blocked (control_busy) bumps nothing (lib/screen-ws.js flush).
+function leaseViewer(ss, displayId, gen) {
+  const v = viewer(ss, displayId, gen);
+  v.send = async (...msgs) => {
+    const items = msgs.map((m) => videoItem({ ...m, seq: ++v.seq })).filter(Boolean);
+    const r = await ss.input({ gen: v.gen, epoch: v.epoch, items });
+    v.answers.push(r);
+    return { r, seqs: items.map((x) => x.seq) };
+  };
+  return v;
+}
+
+test('HMX26-01 replay: phone holds control, iPad opens a new gen; lease moves only by input after the holder idles', async (t) => {
+  const { ss, f, lines } = mk({ controlIdleMs: 80 });
+  t.after(() => ss.stopAll());
+  const phone = leaseViewer(ss, 1, 1);
+  ss.attach(1, 1, phone.sink);
+  await ss.openControl(1, 1, 0);
+  const p1 = await phone.send(tap(0.1, 0.1));
+  assert.strictEqual(p1.r.status, 200);
+  const ipad = leaseViewer(ss, 1, 2);            // iPad opens a NEW gen
+  ss.attach(1, 2, ipad.sink);
+  await ss.openControl(1, 2, 0);
+  const p2 = await phone.send(tap(0.2, 0.2));
+  assert.strictEqual(p2.r.status, 200, 'phone input still posts after the iPad opened');
+  await until(() => f.st.inputs.some((x) => x[1] === p2.seqs[0]));
+  const i1 = await ipad.send(tap(0.3, 0.3));
+  assert.strictEqual(i1.r.status, 409);
+  assert.deepStrictEqual(i1.r.body, { error: 'input_blocked', reason: 'control_busy' }, 'iPad while phone active: control_busy');
+  await tick(100);                               // phone idle past the lease idle
+  const i2 = await ipad.send(tap(0.4, 0.4));
+  assert.strictEqual(i2.r.status, 200, 'iPad input posts once the phone idled');
+  await until(() => f.st.inputs.some((x) => x[1] === i2.seqs[0]));
+  assert.strictEqual(lines.filter((l) => l.startsWith('screen-input: control moved from=gen1 to=gen2 reason=holder_idle')).length, 1, lines.join(' | '));
+  const p3 = await phone.send(tap(0.5, 0.5));
+  assert.strictEqual(p3.r.status, 409, 'phone now waits for the iPad');
+  await tick(100);
+  const p4 = await phone.send(tap(0.6, 0.6));
+  assert.strictEqual(p4.r.status, 200, 'phone input posts again after the iPad idled');
+  await until(() => f.st.inputs.some((x) => x[1] === p4.seqs[0]));
+  assert.ok(lines.some((l) => l.startsWith('screen-input: control moved from=gen2 to=gen1 reason=holder_idle')));
+  assert.deepStrictEqual(phone.bumps.concat(ipad.bumps), [], 'no epoch bump, no release of the holder');
 });
 
 // ---- real screen-ws (server) -> bridge route (videoItem) -> real screen-stream -> fake helper ----
