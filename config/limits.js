@@ -37,6 +37,13 @@ const LIMITS = Object.freeze({
     proveNonceMinBytes: 16,       // decoded nonce length range (base64url, canonical)
     proveNonceMaxBytes: 64,
   }),
+  screenInput: Object.freeze({
+    // HMX25-04: Remote Desktop input evidence. One `screen-input: refused` / `held_stuck` line per reason per viewer
+    // (viewer = request gen, or 'jpeg' for the JPEG routes) at most this often.
+    refusalLogEveryMs: 5000,
+    // HMX25-04: a press still in the Bridge's held set this long after its up was forwarded logs `held_stuck`.
+    heldStuckMs: 2000,
+  }),
   choice: {
     choiceScreenTailRows: 40,     // bottom grid rows the menu parser looks at
     choiceScreenTimeoutMs: 1500,  // a screen read slower than this is "no live menu"
