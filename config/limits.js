@@ -17,6 +17,16 @@ const LIMITS = Object.freeze({
     devicesRetryMs: 5000,         // HMX21-03: an unreadable devices.json is re-read at most this often on the auth path
     unreadableSuffix: '.unreadable-', // HMX21-03: an unreadable state file is copied aside once to <file><suffix><ms>
     serverIdReadAttempts: 3,      // HMX21-03: reads of server-id before an error is reported (never re-minted)
+    // P48-S01 POST /api/pair/prove (unauthenticated challenge-response). Every request counts, answered or not.
+    // Source = the peer address, or cf-connecting-ip when the peer is loopback (the tunnel). A spoofed
+    // header from a LAN peer is ignored, and the global cap bounds a caller that rotates sources anyway.
+    proveSourceMax: 10,           // requests per source per proveWindowMs; more -> 429 rate_limited
+    proveGlobalMax: 120,          // requests from all sources per proveWindowMs; more -> 429 rate_limited
+    proveWindowMs: 60000,         // sliding window for both counts
+    proveSourcesTracked: 1024,    // distinct sources remembered; past this the oldest are dropped
+    proveBodyMax: 1024,           // bytes; a larger body is cut off unanswered
+    proveNonceMinBytes: 16,       // decoded nonce length range (base64url, canonical)
+    proveNonceMaxBytes: 64,
   }),
   choice: {
     choiceScreenTailRows: 40,     // bottom grid rows the menu parser looks at
