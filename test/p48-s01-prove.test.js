@@ -119,7 +119,7 @@ test('claim reply carries serverId next to deviceKey and id', async () => {
   const m = await mount();
   try {
     const c = await pairOne(m.base);
-    assert.deepStrictEqual(Object.keys(c).sort(), ['deviceKey', 'id', 'serverId']);
+    assert.deepStrictEqual(Object.keys(c).sort(), ['deviceKey', 'followToken', 'id', 'serverId']);   // P48-S09 adds followToken
     assert.match(c.serverId, /^[0-9a-f]{24}$/);
     assert.strictEqual(c.serverId, m.pairing.serverId);
   } finally { await m.close(); }
@@ -229,15 +229,15 @@ test('rate limit: a caller rotating sources hits the global cap', async () => {
   } finally { await m.close(); }
 });
 
-test('GET /api/pair/me needs a device key and returns exactly { deviceId, serverId }', async () => {
+test('GET /api/pair/me needs a device key and returns exactly { deviceId, serverId, followToken }', async () => {
   const m = await mount();
   try {
     const c = await pairOne(m.base);
     const ok = await raw(m.base, 'GET', '/api/pair/me', { headers: { authorization: `Bearer ${c.deviceKey}` } });
     assert.strictEqual(ok.status, 200, ok.text);
-    assert.deepStrictEqual(ok.json, { deviceId: c.id, serverId: c.serverId });
+    assert.deepStrictEqual(ok.json, { deviceId: c.id, serverId: c.serverId, followToken: c.followToken });
     const fwd = await raw(m.base, 'GET', '/api/pair/me', { headers: { 'x-app-token': c.deviceKey, host: HOST, 'x-forwarded-for': '203.0.113.7', 'cf-connecting-ip': '203.0.113.7' } });
-    assert.deepStrictEqual(fwd.json, { deviceId: c.id, serverId: c.serverId }, 'through tunnel headers');
+    assert.deepStrictEqual(fwd.json, { deviceId: c.id, serverId: c.serverId, followToken: c.followToken }, 'through tunnel headers');
     assert.strictEqual((await raw(m.base, 'GET', '/api/pair/me')).status, 401, 'no credential');
     assert.strictEqual((await raw(m.base, 'GET', '/api/pair/me', { headers: { authorization: `Bearer ${TOKEN}` } })).status, 401, 'SERVER_TOKEN names no device');
     assert.strictEqual((await raw(m.base, 'GET', '/api/pair/me', { headers: { authorization: `Bearer ${c.deviceKey}x` } })).status, 401, 'wrong key');
@@ -267,7 +267,7 @@ test('real server.js: prove and /me are reachable before the SERVER_TOKEN gate',
   try {
     const st = await call(s.base, 'POST', '/api/pair/start', { token: TOKEN });
     const c = (await call(s.base, 'POST', '/api/pair/claim', { body: { code: st.json.code, deviceName: 'phone' } })).json;
-    assert.deepStrictEqual(Object.keys(c).sort(), ['deviceKey', 'id', 'serverId']);
+    assert.deepStrictEqual(Object.keys(c).sort(), ['deviceKey', 'followToken', 'id', 'serverId']);   // P48-S09 adds followToken
     const nonce = newNonce();
     const host = new URL(s.base).hostname;     // fetch sends Host 127.0.0.1:<port>; port is stripped
     const r = await call(s.base, 'POST', '/api/pair/prove', { body: { deviceId: c.id, nonce, host } });
@@ -276,7 +276,7 @@ test('real server.js: prove and /me are reachable before the SERVER_TOKEN gate',
     const bad = await call(s.base, 'POST', '/api/pair/prove', { body: { deviceId: 'abcdef012345', nonce, host } });
     assert.deepStrictEqual([bad.status, bad.json], [404, { error: 'not_found' }]);
     const me = await call(s.base, 'GET', '/api/pair/me', { token: c.deviceKey });
-    assert.deepStrictEqual([me.status, me.json], [200, { deviceId: c.id, serverId: c.serverId }]);
+    assert.deepStrictEqual([me.status, me.json], [200, { deviceId: c.id, serverId: c.serverId, followToken: c.followToken }]);
     assert.strictEqual((await call(s.base, 'GET', '/api/pair/me')).status, 401);
   } finally { await s.stop(); }
 });

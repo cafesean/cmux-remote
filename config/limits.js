@@ -17,6 +17,7 @@ const LIMITS = Object.freeze({
     devicesRetryMs: 5000,         // HMX21-03: an unreadable devices.json is re-read at most this often on the auth path
     unreadableSuffix: '.unreadable-', // HMX21-03: an unreadable state file is copied aside once to <file><suffix><ms>
     serverIdReadAttempts: 3,      // HMX21-03: reads of server-id before an error is reported (never re-minted)
+    followTokenBytes: 32,         // P48-S09: random bytes in the per-Mac follow token (base64url); the hub stores sha256 hex
     // P48-S01 POST /api/pair/prove (unauthenticated challenge-response). Every request counts, answered or not.
     // Source = the peer address, or cf-connecting-ip when the peer is loopback (the tunnel). A spoofed
     // header from a LAN peer is ignored, and the global cap bounds a caller that rotates sources anyway.

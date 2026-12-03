@@ -110,11 +110,31 @@ public final class HubTunnelClient {
   let transport: HubTransport
   let clock: BridgeClock
   let key: Curve25519.Signing.PrivateKey
+  /// P48-S04: serverId + followTokenHash source; nil = today's {port} body.
+  let follow: FollowIdentity?
+  let bodyMode: EnsureBodyMode
+  let logsDir: String?
 
-  public init(transport: HubTransport, clock: BridgeClock, key: Curve25519.Signing.PrivateKey) {
+  public init(transport: HubTransport, clock: BridgeClock, key: Curve25519.Signing.PrivateKey,
+              follow: FollowIdentity? = nil, bodyMode: EnsureBodyMode = .shared, logsDir: String? = nil) {
     self.transport = transport
     self.clock = clock
     self.key = key
+    self.follow = follow
+    self.bodyMode = bodyMode
+    self.logsDir = logsDir
+  }
+
+  func log(_ event: String, _ fields: [(String, String?)]) {
+    if let l = logsDir { CoreLog.append(event, fields, logsDir: l) }
+  }
+
+  /// {"port":N[,"serverId":"<24 hex>"][,"followTokenHash":"<64 hex>"]}: both values are validated hex, so no escaping.
+  static func body(port: Int, serverId: String? = nil, followTokenHash: String? = nil) -> String {
+    var b = "{\"port\":\(port)"
+    if let s = serverId { b += ",\"serverId\":\"\(s)\"" }
+    if let h = followTokenHash { b += ",\"followTokenHash\":\"\(h)\"" }
+    return b + "}"
   }
 
   func nowMs() -> Int64 { Int64(clock.now() * 1000) }
@@ -138,10 +158,40 @@ public final class HubTunnelClient {
     }
   }
 
+  /// P48-S04/S09: the full body when the follow fields read (a failed read sends {port}, never blocks the tunnel).
+  /// 400 on the full body (older hub, strict schema) -> retry once with {port} and send {port} until next launch.
+  /// 409 follow_token_conflict -> rotate the follow token, retry once; a second 409 -> {port} only, logged.
   func attempt(port: Int, bearer: String) -> Attempt {
-    let body = "{\"port\":\(port)}"
+    guard let f = follow, !bodyMode.isPortOnly else { return post(bearer: bearer, body: Self.body(port: port)).0 }
+    let sid = f.serverId(), hash = f.tokenHash()
+    if sid == nil && hash == nil { return post(bearer: bearer, body: Self.body(port: port)).0 }
+    let first = post(bearer: bearer, body: Self.body(port: port, serverId: sid, followTokenHash: hash))
+    if first.status == 400 { return portOnlyAfter400(port: port, bearer: bearer) }
+    guard first.status == 409, first.code == "follow_token_conflict" else { return first.0 }
+    f.rotate(reason: "conflict", logsDir: logsDir)
+    let second = post(bearer: bearer, body: Self.body(port: port, serverId: sid, followTokenHash: f.tokenHash()))
+    if second.status == 400 { return portOnlyAfter400(port: port, bearer: bearer) }
+    guard second.status == 409, second.code == "follow_token_conflict" else { return second.0 }
+    log("tunnel-ensure-body", [("result", "follow_token_conflict_again"), ("send", "port_only")])
+    return post(bearer: bearer, body: Self.body(port: port)).0
+  }
+
+  func portOnlyAfter400(port: Int, bearer: String) -> Attempt {
+    bodyMode.setPortOnly()
+    log("tunnel-ensure-body", [("result", "hub_400"), ("send", "port_only_until_launch")])
+    return post(bearer: bearer, body: Self.body(port: port)).0
+  }
+
+  /// One signed POST; status/code are nil for timeout/network.
+  func post(bearer: String, body: String) -> (Attempt, status: Int?, code: String?) {
+    let (a, status, data) = postRaw(bearer: bearer, body: body)
+    guard let s = status, let d = data else { return (a, nil, nil) }
+    return (a, s, HubEnvelope.errorCode(s, d))
+  }
+
+  func postRaw(bearer: String, body: String) -> (Attempt, Int?, Data?) {
     guard var headers = try? InstallKeySigner.headers(key: key, method: "POST", path: Self.tunnelsPath, body: body, nowMs: nowMs()) else {
-      return .done(.failed("sign"), nil)
+      return (.done(.failed("sign"), nil), nil, nil)
     }
     headers["authorization"] = "Bearer \(bearer)"
     headers["content-type"] = "application/json"
@@ -149,25 +199,29 @@ public final class HubTunnelClient {
                                timeout: Self.attemptTimeout)
     switch reply {
     case .timeout, .network:
-      return .retry(.unreachable, after: nil)
+      return (.retry(.unreachable, after: nil), nil, nil)
     case .response(let status, let data):
-      if (200..<300).contains(status) {
-        guard let d = HubEnvelope.data(data), let host = d["hostname"] as? String, let tok = d["tunnelToken"] as? String,
-              host.range(of: "^[a-z0-9]+\\.hyprmux\\.com$", options: .regularExpression) != nil, !tok.contains("\n") else {
-          return .done(.failed("bad_response"), nil)
-        }
-        let id = d["id"] as? String
-        return .done(.ready(id: id, hostname: host), EnsuredTunnel(id: id, hostname: host, tunnelToken: tok))
-      }
-      let code = HubEnvelope.errorCode(status, data)
-      if status == 401 { return .done(.signInRequired, nil) }
-      if code == "tunnels_revoked" || status == 503 { return .retry(.unreachable, after: HubEnvelope.retryAfter(data)) }
-      if status == 402 && code == "PLAN_LIMIT" || status == 409 && code == "mac_limit" {
-        return .done(.limit(upgradeUrl: HubEnvelope.details(data)?["upgradeUrl"] as? String), nil)
-      }
-      if status == 409 && code == "FAIR_USE_LIMIT" { return .done(.fairUse, nil) }
-      return .done(.failed(code), nil)
+      return (classify(status, data), status, data)
     }
+  }
+
+  func classify(_ status: Int, _ data: Data) -> Attempt {
+    if (200..<300).contains(status) {
+      guard let d = HubEnvelope.data(data), let host = d["hostname"] as? String, let tok = d["tunnelToken"] as? String,
+            host.range(of: "^[a-z0-9]+\\.hyprmux\\.com$", options: .regularExpression) != nil, !tok.contains("\n") else {
+        return .done(.failed("bad_response"), nil)
+      }
+      let id = d["id"] as? String
+      return .done(.ready(id: id, hostname: host), EnsuredTunnel(id: id, hostname: host, tunnelToken: tok))
+    }
+    let code = HubEnvelope.errorCode(status, data)
+    if status == 401 { return .done(.signInRequired, nil) }
+    if code == "tunnels_revoked" || status == 503 { return .retry(.unreachable, after: HubEnvelope.retryAfter(data)) }
+    if status == 402 && code == "PLAN_LIMIT" || status == 409 && code == "mac_limit" {
+      return .done(.limit(upgradeUrl: HubEnvelope.details(data)?["upgradeUrl"] as? String), nil)
+    }
+    if status == 409 && code == "FAIR_USE_LIMIT" { return .done(.fairUse, nil) }
+    return .done(.failed(code), nil)
   }
 }
 

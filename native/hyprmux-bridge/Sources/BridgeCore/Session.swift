@@ -207,6 +207,9 @@ public final class BridgeSession {
           try owner.writeOwner(OwnerRecord(ownerSub: t.sub, ownerEpoch: cur.ownerEpoch + 1))
         }
       }
+      // P48-S09 (D10): a different account than the follow token was handed out under (directly, or after a Sign Out)
+      // rotates it; the same account signing back in does not. The next ensure pushes the new hash.
+      FollowIdentity(paths: state.paths).noteSignIn(sub: t.sub, previousOwner: cur.ownerSub, logsDir: state.paths.logsDir)
       try owner.storeRefreshToken(refresh)
       let o = owner.readOwner()
       try owner.writeAccessToken(OwnerAccessToken(ownerSub: t.sub, ownerEpoch: o.ownerEpoch, accessToken: t.access, exp: t.exp))
@@ -351,7 +354,8 @@ public final class BridgeSession {
   public func setPhoneAccess(_ on: Bool, port: Int) -> TunnelState? {
     if on {
       guard let b = bearer else { tunnelState = .signInRequired; return tunnelState }
-      let c = HubTunnelClient(transport: hub, clock: clock, key: key)
+      // P48-S04: ensure carries serverId + followTokenHash (sha256 hex of the follow-token file) when they read.
+      let c = HubTunnelClient(transport: hub, clock: clock, key: key, follow: FollowIdentity(paths: state.paths), logsDir: state.paths.logsDir)
       tunnelState = (try? PhoneAccess(state: state, coordinator: coordinator).turnOn(client: c, port: port, bearer: b)) ?? .failed("io")
       if case .limit = tunnelState { lastSnapshot = EntitlementSnapshot(enforced: true, tunnelAllowed: false) }
       // The hub handed this tunnel back: a delete queued for it (0.2.3 queued one on every OFF) would kill it.
