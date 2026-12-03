@@ -184,7 +184,7 @@ function createSessionRoutes(deps) {
       const p = tmuxIds.parse(tab.id);
       return { id: p ? `%${p.n}` : tab.id };
     }
-    return { id: tab.id, ref: tab.ref, type: tab.type, tty: tab.tty };
+    return { id: tab.id, ref: tab.ref, type: tab.type, tty: tab.tty, title: tab.title };   // HMX25-01: title names a tmux attach target
   }
 
   // Open-time defense: allowed path, regular file, then hand the reader this fd and nothing else.

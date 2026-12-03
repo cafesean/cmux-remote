@@ -26,6 +26,7 @@ const tmuxIds = require('../lib/tmux-ids');
 const { ansiToGrid } = require('../lib/tmux-grid');
 const { redactGrid } = require('../lib/redact-tokens');
 const { SWAP } = require('./join');
+const { tmuxAttachTarget } = require('./titles');
 
 // Every limit this module adds (LIMITS.md rows).
 const LIMITS = {
@@ -186,6 +187,20 @@ function underCmuxApp(table, pid) {
 
 const activePane = (s) => s.panes.find((p) => p.active) || s.panes[0] || null;
 
+// HMX25-01: a cmux surface no tmux session env names, whose own foreground is a tmux attach client
+// (`tmux -S <dir>/default attach -t '=NAME'`; cmux titles the tab with that command), shows session
+// NAME: a second window opened on a session another surface created. The session counts only when one of
+// its clients descends from the cmux app (snapshot ps table; no new process walk) and the socket the
+// command names (-S path, -L label, else any) matches. Exactly one such session, else null.
+function attachedSession(snap, surface) {
+  const t = surface && surface.title && tmuxAttachTarget(surface.title);
+  if (!t || !snap || !snap.table) return null;
+  const hits = (snap.sessions || []).filter((s) => s.name === t.name
+    && (t.socket ? s.socket === t.socket : t.label ? path.basename(String(s.socket)) === t.label : true)
+    && (s.clientPids || []).some((pid) => underCmuxApp(snap.table, pid)));
+  return hits.length === 1 ? hits[0] : null;
+}
+
 // A detached session keeps the CMUX_SURFACE_ID of the last surface that attached it, so two sessions
 // can name one surface. The one that surface shows is the attached one; among equals, the newest.
 function ownerOf(sessions, surfaceId) {
@@ -217,7 +232,8 @@ async function agentFor(surface, deps) {
     }
   } else {
     // D241: the attached tmux client's own CMUX_SURFACE_ID names the live pane; the session env can be stale.
-    const owner = (await clientOwners(snap, d)).get(String(id).toUpperCase()) || ownerOf(snap.sessions, id);
+    // HMX25-01: then a surface whose foreground is a tmux attach client of a cmux-attached session.
+    const owner = (await clientOwners(snap, d)).get(String(id).toUpperCase()) || ownerOf(snap.sessions, id) || attachedSession(snap, surface);
     pane = owner ? activePane(owner) : null;
   }
   let rootPid = pane ? pane.pid : surface.pid;
@@ -574,7 +590,7 @@ function tmuxNameFor(snap, surface) {
     }
     return null;
   }
-  const o = ownerOf(snap.sessions, id) || cachedScreenOwner(snap, id);   // D264
+  const o = ownerOf(snap.sessions, id) || attachedSession(snap, surface) || cachedScreenOwner(snap, id);   // HMX25-01, D264
   return o ? o.name : null;
 }
 
@@ -615,12 +631,12 @@ async function tmuxTargetFor(surfaceId, deps) {
 // 10 ms, a busy Mac writes those bytes >10 ms apart and tmux delivers a lone Escape = Claude's "No". KEYS for such
 // a pane go straight to that session's active pane with `tmux send-keys <Name>` (one atomic key). Text is not
 // routed here (its path is unchanged). Minted tmux-only ids keep tmuxTargetFor.
-async function tmuxKeyTargetFor(surfaceId, deps) {
+async function tmuxKeyTargetFor(surfaceId, deps, title) {
   const minted = await tmuxTargetFor(surfaceId, deps);
   if (minted) return minted;
   if (!surfaceId || /^%\d+$/.test(surfaceId)) return null;
   const snap = await (deps && deps.procSnapshot ? deps.procSnapshot() : snapshot(deps));
-  const o = ownerOf((snap && snap.sessions) || [], surfaceId) || cachedScreenOwner(snap, surfaceId);   // D264
+  const o = ownerOf((snap && snap.sessions) || [], surfaceId) || attachedSession(snap, { id: surfaceId, title }) || cachedScreenOwner(snap, surfaceId);   // HMX25-01, D264
   if (!o || !(o.attached > 0)) return null;
   const pane = activePane(o);
   return pane ? { socket: o.socket, pane: pane.id, session: o.name } : null;
@@ -690,4 +706,4 @@ async function tmuxGrid(target, deps) {
   return { seq, grid: redactGrid(grid) };
 }
 
-module.exports = { screenOwner, matchScreen, gridLines, resetScreenCache, clientOwners, directAgents, underCmuxApp, tmuxNameFor, agentFor, orphanTmuxTabs, tmuxTargetFor, tmuxKeyTargetFor, tmuxSend, tmuxGrid, snapshot, findAgent, findHarness, parsePs, claudeTranscriptOf, codexTranscriptOf, defaultSockets, ownerOf, LIMITS };
+module.exports = { attachedSession, screenOwner, matchScreen, gridLines, resetScreenCache, clientOwners, directAgents, underCmuxApp, tmuxNameFor, agentFor, orphanTmuxTabs, tmuxTargetFor, tmuxKeyTargetFor, tmuxSend, tmuxGrid, snapshot, findAgent, findHarness, parsePs, claudeTranscriptOf, codexTranscriptOf, defaultSockets, ownerOf, LIMITS };
