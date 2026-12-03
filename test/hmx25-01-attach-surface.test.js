@@ -83,3 +83,18 @@ test('a terminal row whose tab title is a tmux attach command is titled with the
   assert.strictEqual(pickTitle({ tabTitle: tab, tmuxName: 'named', preferTab: true }), 'named', 'a known tmux name still wins');
   assert.strictEqual(pickTitle({ tabTitle: tab, customTitle: 'Custom', preferTab: false }), 'Custom');
 });
+
+test('routes: a KEY for surface B goes to the session pane (tmux send-keys, D140), same target as A', async () => {
+  const { createSessionRoutes } = require('../sessions/routes.js');
+  const { home, d } = fixture();
+  const snap = await d.procSnapshot();
+  const r = createSessionRoutes({ machineId: 'mini', backend: 'cmux', home, listSnapshotMs: 0,
+    loadTree: async () => [
+      { ref: 'workspace:1', title: 'WS', tabs: [{ id: SURF_A, ref: 'surface:1', title: 'work-1', type: 'terminal' }] },
+      { ref: 'workspace:2', title: ATTACH_B, tabs: [{ id: SURF_B, ref: 'surface:2', title: ATTACH_B, type: 'terminal' }] }],
+    readEvents: async () => ({ events: [], more: false }), procSnapshot: async () => snap });
+  const want = { socket: SOCK, pane: '%5', session: 'work-1' };
+  assert.deepStrictEqual(await r.tmuxKeyTarget(SURF_B), want);
+  assert.deepStrictEqual(await r.tmuxKeyTarget(SURF_A), want);
+  assert.strictEqual(await r.tmuxKeyTarget('CCCCCCCC-0000-4000-8000-000000000003'), null, 'an unknown surface has no tmux target');
+});

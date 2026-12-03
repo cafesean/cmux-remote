@@ -202,9 +202,18 @@ function createSessionRoutes(deps) {
   // For readers that open again and again (tailThread): every open re-runs the check.
   const guardedFs = { async open(p) { const o = await safeOpen(p); if (!o) { const e = new Error('refused'); e.code = 'ENOENT'; throw e; } return o.fh; } };
 
+  // HMX25-01: surface id -> cmux tab title, as of the newest tree read (replaced whole each read, so it
+  // never outgrows the tree). A key target needs the title: a tab running `tmux attach -t '=NAME'` names its session.
+  let tabTitles = new Map();
+  const rememberTitles = (ws) => {
+    const m = new Map();
+    for (const w of ws || []) for (const t of w.tabs || []) if (t && t.id) m.set(t.id, t.title || '');
+    tabTitles = m;
+  };
   async function treeTabs(snap) {
     const ws = await loadTree();
     if (!ws) return null;
+    rememberTitles(ws);
     const out = [];
     for (const w of ws) for (const t of w.tabs || []) {
       if (backend === 'tmux' && t.type === 'browser') continue;
@@ -1015,7 +1024,11 @@ function createSessionRoutes(deps) {
   // D140: where a KEY for this surface goes: a minted tmux-only id or a cmux pane attached to a tmux session.
   async function tmuxKeyTarget(surface) {
     if (backend !== 'cmux') return null;
-    try { return await procs.tmuxKeyTargetFor(surface, { procSnapshot: sharedSnapshot }); } catch (_) { return null; }
+    try {
+      // HMX25-01: a surface no tree read has seen yet costs one tree read for its title.
+      if (!tabTitles.has(surface) && loadTree) { try { rememberTitles(await loadTree()); } catch (_) { /* no title: env rules only */ } }
+      return await procs.tmuxKeyTargetFor(surface, { procSnapshot: sharedSnapshot }, tabTitles.get(surface));
+    } catch (_) { return null; }
   }
 
   // A14 POST /cmux/choose (bridge.js reads the body): recompute the surface's choice NOW and execute
