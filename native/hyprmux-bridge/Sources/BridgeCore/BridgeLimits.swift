@@ -40,4 +40,11 @@ public enum BridgeLimits {
   public static let autoUpdateBackoffSeconds: TimeInterval = 24 * 60 * 60
   /// Seconds after a wake from sleep before the wake-triggered update check (network comes back first).
   public static let autoUpdateWakeDelaySeconds: TimeInterval = 60
+
+  // P48-S11 (HMX-200): the core pass pushes serverId + followTokenHash to the hub with one ensure (FollowPush.swift).
+  /// Seconds after the first core pass (launch-ready) before the first follow-identity push, and the wait after
+  /// the first failed push; each further failure doubles it.
+  public static let followPushBackoffSeconds: TimeInterval = 120
+  /// Longest wait between failed follow-identity pushes (the doubling stops here).
+  public static let followPushBackoffMaxSeconds: TimeInterval = 60 * 60
 }

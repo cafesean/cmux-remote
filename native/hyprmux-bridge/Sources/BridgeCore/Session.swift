@@ -29,6 +29,15 @@ public final class BridgeSession {
   /// The tunnel token a 'Tunnel not found' re-ensure already ran for (once per token, never a loop).
   var notFoundHandledFor: String?
   var tunnelLogOffset: UInt64 = 0
+  /// P48-S11: the first checkTunnelLog of this process set tunnelLogOffset to the log's end (old lines never count).
+  var tunnelLogBaselined = false
+  /// P48-S11: follow-identity push (FollowPush.swift). Body mode for this session's ensures (tests pass their own).
+  var ensureBodyMode: EnsureBodyMode = .shared
+  /// Earliest clock time of the next push; nil until the first core pass (launch-ready).
+  var followPushNotBefore: TimeInterval?
+  var followPushFailures = 0
+  /// The digest this process last pushed ready: a marker that cannot be written never turns into a push per pass.
+  var followPushedDigest: String?
   /// B3: the OIDC token endpoint, discovered lazily on core passes (cached on success).
   var tokenEndpoint: String?
   var lastDiscoverAttempt: TimeInterval = -.infinity
@@ -355,7 +364,8 @@ public final class BridgeSession {
     if on {
       guard let b = bearer else { tunnelState = .signInRequired; return tunnelState }
       // P48-S04: ensure carries serverId + followTokenHash (sha256 hex of the follow-token file) when they read.
-      let c = HubTunnelClient(transport: hub, clock: clock, key: key, follow: FollowIdentity(paths: state.paths), logsDir: state.paths.logsDir)
+      let c = HubTunnelClient(transport: hub, clock: clock, key: key, follow: FollowIdentity(paths: state.paths),
+                              bodyMode: ensureBodyMode, logsDir: state.paths.logsDir)
       tunnelState = (try? PhoneAccess(state: state, coordinator: coordinator).turnOn(client: c, port: port, bearer: b)) ?? .failed("io")
       if case .limit = tunnelState { lastSnapshot = EntitlementSnapshot(enforced: true, tunnelAllowed: false) }
       // The hub handed this tunnel back: a delete queued for it (0.2.3 queued one on every OFF) would kill it.
@@ -374,7 +384,15 @@ public final class BridgeSession {
   }
 
   /// Core: cloudflared logging 'Tunnel not found' (hub deleted the tunnel under it) re-ensures once per token.
+  /// P48-S11: only lines written after this process's first check count; the first check sets the offset to the
+  /// log's current end (0 when absent), so an old line no longer re-ensures on every launch.
   public func checkTunnelLog(port: Int) {
+    if !tunnelLogBaselined {
+      tunnelLogBaselined = true
+      let size = (try? FileManager.default.attributesOfItem(atPath: state.paths.tunnelLogPath)[.size] as? NSNumber)?.uint64Value
+      tunnelLogOffset = size ?? 0
+      return
+    }
     guard state.phoneAccessOn, bearer != nil, let tok = state.readTunnelToken(), notFoundHandledFor != tok,
           let h = FileHandle(forReadingAtPath: state.paths.tunnelLogPath) else { return }
     defer { try? h.close() }
@@ -390,12 +408,13 @@ public final class BridgeSession {
     _ = setPhoneAccess(true, port: port)
   }
 
-  /// One core pass: delete queue, token refresh, tunnel log check, plan re-check, checkout poll.
+  /// One core pass: delete queue, token refresh, tunnel log check, follow push, plan re-check, checkout poll.
   public func coreTick(port: Int, tokenEndpoint: String? = nil) {
     if let tokenEndpoint, self.tokenEndpoint == nil { self.tokenEndpoint = tokenEndpoint }
     try? queue.process()
     refreshIfNeeded(tokenEndpoint: resolveTokenEndpoint())
     checkTunnelLog(port: port)
+    pushFollowIdentityIfNeeded(port: port)
     planRecheck(port: port)
     poller.tick(currentOwner: ownerSub) { readEntitlement(for: $0)?.plan }
   }
