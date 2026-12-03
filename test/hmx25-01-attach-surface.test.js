@@ -53,7 +53,7 @@ test('surface B (tmux attach client of a session whose env names A) maps to that
   const a = await procs.agentFor({ id: SURF_A, title: 'work-1' }, d);
   assert.strictEqual(a && a.pid, 201, 'session env stays the first rule for A');
   const snap = await d.procSnapshot();
-  assert.strictEqual(procs.tmuxNameFor(snap, { id: SURF_B, title: ATTACH_B }), 'work-1');
+  assert.strictEqual(await procs.tmuxNameFor(snap, { id: SURF_B, title: ATTACH_B }, d), 'work-1');
   const key = await procs.tmuxKeyTargetFor(SURF_B, { procSnapshot: d.procSnapshot }, ATTACH_B);
   assert.deepStrictEqual(key, { socket: SOCK, pane: '%5', session: 'work-1' });
 });

@@ -77,7 +77,7 @@ test('D264 a match is remembered: no second screen read while the client stays a
   await procs.agentFor({ id: SURF_A }, deps);
   await procs.agentFor({ id: SURF_A }, deps);
   assert.deepStrictEqual(reads, [SURF_A]);
-  assert.strictEqual(procs.tmuxNameFor(snapObj, { id: SURF_A }), 'w1');
+  assert.strictEqual(await procs.tmuxNameFor(snapObj, { id: SURF_A }, deps), 'w1');
   const t = await procs.tmuxKeyTargetFor(SURF_A, { procSnapshot: async () => snapObj });
   assert.deepStrictEqual(t, { socket: '/s/default', pane: '%1', session: 'w1' });
 });

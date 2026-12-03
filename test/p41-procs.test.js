@@ -232,7 +232,6 @@ test('D241 after a reboot the tmux session env names a dead pane: the attached c
   assert.strictEqual(a && a.kind, 'claude');
   assert.strictEqual(a.pid, 102);
   assert.deepStrictEqual(envCalls, [[512]], 'only the cmux-hosted client is read');
-  // The stale session-env id no longer has a live pane; it still resolves through the old path (unchanged behaviour).
-  const b = await procs.agentFor({ id: DEAD }, deps);
-  assert.strictEqual(b && b.pid, 102);
+  // HMX25-03: the stale session-env id is not claimed while the session's only cmux client names LIVE.
+  assert.strictEqual(await procs.agentFor({ id: DEAD }, deps), null);
 });

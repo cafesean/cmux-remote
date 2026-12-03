@@ -338,7 +338,7 @@ function createSessionRoutes(deps) {
     const be = tab.tmuxPane ? 'tmux' : backend;
     // A11: title never comes from a process/wrapper name (cswap, zsh...); see sessions/titles.js.
     let tmuxName = tab.tmuxPane ? tab.title : null;
-    if (!tmuxName && d.procSnapshot) { try { tmuxName = procs.tmuxNameFor(await timed(d, 'rows.snap', () => d.procSnapshot()), js); } catch (_) { tmuxName = null; } }
+    if (!tmuxName && d.procSnapshot) { try { tmuxName = await procs.tmuxNameFor(await timed(d, 'rows.snap', () => d.procSnapshot()), js, d); } catch (_) { tmuxName = null; } }
     keys.tmuxName = tmuxName;
     // D280: the tmux panes of the session this tab shows, so hook events with no surface id find it.
     if (tmuxName && d.procSnapshot) {

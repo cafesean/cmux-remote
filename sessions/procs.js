@@ -213,6 +213,26 @@ function ownerOf(sessions, surfaceId) {
   return best;
 }
 
+// HMX25-03: the one order every surface -> tmux session lookup uses (agentFor, tmuxNameFor,
+// tmuxKeyTargetFor). D241: the attached client's own CMUX_SURFACE_ID first; then the session env, but not
+// for a session whose every cmux-hosted client names another surface (that env is stale: a spawn script's
+// pane, a pane from before a reboot); then HMX25-01 attach title. `clients` = clientOwners(snap).
+function envOwner(snap, surface, clients) {
+  const id = surface && surface.id;
+  if (!id || !snap) return null;
+  const c = clients && clients.get(String(id).toUpperCase());
+  if (c) return c;
+  const anon = new Set(((clients && clients.anon) || []).map((x) => x.session));
+  const named = new Set(clients ? clients.values() : []);
+  const live = (snap.sessions || []).filter((s) => !named.has(s) || anon.has(s));
+  return ownerOf(live, id) || attachedSession(snap, surface);
+}
+// ... then D264's cached screen match (sync; agentFor runs the full screenOwner match itself).
+async function surfaceOwner(snap, surface, deps) {
+  if (!surface || !surface.id || !snap) return null;
+  return envOwner(snap, surface, await clientOwners(snap, deps)) || cachedScreenOwner(snap, surface.id);
+}
+
 // ---- the agent a pane runs -----------------------------------------------------------------------
 
 // surface: {id} — a cmux surface uuid (cmux backend) or a tmux pane id `%N` (tmux backend / a
@@ -231,9 +251,7 @@ async function agentFor(surface, deps) {
       if (pane) break;
     }
   } else {
-    // D241: the attached tmux client's own CMUX_SURFACE_ID names the live pane; the session env can be stale.
-    // HMX25-01: then a surface whose foreground is a tmux attach client of a cmux-attached session.
-    const owner = (await clientOwners(snap, d)).get(String(id).toUpperCase()) || ownerOf(snap.sessions, id) || attachedSession(snap, surface);
+    const owner = envOwner(snap, surface, await clientOwners(snap, d));   // HMX25-03: shared order
     pane = owner ? activePane(owner) : null;
   }
   let rootPid = pane ? pane.pid : surface.pid;
@@ -580,7 +598,8 @@ async function psStartMs(pid) {
 
 // The tmux session name a surface lives in: a pane id `%N`, or a cmux surface id (its attached
 // owner session). null when not tmux-hosted.
-function tmuxNameFor(snap, surface) {
+// HMX25-03: async; same order as agentFor (surfaceOwner). deps: {psEnv} as agentFor (one env read per snapshot).
+async function tmuxNameFor(snap, surface, deps) {
   const id = surface && surface.id;
   if (!id || !snap || !snap.sessions) return null;
   if (/^%\d+$/.test(id)) {
@@ -590,7 +609,7 @@ function tmuxNameFor(snap, surface) {
     }
     return null;
   }
-  const o = ownerOf(snap.sessions, id) || attachedSession(snap, surface) || cachedScreenOwner(snap, id);   // HMX25-01, D264
+  const o = await surfaceOwner(snap, surface, deps);
   return o ? o.name : null;
 }
 
@@ -636,7 +655,7 @@ async function tmuxKeyTargetFor(surfaceId, deps, title) {
   if (minted) return minted;
   if (!surfaceId || /^%\d+$/.test(surfaceId)) return null;
   const snap = await (deps && deps.procSnapshot ? deps.procSnapshot() : snapshot(deps));
-  const o = ownerOf((snap && snap.sessions) || [], surfaceId) || attachedSession(snap, { id: surfaceId, title }) || cachedScreenOwner(snap, surfaceId);   // HMX25-01, D264
+  const o = await surfaceOwner(snap, { id: surfaceId, title }, deps);   // HMX25-03: same order as agentFor
   if (!o || !(o.attached > 0)) return null;
   const pane = activePane(o);
   return pane ? { socket: o.socket, pane: pane.id, session: o.name } : null;
@@ -706,4 +725,4 @@ async function tmuxGrid(target, deps) {
   return { seq, grid: redactGrid(grid) };
 }
 
-module.exports = { attachedSession, screenOwner, matchScreen, gridLines, resetScreenCache, clientOwners, directAgents, underCmuxApp, tmuxNameFor, agentFor, orphanTmuxTabs, tmuxTargetFor, tmuxKeyTargetFor, tmuxSend, tmuxGrid, snapshot, findAgent, findHarness, parsePs, claudeTranscriptOf, codexTranscriptOf, defaultSockets, ownerOf, LIMITS };
+module.exports = { attachedSession, envOwner, surfaceOwner, screenOwner, matchScreen, gridLines, resetScreenCache, clientOwners, directAgents, underCmuxApp, tmuxNameFor, agentFor, orphanTmuxTabs, tmuxTargetFor, tmuxKeyTargetFor, tmuxSend, tmuxGrid, snapshot, findAgent, findHarness, parsePs, claudeTranscriptOf, codexTranscriptOf, defaultSockets, ownerOf, LIMITS };
