@@ -38,6 +38,7 @@ const { pickTitle } = require('./titles');
 const statusline = require('./statusline');
 const choice = require('./choice');
 const names = require('./names');
+const { createRowCache } = require('./rowcache');
 
 // Every limit this module adds (LIMITS.md rows).
 const LIMITS = {
@@ -53,7 +54,7 @@ const LIMITS = {
   markerIdMax: 128,
   procSnapshotTtlMs: 2000,           // one ps+tmux snapshot is shared for this long (list, describe, streams)
   lineageMs: 1500,                   // p45 D16: a build waits at most this long for task-file lineage, then publishes without outline fields
-  listSnapshotMs: 2000,              // D272: the sessions list is rebuilt locally at most this often, however many clients poll
+  listSnapshotMs: cfgLimits.get('listBuild', 'freshMs'),   // D272/HMX24-07: the list is rebuilt at most this often, however many clients poll
   listSnapshotMaxAgeMs: 300000,      // D296: an older snapshot still answers at once, flagged stale: true (a rebuild runs behind it)
   listBuildStuckMs: 120000,          // D296: a build in flight longer than this no longer blocks a new one
   listIdleStopMs: 30000,             // D272/D278: no client asked for this long = idle; the loop slows to listIdleRefreshMs
@@ -307,6 +308,8 @@ function createSessionRoutes(deps) {
 
   // D279: surface id -> { kind, join, at } of the last conclusive agent answer (see describe).
   const kindMemo = new Map();
+  // HMX24-07: transcript tail + context usage per (path, mtime, size), across builds (sessions/rowcache.js).
+  const rowCache = createRowCache({ max: deps.rowCacheMax ?? cfgLimits.get('listBuild', 'rowCacheMax') });
   const kindNow = deps.now || Date.now;
   // The full Session (CONTRACT.md) for one tab, plus its join for the caller.
   // p45 S2: the row's task-file key candidates, in order tmuxName, userName, title (internal, never serialized).
@@ -368,10 +371,28 @@ function createSessionRoutes(deps) {
     const o = await timed(d, 'rows.open', () => safeOpen(join.path));
     if (!o) return { session: s, join: null };
     s.lastActivity = Math.floor(o.st.mtimeMs);
-    let thread = null;
-    try { thread = await timed(d, 'rows.thread', () => readThread(join.path, { limit: LIMITS.statusTailMsgs, sessionId: id, fs: shim(o.fh) })); } catch (_) { thread = null; }
+    // HMX24-07: an unchanged transcript (same mtime + size) is not read or parsed again; a failed read
+    // (null / throw) is never cached, so it stays unknown and the next build reads again.
+    const tKey = `thread\0${id}\0${join.path}`;
+    if (d.rowKeys) d.rowKeys.add(tKey);
+    let thread = rowCache.get(tKey, o.st) || null;
+    if (thread) await o.fh.close().catch(() => {});
+    else {
+      try { thread = await timed(d, 'rows.thread', () => readThread(join.path, { limit: LIMITS.statusTailMsgs, sessionId: id, fs: shim(o.fh) })); } catch (_) { thread = null; }
+      if (thread) rowCache.set(tKey, join.path, o.st, thread);
+    }
     const o2 = await timed(d, 'rows.open', () => safeOpen(join.path));
-    const cu = o2 ? await timed(d, 'rows.usage', () => contextUsage(join.path, { fs: shim(o2.fh) })) : null;
+    let cu = null;
+    if (o2) {
+      const uKey = `usage\0${join.path}`;
+      if (d.rowKeys) d.rowKeys.add(uKey);
+      cu = rowCache.get(uKey, o2.st) || null;
+      if (cu) await o2.fh.close().catch(() => {});
+      else {
+        cu = await timed(d, 'rows.usage', () => contextUsage(join.path, { fs: shim(o2.fh) }));
+        if (cu) rowCache.set(uKey, join.path, o2.st, cu);
+      }
+    }
     s.title = titleOf(thread && thread.title, false);
     if (thread && thread.color) s.color = thread.color;   // D130: Claude Code /color; omitted when none
     const lastMsgs = thread ? thread.messages : [];
@@ -564,6 +585,7 @@ function createSessionRoutes(deps) {
     // k254b: one listing per transcript dir per build, shared by every pane's cwd join (sessions/join.js
     // buildMemo). This build only: single-row reads keep reading the dir themselves.
     d.dirListing = new Map();
+    d.rowKeys = new Set();   // HMX24-07: the row-cache keys this build used (rowCache.retain)
     // k254c: a waiting row's live menu comes from the last completed screen read (never awaited here).
     d.choicePeek = require('../config/limits').get('listBuild', 'choicePeek');
     // k254c: unread does not depend on the tree; both run at once. Keys seeded so the log line keeps its order.
@@ -574,6 +596,11 @@ function createSessionRoutes(deps) {
     const isPriv = await timed(d, 'private', () => privateCheck(all.map((e) => e.tab.id)));
     const tabs = all.filter((e) => !isPriv(e.tab.id));
     const by = await unreadP;
+    // HMX24-07 (RSS growth on a busy Mac): kindMemo dropped a pane only when it was described as a terminal,
+    // so every closed pane (tmux worker panes come and go all day, each with a new minted id) kept its entry
+    // and its join for the life of the Bridge. A pane not in this build's tree is gone: drop it.
+    const live = new Set(all.map((e) => e.tab.id));
+    for (const k of kindMemo.keys()) if (!live.has(k)) kindMemo.delete(k);
     const memoBefore = new Map(kindMemo);   // D299: what each pane remembered before this build
     const unreadOf = (e) => (by ? by.has(String(e.tab.id).toUpperCase()) : null);
     const results = [];
@@ -628,6 +655,7 @@ function createSessionRoutes(deps) {
       }
     }
     const kept = results.filter((r) => !folded.has(r));
+    rowCache.retain(d.rowKeys);   // HMX24-07: entries this build did not use (closed panes, gone transcripts) leave
     await timed(d, 'lineage', () => enrichLineage(kept));
     const sessions = kept.map((r) => r.session);
     const claims = new Map();
@@ -1028,7 +1056,9 @@ function createSessionRoutes(deps) {
     return { code: 200, body: { ok: true, sessionId: b.sessionId, name: r.name || null, title: session.title } };
   }
 
-  return { handle, tmuxTarget, tmuxKeyTarget, choose, rename, invalidateList };
+  // HMX24-07: sizes of the maps kept across builds, for tests and the memory check.
+  const cacheSizes = () => ({ kindMemo: kindMemo.size, rowCache: rowCache.size });
+  return { handle, tmuxTarget, tmuxKeyTarget, choose, rename, invalidateList, cacheSizes };
 }
 
 module.exports = { createSessionRoutes, LIMITS, accountErrorOf };

@@ -9,6 +9,14 @@ const LIMITS = Object.freeze({
   listBuild: Object.freeze({
     choicePeek: true,             // k254c: a waiting row's live menu comes from the last completed screen read
     coldAnswerMs: 4000,           // HMX21-04: a GET with no good list yet waits this long for the build, then answers warming: true
+    // HMX24-07 single-flight: one list build at a time; every GET (and the loop) shares the one in flight
+    // (sessions/routes.js rebuildList), and a GET within freshMs of the last build answers that result
+    // without starting a build. Was routes.js LIMITS.listSnapshotMs (D272), same value.
+    freshMs: 2000,
+    // HMX24-07: per-transcript parse results (status tail, context usage) kept across builds, keyed by
+    // path + mtime + size (sessions/rowcache.js). One tail entry per claude pane plus one usage entry per transcript; LRU past this,
+    // and entries of transcripts no pane joined in the last build are dropped. 0 = off.
+    rowCacheMax: 256,
   }),
   sessionsProxy: Object.freeze({
     listStaleRaceMs: 4000,        // HMX21-04: with a last good list, a live list read slower than this answers that list (stale) and finishes behind it

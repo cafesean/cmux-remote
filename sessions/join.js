@@ -100,12 +100,15 @@ async function allowedRealPath(p, deps) {
   const home = d.home || os.homedir();
   const fs = d.fs || defaultFs;
   if (!lexicallyAllowed(p, home)) return null;
+  // HMX24-07: in a list build the realpaths (the file's and every root's) are resolved once and shared by
+  // every pane (buildMemo); 40 panes asked for the same few files and roots several times each per build.
+  const realOf = (x) => buildMemo(d, `rp\0${x}`, () => Promise.resolve().then(() => fs.realpath(x)).catch(() => null));
   try {
-    const real = await fs.realpath(path.resolve(p));
-    if (!real.endsWith('.jsonl')) return null;
+    const real = await realOf(path.resolve(p));
+    if (!real || !real.endsWith('.jsonl')) return null;
     for (const root of [...rootsOf(home), ...(await swapRoots(home, fs, d))]) {
-      let realRoot;
-      try { realRoot = await fs.realpath(root); } catch (_) { continue; }
+      const realRoot = await realOf(root);
+      if (!realRoot) continue;
       if (within(realRoot, real)) return real;
     }
   } catch (_) { /* unresolvable: not allowed */ }
@@ -340,7 +343,7 @@ async function transcriptFor(surface, deps) {
   if (cands.length) {
     let best = null;
     for (const c of cands) {
-      const m = await mtimeOf(fsx, c.path);
+      const m = await mtimeShared(fsx, c.path, d);   // HMX24-07: one stat per file per list build
       if (c.kind === 'claude' && await isHeadless(fsx, c.path, m)) continue;   // k235
       if (!best || m > best.m) best = { c, m };
     }
