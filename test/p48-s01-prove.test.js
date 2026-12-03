@@ -82,7 +82,7 @@ test('phone-side key derivation matches the stored keyHash byte for byte', async
 });
 
 test('Host invariant: provision ingress never rewrites Host, so the Bridge binds the Host it received; a mismatch is 404', async () => {
-  // hypermux-provision src/cloudflare.ts buildIngress -> { hostname, service } with no originRequest.httpHostHeader:
+  // hypermux-provision src/cloudflare.ts:27 buildIngress -> { hostname, service } with no originRequest.httpHostHeader:
   // cloudflared forwards the public hostname as Host. If that ever changes, this binding must be re-thought.
   const m = await mount();
   try {
