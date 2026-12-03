@@ -1,7 +1,7 @@
 import Foundation
 
-/// Manual updates only: read the manifest, and the menu opens the DMG link in the browser.
-/// There is no download, install or replace code anywhere in the Bridge.
+/// The update feed (latest.json). Check for Updates reads it; Install (UpdateInstaller) downloads, verifies and
+/// swaps the bundle.
 public struct UpdateManifest: Decodable, Equatable, Sendable {
   public struct Previous: Decodable, Equatable, Sendable {
     public let version: String
@@ -20,9 +20,38 @@ public enum UpdateResult: Equatable {
   case couldNotCheck
 }
 
+public struct UpdateOffer: Equatable, Sendable {
+  public let version: String
+  public let url: URL
+  public let sha256: String?
+  public init(version: String, url: URL, sha256: String?) { self.version = version; self.url = url; self.sha256 = sha256 }
+}
+
+public enum UpdateStatus: Equatable, Sendable {
+  case upToDate(current: String)
+  case available(UpdateOffer)
+  case couldNotCheck
+
+  /// The one line Settings shows after a check.
+  public var line: String {
+    switch self {
+    case .upToDate(let v): return "Up to date (\(v))"
+    case .available(let o): return "Version \(o.version) available"
+    case .couldNotCheck: return UpdateCheck.couldNotCheckText
+    }
+  }
+}
+
 public enum UpdateCheck {
-  public static let manifestURL = URL(string: "https://hyprmux.com/bridge/latest.json")!
-  public static let couldNotCheckText = "Couldn't check"
+  public static var manifestURL: URL { BridgeLimits.updateFeedURL }
+  public static let couldNotCheckText = "Couldn't check for updates"
+
+  /// HMX23-02: the check result with what Install needs (version, https DMG url, sha256).
+  public static func status(_ data: Data?, current: String) -> UpdateStatus {
+    guard let data, let m = parse(data), let url = URL(string: m.url), url.scheme == "https" else { return .couldNotCheck }
+    guard isNewer(m.version, than: current) else { return .upToDate(current: current) }
+    return .available(UpdateOffer(version: m.version, url: url, sha256: m.sha256))
+  }
 
   public static func parse(_ data: Data) -> UpdateManifest? { try? JSONDecoder().decode(UpdateManifest.self, from: data) }
 
@@ -49,7 +78,7 @@ public enum UpdateCheck {
     return u
   }
 
-  public static func fetch(timeout: TimeInterval = 10) -> Data? {
+  public static func fetch(timeout: TimeInterval = BridgeLimits.updateFeedTimeoutSeconds) -> Data? {
     var req = URLRequest(url: manifestURL, cachePolicy: .reloadIgnoringLocalCacheData, timeoutInterval: timeout)
     req.httpMethod = "GET"
     let sem = DispatchSemaphore(value: 0)

@@ -803,13 +803,77 @@ final class MenuController: NSObject, NSApplicationDelegate, NSMenuDelegate, NSW
   @objc func openLogs() { NSWorkspace.shared.open(URL(fileURLWithPath: paths.logsDir)) }
   @objc func quit() { NSApp.terminate(nil) }
 
-  /// Troubleshooting (Option held): manual update check; the result shows as one line until the next check.
+  /// HMX23-02 (k195): read the feed off the main thread, then say the result in a dialog: up to date, couldn't
+  /// check, or "Version X available" with Install. The result line also shows in Settings > General.
   @objc func checkUpdate() {
-    switch UpdateCheck.evaluate(UpdateCheck.fetch(), current: bundleVersion) {
-    case .available(_, let url): NSWorkspace.shared.open(url); updateText = nil
-    case .upToDate: updateText = "Up to date"
-    case .couldNotCheck: updateText = UpdateCheck.couldNotCheckText
+    guard !updating else { return }
+    updateText = "Checking for updates…"
+    refreshSettings()
+    DispatchQueue.global().async { [weak self] in
+      let st = UpdateCheck.status(UpdateCheck.fetch(), current: bundleVersion)
+      DispatchQueue.main.async { self?.showUpdateResult(st) }
     }
+  }
+
+  func showUpdateResult(_ st: UpdateStatus) {
+    updateText = st.line
+    refreshSettings()
+    let a = NSAlert()
+    switch st {
+    case .upToDate(let v):
+      a.messageText = "HyprMux Bridge is up to date"
+      a.informativeText = "Version \(v) is the newest version."
+    case .couldNotCheck:
+      a.alertStyle = .warning
+      a.messageText = UpdateCheck.couldNotCheckText
+      a.informativeText = "Check your internet connection and try again."
+    case .available(let offer):
+      a.messageText = "Version \(offer.version) available"
+      a.informativeText = "You have version \(bundleVersion). Install replaces HyprMux Bridge in Applications and restarts it."
+      a.addButton(withTitle: "Install")
+      a.addButton(withTitle: "Later")
+      NSApp.activate(ignoringOtherApps: true)
+      if a.runModal() == .alertFirstButtonReturn { installUpdate(offer) }
+      return
+    }
+    NSApp.activate(ignoringOtherApps: true)
+    a.runModal()
+  }
+
+  /// Download + verify + swap off the main thread; on success relaunch the new bundle (its menu app restarts the
+  /// agents; core sees the replaced bundle and exits so launchd starts the new one). Failure = nothing replaced.
+  func installUpdate(_ offer: UpdateOffer) {
+    guard !updating else { return }
+    updating = true
+    updateText = "Installing version \(offer.version)…"
+    refreshSettings()
+    let running = Bundle.main.bundleURL
+    let dest = URL(fileURLWithPath: "/Applications").appendingPathComponent(running.lastPathComponent)
+    DispatchQueue.global().async { [weak self] in
+      let r = UpdateInstaller(io: SystemUpdateIO(), running: running, destination: dest).install(offer)
+      CoreLog.append("update-install", [("version", offer.version), ("result", { if case .failure(let e) = r { return "\(e)" }; return "ok" }())],
+                     logsDir: paths.logsDir)
+      DispatchQueue.main.async {
+        guard let self else { return }
+        self.updating = false
+        switch r {
+        case .success(let app): self.relaunch(app)
+        case .failure(let e):
+          self.updateText = "Update not installed"
+          self.refreshSettings()
+          self.alert("Update not installed", e.text)
+        }
+      }
+    }
+  }
+
+  /// A detached helper waits for this process to quit, then opens the new bundle.
+  func relaunch(_ app: URL) {
+    let p = Process()
+    p.executableURL = URL(fileURLWithPath: "/bin/sh")
+    p.arguments = ["-c", "sleep \"$0\"; /usr/bin/open \"$1\"", String(BridgeLimits.updateRelaunchDelaySeconds), app.path]
+    try? p.run()
+    NSApp.terminate(nil)
   }
   /// Troubleshooting (Option held): unregister every agent until the next launch or Restart.
   @objc func stopBridge() { timer?.invalidate(); coordinator.unregisterAll(); statusText = "Stopped"; updateButton() }

@@ -15,4 +15,16 @@ public enum BridgeLimits {
   public static let signInQuickCancelSeconds: TimeInterval = 10
   /// Automatic re-opens of the sign-in browser step after a quick cancel.
   public static let signInBrowserRetries = 1
+
+  // HMX23-02 (k195): Check for Updates + Install.
+  /// The published update feed (latest.json: version, url, sha256), served by the provision Worker.
+  public static let updateFeedURL = URL(string: "https://hyprmux.com/bridge/latest.json")!
+  /// Seconds before a feed read counts as failed ("Couldn't check for updates").
+  public static let updateFeedTimeoutSeconds: TimeInterval = 10
+  /// Seconds before the signed DMG download counts as failed (nothing is installed).
+  public static let updateDownloadTimeoutSeconds: TimeInterval = 300
+  /// Seconds hdiutil may take to attach the downloaded DMG.
+  public static let updateMountTimeoutSeconds: TimeInterval = 60
+  /// Seconds the relaunch helper waits for this process to quit before opening the new bundle.
+  public static let updateRelaunchDelaySeconds: TimeInterval = 1
 }
