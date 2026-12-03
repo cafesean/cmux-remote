@@ -26,6 +26,10 @@ public struct BridgePaths: Sendable {
   public var hostOwnerPath: String { stateDir + "/host-owner" }
   public var lastRunVersionPath: String { stateDir + "/last-run-version" }
   public var phoneAccessPath: String { stateDir + "/phone-access" }
+  /// HMX23-04: present = "Install updates automatically" is OFF (absent = ON, the default).
+  public var autoUpdateOffPath: String { stateDir + "/auto-update-off" }
+  /// HMX23-04: the version an automatic install just put in place (read once by the relaunched menu app).
+  public var updatedToPath: String { stateDir + "/updated-to" }
   /// The owner sub whose Sign Out turned Phone access off; a same-account sign-in turns it back on.
   public var phoneAccessRestorePath: String { stateDir + "/phone-access-restore" }
   public var coreStatusPath: String { stateDir + "/core-status.json" }
@@ -146,6 +150,15 @@ public struct BridgeState: Sendable {
   public func setPhoneAccess(_ on: Bool) throws {
     if on { try Self.writePrivate(paths.phoneAccessPath, "on\n") } else { try? fm.removeItem(atPath: paths.phoneAccessPath) }
   }
+
+  /// HMX23-04: Settings › General "Install updates automatically" (default ON).
+  public var autoInstallOn: Bool { !fm.fileExists(atPath: paths.autoUpdateOffPath) }
+
+  public func setAutoInstall(_ on: Bool) throws {
+    if on { try? fm.removeItem(atPath: paths.autoUpdateOffPath) } else { try Self.writePrivate(paths.autoUpdateOffPath, "off\n") }
+  }
+
+  public func writeUpdatedTo(_ version: String) throws { try Self.writePrivate(paths.updatedToPath, version + "\n") }
 
   public func readLastRunVersion() -> String? {
     (try? String(contentsOfFile: paths.lastRunVersionPath, encoding: .utf8))?.trimmingCharacters(in: .whitespacesAndNewlines)

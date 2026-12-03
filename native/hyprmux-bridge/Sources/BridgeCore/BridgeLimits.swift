@@ -27,4 +27,17 @@ public enum BridgeLimits {
   public static let updateMountTimeoutSeconds: TimeInterval = 60
   /// Seconds the relaunch helper waits for this process to quit before opening the new bundle.
   public static let updateRelaunchDelaySeconds: TimeInterval = 1
+
+  // HMX23-04: the Bridge installs updates by itself (AutoUpdater + AutoUpdateScheduler).
+  /// Seconds after Bridge launch before the first automatic update check (agents and the tunnel settle first).
+  public static let autoUpdateSettleSeconds: TimeInterval = 120
+  /// Seconds between automatic update checks while the Bridge runs (also the retry after a failed check,
+  /// a failed install or a deferral for a live Remote Desktop session).
+  public static let autoUpdateIntervalSeconds: TimeInterval = 6 * 60 * 60
+  /// Consecutive failed installs of the SAME feed version after which checks back off to the longer interval.
+  public static let autoUpdateMaxFailures = 3
+  /// Seconds between automatic update checks once autoUpdateMaxFailures fired for the current feed version.
+  public static let autoUpdateBackoffSeconds: TimeInterval = 24 * 60 * 60
+  /// Seconds after a wake from sleep before the wake-triggered update check (network comes back first).
+  public static let autoUpdateWakeDelaySeconds: TimeInterval = 60
 }

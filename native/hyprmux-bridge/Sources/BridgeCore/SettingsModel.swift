@@ -6,7 +6,7 @@ import Foundation
 public enum SettingsFolder: Equatable, Sendable { case upload, tasks }
 
 public enum SettingsAction: Equatable, Sendable {
-  case toggleRemoteAccess, checkUpdate
+  case toggleRemoteAccess, checkUpdate, toggleAutoInstall
   case change(SettingsFolder), showInFinder(SettingsFolder), clear(SettingsFolder)
 }
 
@@ -37,9 +37,12 @@ public struct SettingsInput: Equatable, Sendable {
   public var updateLine: String?
   /// An update install is running: Check for Updates… is disabled until it ends.
   public var updating: Bool
+  /// HMX23-04: "Install updates automatically" (default ON).
+  public var autoInstallOn: Bool
 
   public init(remoteAccessOn: Bool, version: String, home: String, uploadDir: String, uploadDirIsDefault: Bool,
-              tasksDir: String? = nil, updateLine: String? = nil, updating: Bool = false) {
+              tasksDir: String? = nil, updateLine: String? = nil, updating: Bool = false, autoInstallOn: Bool = true) {
+    self.autoInstallOn = autoInstallOn
     self.remoteAccessOn = remoteAccessOn; self.version = version; self.home = home; self.uploadDir = uploadDir
     self.uploadDirIsDefault = uploadDirIsDefault; self.tasksDir = tasksDir; self.updateLine = updateLine; self.updating = updating
   }
@@ -50,6 +53,8 @@ public struct SettingsView: Equatable, Sendable {
   public let remoteAccessTitle: String
   public let remoteAccessOn: Bool
   public let checkUpdates: SettingsButton
+  public let autoInstallTitle: String
+  public let autoInstallOn: Bool
   public let versionLine: String
   public let updateLine: String?
   public let folders: [SettingsFolderRow]
@@ -59,6 +64,7 @@ public enum SettingsModel {
   public static let windowTitle = "HyprMux Bridge Settings"
   public static let sections = ["General", "Folders"]
   public static let notSet = "Not set"
+  public static let autoInstallTitle = "Install updates automatically"
   public static let uploadHint = "Where files you drop from your phone are saved."
   public static let tasksHint = "Optional. Lets the app show each session's task. Clear turns it off."
 
@@ -86,6 +92,7 @@ public enum SettingsModel {
                                   ])
     return SettingsView(sections: sections, remoteAccessTitle: MenuModel.remoteAccessTitle, remoteAccessOn: i.remoteAccessOn,
                         checkUpdates: SettingsButton(title: MenuModel.checkUpdatesTitle, action: .checkUpdate, enabled: !i.updating),
+                        autoInstallTitle: autoInstallTitle, autoInstallOn: i.autoInstallOn,
                         versionLine: "HyprMux Bridge \(i.version)", updateLine: i.updateLine, folders: [upload, tasks])
   }
 }

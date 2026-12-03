@@ -91,6 +91,19 @@ let statusIcon: NSImage? = {
   return img
 }()
 
+/// HMX23-04: the running Bridge behind AutoUpdater (settings file, screen-stream helper, feed, verified installer).
+struct LiveAutoUpdateEnv: AutoUpdateEnv {
+  func autoInstallEnabled() -> Bool { state.autoInstallOn }
+  func liveSessionActive() -> Bool { ScreenStreamProbe().active() }
+  func checkFeed() -> UpdateStatus { UpdateCheck.status(UpdateCheck.fetch(), current: bundleVersion) }
+  func install(_ offer: UpdateOffer) -> Result<URL, UpdateInstallError> {
+    let running = Bundle.main.bundleURL
+    let dest = URL(fileURLWithPath: "/Applications").appendingPathComponent(running.lastPathComponent)
+    return UpdateInstaller(io: SystemUpdateIO(), running: running, destination: dest).install(offer)
+  }
+  func log(_ event: String, _ fields: [(String, String)]) { CoreLog.append(event, fields.map { ($0.0, Optional($0.1)) }, logsDir: paths.logsDir) }
+}
+
 final class MenuController: NSObject, NSApplicationDelegate, NSMenuDelegate, NSWindowDelegate, ASWebAuthenticationPresentationContextProviding {
   /// B4: rebuilt on Sign In… when the first build failed (Keychain not readable yet).
   var session = makeSession()
@@ -107,6 +120,12 @@ final class MenuController: NSObject, NSApplicationDelegate, NSMenuDelegate, NSW
   var updateText: String?
   /// HMX23-02: an update install is running (one at a time).
   var updating = false
+  /// HMX23-04: one install at a time across the manual Install and the automatic path.
+  let updateGate = UpdateGate()
+  lazy var autoScheduler = AutoUpdateScheduler(
+    updater: AutoUpdater(env: LiveAutoUpdateEnv(), gate: updateGate),
+    schedule: { d, work in DispatchQueue.global(qos: .utility).asyncAfter(deadline: .now() + d, execute: work) },
+    onOutcome: { [weak self] o in DispatchQueue.main.async { self?.autoUpdateDone(o) } })
   var timer: Timer?
   var permissions: PermissionStatus?
   var permissionWatcher = PermissionWatcher()
@@ -133,6 +152,12 @@ final class MenuController: NSObject, NSApplicationDelegate, NSMenuDelegate, NSW
       if case .restart = d { DispatchQueue.main.async { self?.poll() } }
     }
     timer = Timer.scheduledTimer(withTimeInterval: LegacyGuard.pollInterval, repeats: true) { [weak self] _ in self?.poll() }
+    // HMX23-04: "Updated to X" once after an automatic install; then the automatic checks (launch + interval + wake).
+    if let line = AutoUpdateNotice.consume(markerPath: paths.updatedToPath, bundleVersion: bundleVersion) { updateText = line }
+    autoScheduler.start()
+    NSWorkspace.shared.notificationCenter.addObserver(forName: NSWorkspace.didWakeNotification, object: nil, queue: .main) { [weak self] _ in
+      self?.autoScheduler.trigger(after: BridgeLimits.autoUpdateWakeDelaySeconds)
+    }
     checkPermissions()
     runPermissionSetup(.firstRun)
   }
@@ -383,6 +408,11 @@ final class MenuController: NSObject, NSApplicationDelegate, NSMenuDelegate, NSW
     render(MenuModel.items(menuInput()), into: menu)
   }
 
+  func menuDidClose(_ menu: NSMenu) {
+    // HMX23-04: the "Updated to X" line is shown once.
+    if let u = updateText, u.hasPrefix(AutoUpdateNotice.line("")) { updateText = nil }
+  }
+
   @objc func performMenuAction(_ sender: NSMenuItem) {
     guard sender.tag >= 0, sender.tag < menuActions.count else { return }
     switch menuActions[sender.tag] {
@@ -417,7 +447,7 @@ final class MenuController: NSObject, NSApplicationDelegate, NSMenuDelegate, NSW
   func settingsInput() -> SettingsInput {
     SettingsInput(remoteAccessOn: state.phoneAccessOn, version: bundleVersion, home: paths.home, uploadDir: state.uploadDir(),
                   uploadDirIsDefault: !state.uploadDirIsSet, tasksDir: state.tasksDir(), updateLine: updateText,
-                  updating: updating)
+                  updating: updating || updateGate.isBusy, autoInstallOn: state.autoInstallOn)
   }
 
   @objc func showSettings() {
@@ -497,10 +527,19 @@ final class MenuController: NSObject, NSApplicationDelegate, NSMenuDelegate, NSW
     remote.tag = settingsActions.count
     settingsActions.append(.toggleRemoteAccess)
     var rows: [[NSView]] = [[NSTextField(labelWithString: "Remote access:"), remote],
-                            [NSTextField(labelWithString: "Updates:"), settingsButton(v.checkUpdates)],
+                            [NSTextField(labelWithString: "Updates:"), autoInstallBox(v)],
+                            [NSGridCell.emptyContentView, settingsButton(v.checkUpdates)],
                             [NSGridCell.emptyContentView, small(v.versionLine)]]
     if let u = v.updateLine { rows.append([NSGridCell.emptyContentView, small(u)]) }
     return rows
+  }
+
+  func autoInstallBox(_ v: SettingsView) -> NSButton {
+    let b = NSButton(checkboxWithTitle: v.autoInstallTitle, target: self, action: #selector(performSettingsAction(_:)))
+    b.state = v.autoInstallOn ? .on : .off
+    b.tag = settingsActions.count
+    settingsActions.append(.toggleAutoInstall)
+    return b
   }
 
   func folderRows(_ v: SettingsView) -> [[NSView]] {
@@ -524,6 +563,7 @@ final class MenuController: NSObject, NSApplicationDelegate, NSMenuDelegate, NSW
     switch settingsActions[sender.tag] {
     case .toggleRemoteAccess: togglePhone()
     case .checkUpdate: checkUpdate()
+    case .toggleAutoInstall: try? state.setAutoInstall(!state.autoInstallOn)
     case .change(.upload): chooseUploadFolder()
     case .change(.tasks): chooseTasksFolder()
     case .showInFinder(.upload): showInFinder(state.uploadDir())
@@ -806,7 +846,7 @@ final class MenuController: NSObject, NSApplicationDelegate, NSMenuDelegate, NSW
   /// HMX23-02 (k195): read the feed off the main thread, then say the result in a dialog: up to date, couldn't
   /// check, or "Version X available" with Install. The result line also shows in Settings > General.
   @objc func checkUpdate() {
-    guard !updating else { return }
+    guard !updating, !updateGate.isBusy else { return }
     updateText = "Checking for updates…"
     refreshSettings()
     DispatchQueue.global().async { [weak self] in
@@ -843,7 +883,7 @@ final class MenuController: NSObject, NSApplicationDelegate, NSMenuDelegate, NSW
   /// Download + verify + swap off the main thread; on success relaunch the new bundle (its menu app restarts the
   /// agents; core sees the replaced bundle and exits so launchd starts the new one). Failure = nothing replaced.
   func installUpdate(_ offer: UpdateOffer) {
-    guard !updating else { return }
+    guard !updating, updateGate.begin() else { return }
     updating = true
     updateText = "Installing version \(offer.version)…"
     refreshSettings()
@@ -856,6 +896,7 @@ final class MenuController: NSObject, NSApplicationDelegate, NSMenuDelegate, NSW
       DispatchQueue.main.async {
         guard let self else { return }
         self.updating = false
+        self.updateGate.end()
         switch r {
         case .success(let app): self.relaunch(app)
         case .failure(let e):
@@ -865,6 +906,14 @@ final class MenuController: NSObject, NSApplicationDelegate, NSMenuDelegate, NSW
         }
       }
     }
+  }
+
+  /// HMX23-04: an automatic check ended. Installed = mark "Updated to X" for the relaunched app, then relaunch;
+  /// anything else waits for the next scheduled check (no dialog).
+  func autoUpdateDone(_ o: AutoUpdateOutcome) {
+    guard case .installed(let v, let app) = o else { return }
+    try? state.writeUpdatedTo(v)
+    relaunch(app)
   }
 
   /// A detached helper waits for this process to quit, then opens the new bundle.
