@@ -35,6 +35,7 @@ const tmuxIds = require('../lib/tmux-ids');
 const procs = require('./procs');
 const subagents = require('./subagents');
 const { pickTitle } = require('./titles');
+const crypto = require('crypto');
 const statusline = require('./statusline');
 const choice = require('./choice');
 const names = require('./names');
@@ -324,6 +325,11 @@ function createSessionRoutes(deps) {
   // HMX24-07: transcript tail + context usage per (path, mtime, size), across builds (sessions/rowcache.js).
   const rowCache = createRowCache({ max: deps.rowCacheMax ?? cfgLimits.get('listBuild', 'rowCacheMax') });
   const kindNow = deps.now || Date.now;
+  // HMXL-002: per-row immutable pre-enrichment data by tab id (bounded by the live tree: pruned each build) and
+  // the row ids explicitly dirtied (rename, choose) until their next successful describe.
+  const rowRecs = new Map();
+  const dirtyRows = new Set();
+  let lastCalls = { initial: 0, redo: 0 };
   // The full Session (CONTRACT.md) for one tab, plus its join for the caller.
   // p45 S2: the row's task-file key candidates, in order tmuxName, userName, title (internal, never serialized).
   async function describe(entry, d, unread) {
@@ -337,7 +343,7 @@ function createSessionRoutes(deps) {
     const s = { id, machine: machineId, workspace: ws.title || ws.ref, surface: tab.id, kind: 'terminal',
       title: tab.title || tab.ref || tab.id, status: 'idle', preview: '', lastActivity: 0,
       reach: tab.tmuxPane || backend === 'tmux' ? 'tmux' : 'cmux' };
-    if (tab.type === 'browser') { s.kind = 'browser'; return { session: s, join: null }; }
+    if (tab.type === 'browser') { s.kind = 'browser'; rowRecs.delete(id); return { session: s, join: null }; }
     const js = joinSurface(tab);
     const be = tab.tmuxPane ? 'tmux' : backend;
     // A11: title never comes from a process/wrapper name (cswap, zsh...); see sessions/titles.js.
@@ -380,13 +386,38 @@ function createSessionRoutes(deps) {
     keys.userName = userName;
     if (userName) s.userNamed = true;
     s.title = titleOf('', s.kind === 'terminal');
-    if (s.kind !== 'claude' || !join) return { session: s, join: s.kind === 'codex' ? join : null };
+    if (s.kind !== 'claude' || !join) { rowRecs.delete(id); return { session: s, join: s.kind === 'codex' ? join : null }; }
     const o = await timed(d, 'rows.open', () => safeOpen(join.path));
-    if (!o) return { session: s, join: null };
+    if (!o) { rowRecs.delete(id); return { session: s, join: null }; }   // D17: a failed read leaves the row dirty until a successful describe
     s.lastActivity = Math.floor(o.st.mtimeMs);
+    // HMXL-002: every input of the rest of this function goes in the row signature; an unchanged signature
+    // reuses the cached immutable pre-enrichment data and skips the heavy stage (thread read, usage, title, tail).
+    const unreadV = unread == null ? true : unread;
+    const events = await timed(d, 'rows.events', () => sessionEvents(d, join.sessionId));
+    const marker = await timed(d, 'rows.marker', () => readMarker(join.sessionId));
+    const sub = await timed(d, 'rows.subagents', () => subagents.countSubagents(join.path, { home, now: d.now() }));
+    let sig = null;
+    if (d.rowReuse) {
+      let sl = null;
+      try {
+        sl = await statusline.readSidecar(join.sessionId, { home });
+        if (!sl) sl = { git: await gitInfo(await cwdOf(tab, d)) };
+      } catch (_) { sl = null; }
+      sig = crypto.createHash('sha1').update(JSON.stringify([id, tab, ws.title, ws.ref, unreadV, userName, tmuxName, fg, s.kind, s.codeMode, s.harness,
+        join.path, join.sessionId, join.via, join.kind, o.st.mtimeMs, o.st.size, events, marker, sub, sl])).digest('hex');
+      const cached = rowRecs.get(id);
+      if (cached && cached.sig === sig && !d.forceDescribe && !dirtyRows.has(id)) {
+        await o.fh.close().catch(() => {});
+        if (d.rowKeys) for (const k of cached.rowKeys) d.rowKeys.add(k);
+        return { session: await finishRow(cached, d, tab, join, sub, false), join };
+      }
+    }
+    if (d.counter) d.counter.n++;
+    const mine = [];
     // HMX24-07: an unchanged transcript (same mtime + size) is not read or parsed again; a failed read
     // (null / throw) is never cached, so it stays unknown and the next build reads again.
     const tKey = `thread\0${id}\0${join.path}`;
+    mine.push(tKey);
     if (d.rowKeys) d.rowKeys.add(tKey);
     // HMX28-01: a changed transcript is read from where the last build stopped (readThreadDelta / contextUsageDelta
     // keep their state in the same row-cache entry), not 256 KB again: the busy-Mac native-memory growth.
@@ -404,6 +435,7 @@ function createSessionRoutes(deps) {
     let cu = null;
     if (o2) {
       const uKey = `usage\0${join.path}`;
+      mine.push(uKey);
       if (d.rowKeys) d.rowKeys.add(uKey);
       const uPrev = rowCache.prev(uKey);
       const uHit = rowCache.get(uKey, o2.st) || null;
@@ -420,28 +452,39 @@ function createSessionRoutes(deps) {
     const lastMsgs = thread ? thread.messages : [];
     const tail = lastMsgs[lastMsgs.length - 1];
     const running = tail && tail.kind === 'tools' ? (tail.items || []).filter((t) => t.status === 'running').pop() : null;
-    const st = statusFor({
-      lastMsgs, events: await timed(d, 'rows.events', () => sessionEvents(d, join.sessionId)), marker: await timed(d, 'rows.marker', () => readMarker(join.sessionId)),
-      toolRunning: running || false, surfaceId: tab.id, unread: unread == null ? true : unread,
-      usage: cu && cu.usage, model: cu && cu.model, now: d.now(),
-    });
-    s.status = st.status;
-    s.preview = st.preview || '';
     // p41 S2d: 'revoked' | 'auth_failed' from Claude Code's API-error entry (accountErrorOf)
     const accountError = accountErrorOf(lastMsgs);
     if (accountError) s.accountError = accountError;
     if (cu && cu.model) s.model = cu.model;
     if (cu && cu.at) s.modelAt = cu.at;   // D145: last model response (prompt-cache age); lastActivity stays file mtime
+    const rec = { sig, base: s, lastMsgs, events, marker, running: running || false, cu, unread: unreadV, rowKeys: mine, statusLine: undefined };
+    const session = await finishRow(rec, d, tab, join, sub, true);
+    // Cached only after a complete read: a failed thread/usage read leaves the row dirty (re-described next build).
+    if (d.rowReuse && sig && thread && o2) { rowRecs.set(id, rec); dirtyRows.delete(id); } else rowRecs.delete(id);
+    return { session, join };
+  }
+  // HMXL-002: the time-dependent stage, run for EVERY claude row each build (reused or not) from the retained
+  // inputs: statusFor(now), subagent counts, the waiting row's live choice. Builds a FRESH session object.
+  async function finishRow(rec, d, tab, join, sub, computeStatusLine) {
+    const s = { ...rec.base };
+    const st = statusFor({
+      lastMsgs: rec.lastMsgs, events: rec.events, marker: rec.marker,
+      toolRunning: rec.running, surfaceId: tab.id, unread: rec.unread,
+      usage: rec.cu && rec.cu.usage, model: rec.cu && rec.cu.model, now: d.now(),
+    });
+    s.status = st.status;
+    s.preview = st.preview || '';
     if (st.contextPct !== undefined) s.contextPct = st.contextPct;
-    s.subagents = await timed(d, 'rows.subagents', () => subagents.countSubagents(join.path, { home, now: d.now() }));
-    await timed(d, 'rows.statusline', () => addStatusLine(s, join, tab, d));
+    s.subagents = sub;
+    if (computeStatusLine) { await timed(d, 'rows.statusline', () => addStatusLine(s, join, tab, d)); rec.statusLine = s.statusLine; }
+    else if (rec.statusLine) s.statusLine = { ...rec.statusLine };
     if (choice.WAITING.has(s.status)) {
       try {
-        const c = await timed(d, 'rows.choice', () => choices.choiceFor({ status: s.status, lastMsgs, surface: tab.id, screen: d.choicePeek ? 'peek' : true, fresh: !!d.freshChoice }));
+        const c = await timed(d, 'rows.choice', () => choices.choiceFor({ status: s.status, lastMsgs: rec.lastMsgs, surface: tab.id, screen: d.choicePeek ? 'peek' : true, fresh: !!d.freshChoice }));
         if (c) s.choice = c;
       } catch (_) { /* optional */ }
     }
-    return { session: s, join };
+    return s;
   }
   // k263b: run fn over items, at most `limit` at once; a free slot takes the next item at once, so a slow
   // item holds only its own slot (batches of Promise.all held the whole batch). Results keep item order.
@@ -461,10 +504,13 @@ function createSessionRoutes(deps) {
   const nameStore = deps.nameStore || names.createNameStore({ home, limits: LIMITS });
   const nameKey = (join, tab) => (join && join.sessionId) || tab.id;
   const gitInfo = deps.gitInfo || statusline.createGitInfo({ git: deps.git });
-  async function addStatusLine(s, join, tab, d) {
+  async function cwdOf(tab, d) {
     let cwd = null;
     try { if (d.cwdFor) cwd = await d.cwdFor(joinSurface(tab).id); } catch (_) { cwd = null; }
-    cwd = cwd || tab.cwd || null;
+    return cwd || tab.cwd || null;
+  }
+  async function addStatusLine(s, join, tab, d) {
+    const cwd = await cwdOf(tab, d);
     try { s.statusLine = await statusline.statusLineFor({ sessionId: join.sessionId, home, session: s, cwd, gitInfo }); } catch (_) { /* optional */ }
   }
   async function unreadFor(tab) {
@@ -642,6 +688,9 @@ function createSessionRoutes(deps) {
     // k254b: one listing per transcript dir per build, shared by every pane's cwd join (sessions/join.js
     // buildMemo). This build only: single-row reads keep reading the dir themselves.
     d.dirListing = new Map();
+    d.rowReuse = true;       // HMXL-002
+    const counter = { n: 0 };
+    d.counter = counter;
     d.rowKeys = new Set();   // HMX24-07: the row-cache keys this build used (rowCache.retain)
     // k254c: a waiting row's live menu comes from the last completed screen read (never awaited here).
     d.choicePeek = require('../config/limits').get('listBuild', 'choicePeek');
@@ -658,6 +707,8 @@ function createSessionRoutes(deps) {
     // and its join for the life of the Bridge. A pane not in this build's tree is gone: drop it.
     const live = new Set(all.map((e) => e.tab.id));
     for (const k of kindMemo.keys()) if (!live.has(k)) kindMemo.delete(k);
+    for (const k of [...rowRecs.keys()]) if (!tabs.some((e) => `${machineId}:${e.tab.id}` === k)) rowRecs.delete(k);
+    for (const k of [...dirtyRows]) if (!tabs.some((e) => `${machineId}:${e.tab.id}` === k)) dirtyRows.delete(k);
     const memoBefore = new Map(kindMemo);   // D299: what each pane remembered before this build
     const unreadOf = (e) => (by ? by.has(String(e.tab.id).toUpperCase()) : null);
     const results = [];
@@ -678,7 +729,8 @@ function createSessionRoutes(deps) {
     });
     if (redo.length) {
       const t = Date.now();
-      const dx = { ...d, excludeSessionIds: new Set(claimed.keys()) };
+      const redoCounter = { n: 0 };
+      const dx = { ...d, excludeSessionIds: new Set(claimed.keys()), forceDescribe: true, counter: redoCounter };
       await pool(redo, LIMITS.listConcurrency, async (ri) => {
         const e = tabs[ri];
         const prev = memoBefore.get(e.tab.id);   // this build's first pass remembered the stolen join
@@ -686,7 +738,8 @@ function createSessionRoutes(deps) {
         results[ri] = await describe(e, dx, unreadOf(e));
       });
       steps.redo = Date.now() - t;
-    }
+      lastCalls = { initial: counter.n, redo: redoCounter.n };
+    } else lastCalls = { initial: counter.n, redo: 0 };
     // A11: one claude transcript session is one list row. A tmux session shown by a cmux surface
     // (attach client) can also surface as a tmux-only orphan; it folds into the cmux surface entry (it
     // takes input best), else into the first. Keyed by the transcript sessionId, never by surface/title.
@@ -1124,6 +1177,7 @@ function createSessionRoutes(deps) {
     if (!entry) return { code: 404, body: { error: 'not_found' } };
     const d = requestDeps();
     d.freshChoice = true;
+    dirtyRows.add(`${machineId}:${entry.tab.id}`);   // HMXL-002
     const { session } = await describeRow(entry, d, await unreadFor(entry.tab));
     if (form) return choices.commitForm({ current: session.choice || null, choiceId: b.choiceId, answers: b.answers, surface }, io);
     return choices.commit({ current: session.choice || null, choiceId: b.choiceId, index, label: b.label, surface }, io);
@@ -1143,6 +1197,7 @@ function createSessionRoutes(deps) {
     let join = null;
     if (entry.tab.type !== 'browser') { try { join = await joinRow(entry, d); } catch (_) { join = null; } }
     const r = nameStore.set(nameKey(join, entry.tab), v.name);
+    dirtyRows.add(`${machineId}:${entry.tab.id}`);   // HMXL-002: re-describe this row id on the next build
     if (!r.ok) return { code: r.error === 'names_full' ? 409 : 400, body: { error: r.error } };
     invalidateList();   // D272: the next list shows the new name, not the snapshot from before it
     const { session } = await describeRow(entry, d, await unreadFor(entry.tab));
@@ -1150,7 +1205,7 @@ function createSessionRoutes(deps) {
   }
 
   // HMX24-07: sizes of the maps kept across builds, for tests and the memory check.
-  const cacheSizes = () => ({ kindMemo: kindMemo.size, rowCache: rowCache.size });
+  const cacheSizes = () => ({ kindMemo: kindMemo.size, rowCache: rowCache.size, rowRecs: rowRecs.size, calls: { ...lastCalls } });
   return { handle, tmuxTarget, tmuxKeyTarget, choose, rename, invalidateList, cacheSizes };
 }
 
