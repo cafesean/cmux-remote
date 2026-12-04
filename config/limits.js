@@ -60,6 +60,8 @@ const LIMITS = Object.freeze({
     // HMX-205: distinct spawn / route keys kept per line; past this they count under `other` (bounded memory).
     // Guard name: MEM_ATTRIBUTION_MAX_KEYS.
     maxKeys: 64,
+    // diagnostic: a request older than this is listed in the mem line, HMX-205. Guard name: MEM_ATTRIBUTION_INFLIGHT_OLD_MS.
+    inflightOldMs: 30000,
   }),
   choice: {
     choiceScreenTailRows: 40,     // bottom grid rows the menu parser looks at

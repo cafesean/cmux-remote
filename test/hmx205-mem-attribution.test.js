@@ -93,10 +93,10 @@ test('line format: MB fields, jscObjects only when bun:jsc is present, routes so
   ma._reset();
   for (const u of ['/cmux/list', '/cmux/list?x=1', '/cmux/send']) ma.onRequest({ method: 'GET', url: u }, fakeRes());
   const line = ma.tick({ memoryUsage: fakeMem, jsc: () => ({ heapStats: () => ({ objectCount: 1234 }) }) });
-  assert.equal(line, 'mem rss=548.0 heapUsed=20.3 external=3.0 arrayBuffers=1.5 jscObjects=1234 streams=0 streamBuffered=0 spawns=- routes=GET/cmux/list:2,GET/cmux/send:1 outbound=0');
+  assert.equal(line, 'mem rss=548.0 heapUsed=20.3 external=3.0 arrayBuffers=1.5 jscObjects=1234 streams=0 streamBuffered=0 inflight=3 inflightOld=- spawns=- routes=GET/cmux/list:2,GET/cmux/send:1 outbound=0');
   const noBun = ma.tick({ memoryUsage: fakeMem, jsc: noJsc });
   assert.ok(!noBun.includes('jscObjects'));
-  assert.match(noBun, /^mem rss=\S+ heapUsed=\S+ external=\S+ arrayBuffers=\S+ streams=\d+ streamBuffered=\d+ spawns=\S+ routes=\S+ outbound=\d+$/);
+  assert.match(noBun, /^mem rss=\S+ heapUsed=\S+ external=\S+ arrayBuffers=\S+ streams=\d+ streamBuffered=\d+ inflight=\d+ inflightOld=\S+ spawns=\S+ routes=\S+ outbound=\d+$/);
 });
 
 test('counters reset after a tick', () => {
@@ -118,4 +118,68 @@ test('install: hooks server requests, timer is unref\'d, a throwing tick never t
   const bad = ma.install(null, { everyMs: 60000, log: () => { throw new Error('x'); }, memoryUsage: fakeMem });
   assert.doesNotThrow(() => bad.tick());
   h.stop(); bad.stop();
+});
+
+test('guard: MEM_ATTRIBUTION_INFLIGHT_OLD_MS comes from LIMITS memAttribution.inflightOldMs (30000)', () => {
+  const { LIMITS } = require('../config/limits');
+  assert.equal(LIMITS.memAttribution.inflightOldMs, 30000);
+  assert.equal(ma.MEM_ATTRIBUTION_INFLIGHT_OLD_MS, 30000);
+});
+
+test('inflight: every request tracked from request, removed on finish and on close', () => {
+  ma._reset();
+  const a = fakeRes(), b = fakeRes();
+  ma.onRequest({ method: 'GET', url: '/cmux/list' }, a);
+  ma.onRequest({ method: 'POST', url: '/cmux/send' }, b);
+  assert.equal(ma._state.inflight.size, 2);
+  assert.match(ma.tick({ memoryUsage: fakeMem, jsc: noJsc }), / inflight=2 inflightOld=- /);
+  a.emit('finish');
+  assert.equal(ma._state.inflight.size, 1);
+  b.emit('close');
+  assert.equal(ma._state.inflight.size, 0);
+  assert.match(ma.tick({ memoryUsage: fakeMem, jsc: noJsc }), / inflight=0 inflightOld=- /);
+});
+
+test('inflight: removed at tick when destroyed / socket destroyed / ended without close or finish (Bun)', () => {
+  ma._reset();
+  const a = fakeRes(), b = fakeRes(), c = fakeRes(), d = fakeRes();
+  for (const r of [a, b, c, d]) ma.onRequest({ method: 'GET', url: '/cmux/screen' }, r);
+  a.destroyed = true;
+  b.socket.destroyed = true;
+  c.writableEnded = true;
+  assert.match(ma.tick({ memoryUsage: fakeMem, jsc: noJsc }), / inflight=1 /);
+  assert.equal(ma._state.inflight.size, 1);
+  assert.ok(ma._state.inflight.has(d));
+});
+
+test('inflightOld: a request older than inflightOldMs is listed with route, count and max age; a fresh one is not', () => {
+  ma._reset();
+  let t = 1000000;
+  ma._state.now = () => t;
+  const old1 = fakeRes(), old2 = fakeRes(), fresh = fakeRes();
+  ma.onRequest({ method: 'GET', url: '/cmux/events?token=secret' }, old1);
+  t += 5000;
+  ma.onRequest({ method: 'GET', url: '/cmux/events' }, old2);
+  t += 40000;   // old1 is 45 s, old2 40 s
+  ma.onRequest({ method: 'POST', url: '/cmux/send' }, fresh);
+  t += 1000;    // fresh is 1 s
+  const line = ma.tick({ memoryUsage: fakeMem, jsc: noJsc });
+  assert.match(line, / inflight=3 inflightOld=GET\/cmux\/events:2:46 /);
+  assert.ok(!/ inflightOld=\S*POST\/cmux\/send/.test(line), 'fresh request not listed');
+  assert.ok(!line.includes('secret'));
+  old1.emit('finish'); old2.emit('finish');
+  assert.match(ma.tick({ memoryUsage: fakeMem, jsc: noJsc }), / inflight=1 inflightOld=- /);
+});
+
+test('inflightOld: distinct routes capped by maxKeys, the rest under other', () => {
+  ma._reset();
+  let t = 0;
+  ma._state.now = () => t;
+  const words = [];
+  for (let i = 0; words.length < ma.MEM_ATTRIBUTION_MAX_KEYS + 3; i++) words.push('r' + String.fromCharCode(97 + (i % 26)) + String.fromCharCode(97 + Math.floor(i / 26)));
+  for (const w of words) ma.onRequest({ method: 'GET', url: '/' + w }, fakeRes());
+  t = 60000;
+  const old = / inflightOld=(\S+) /.exec(ma.tick({ memoryUsage: fakeMem, jsc: noJsc }))[1].split(',');
+  assert.equal(old.length, ma.MEM_ATTRIBUTION_MAX_KEYS + 1);
+  assert.ok(old.includes('other:3:60'));
 });
