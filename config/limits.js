@@ -43,6 +43,9 @@ const LIMITS = Object.freeze({
     refusalLogEveryMs: 5000,
     // HMX25-04: a press still in the Bridge's held set this long after its up was forwarded logs `held_stuck`.
     heldStuckMs: 2000,
+    // HMX k295: positive input evidence. At most one `screen-input: ok kind=... n=... seq=...` line per this long
+    // (the items forwarded to the screen helper since the last line: kinds and counts, never coordinates or key text).
+    okLogEveryMs: 1000,
   }),
   heapSnapshot: Object.freeze({
     // HMX28-02: SIGUSR2 writes one heap snapshot (heap-<time>.heapsnapshot) into the Bridge logs dir. With this many
