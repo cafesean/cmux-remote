@@ -102,7 +102,10 @@ function createSessionRoutes(deps) {
   const machineId = deps.machineId;
   const backend = deps.backend;
   const home = deps.home || os.homedir();
-  const loadTree = deps.loadTree;
+  // HMXL-001: cumulative count of cmux tree reads (every loadTree call), logged on the list-build line.
+  const loadTreeRaw = deps.loadTree;
+  let treeReads = 0;
+  const loadTree = loadTreeRaw ? (...a) => { treeReads++; return loadTreeRaw(...a); } : loadTreeRaw;
   // D57: the bridge's upload directory (a getter: bridge.js defines it after this module is built).
   const thumbStore = thumbs.createThumbs({ resize: deps.thumbResize, limits: deps.thumbLimits });   // D65
   const uploadRoot = () => { try { return (typeof deps.uploadRoot === 'function' ? deps.uploadRoot() : deps.uploadRoot) || null; } catch (_) { return null; } };
@@ -140,6 +143,7 @@ function createSessionRoutes(deps) {
     return snapCache.p;
   };
   let streams = 0;
+  let threadStreams = 0;   // HMXL-001 (D38): open THREAD streams only (subagentStream is not counted)
   // D264: a cmux surface's screen as text rows, for matching it to a tmux client that lost its
   // CMUX_SURFACE_ID (procs.screenOwner). Only read for a surface nothing else claims.
   const surfaceLines = backend === 'cmux' && readGridCmux
@@ -491,6 +495,12 @@ function createSessionRoutes(deps) {
   let listSnapGen = 0;
   let listAskedAt = 0;
   let listTimer = null;
+  // HMXL-001 (D16): in-process subscribers, called where an accepted successful build replaces listSnap.
+  // Each call is isolated: a throwing subscriber never fails publication or starves the others.
+  const snapSubs = new Set();
+  function publishSnap(snap, gen) {
+    for (const fn of [...snapSubs]) { try { fn(snap, gen); } catch (_) { /* isolated */ } }
+  }
   const goodSnap = () => (listSnap && listSnap.code === 200 ? listSnap : null);
   function rebuildList() {
     if (!listBuild || listNow() - listBuildAt > LIMITS.listBuildStuckMs) {
@@ -499,7 +509,10 @@ function createSessionRoutes(deps) {
       const p = buildList()
         .then((r) => {
           if (gen < listSnapGen) return goodSnap() || { at: listNow(), ...r };
-          if (r.code === 200 || !goodSnap()) { listSnap = { at: listNow(), ...r }; listSnapGen = gen; }
+          if (r.code === 200 || !goodSnap()) {
+            listSnap = { at: listNow(), ...r }; listSnapGen = gen;
+            if (r.code === 200) publishSnap(listSnap, gen);   // HMXL-001: only an accepted successful build notifies
+          }
           return goodSnap() || listSnap;   // D296: a failed build answers the last good snapshot
         }, (e) => { const g = goodSnap(); if (g) return g; throw e; })
         .finally(() => { if (listBuild === p) listBuild = null; });
@@ -519,7 +532,7 @@ function createSessionRoutes(deps) {
   function armListLoop() {
     if (listTimer || !listSnapshotMs) return;
     listTimer = setInterval(() => {
-      const idle = listNow() - listAskedAt > LIMITS.listIdleStopMs;
+      const idle = threadStreams === 0 && listNow() - listAskedAt > LIMITS.listIdleStopMs;   // an open thread stream is a list reader
       if (listDue(idle ? LIMITS.listIdleRefreshMs : listSnapshotMs)) rebuildList().catch(() => {});
     }, listSnapshotMs);
     if (listTimer.unref) listTimer.unref();
@@ -594,7 +607,7 @@ function createSessionRoutes(deps) {
     try { r = await buildListTimed(steps); return r; } finally {
       const n = r && r.body && Array.isArray(r.body.sessions) ? r.body.sessions.length : 0;
       const list = Object.entries(steps).map(([k, v]) => `${k}:${v}`).join(',');
-      try { log(`list-build ms=${Date.now() - t0} steps=${list} sessions=${n} ${r && r.code === 200 ? 'ok' : 'fail'} mem=${memMb()}`); } catch (_) { /* logging never fails a build */ }
+      try { log(`list-build ms=${Date.now() - t0} steps=${list} sessions=${n} ${r && r.code === 200 ? 'ok' : 'fail'} mem=${memMb()} treeReads=${treeReads} threadStreams=${threadStreams}`); } catch (_) { /* logging never fails a build */ }
     }
   }
   // HMX28-01: process memory at the end of a build (MB): the device proof of the native-buffer growth.
@@ -691,7 +704,14 @@ function createSessionRoutes(deps) {
     // p41 D189 (additive): Remote Desktop TCC setup status, so the app can say "needs setup on this Mac".
     let screen = null;
     if (deps.screenStatus) { try { screen = await timed(d, 'screen', () => deps.screenStatus()); } catch (_) { screen = null; } }
-    return { code: 200, body: { machineId, sessions, ...(screen ? { screen } : {}) } };
+    // HMXL-001: row id (and each folded alias) -> { session, join }; the join stays internal, never serialized.
+    const rows = new Map();
+    for (const r of kept) {
+      const ent = { session: r.session, join: r.join || null };
+      rows.set(r.session.id, ent);
+      for (const a of r.session.aliases || []) if (!rows.has(a)) rows.set(a, ent);
+    }
+    return { code: 200, body: { machineId, sessions, ...(screen ? { screen } : {}) }, rows };
   }
 
   async function thread(res, entry, u) {
@@ -817,6 +837,7 @@ function createSessionRoutes(deps) {
   async function stream(req, res, entry) {
     if (streams >= LIMITS.maxStreams) return send(res, 429, { error: 'too_many_streams' });
     streams++;
+    threadStreams++;
     const id = `${machineId}:${entry.tab.id}`;
     let closed = false;
     let tailAbort = null;
@@ -831,6 +852,8 @@ function createSessionRoutes(deps) {
       if (closed) return;
       closed = true;
       streams--;
+      threadStreams--;
+      snapSubs.delete(onSnap);
       stopJoin();
       if (tailAbort) tailAbort.abort();
       if (st) clearInterval(st);
@@ -901,24 +924,46 @@ function createSessionRoutes(deps) {
       codexPath = null;
       startTail(j.path);
     }, joinDeps);
-    const statusTick = async () => {
-      try {
-        const now = await findTab(id);
-        if (closed || now === null) return;            // tree read failed: try again next poll
-        if (!now) { emit({ type: 'gone' }); res.end(); done(); return; }
-        const { session, join: nowJoin } = await describeRow(now, requestDeps(), await unreadFor(now.tab));
-        if (!closed && session.kind === 'codex' && nowJoin && nowJoin.kind === 'codex') {
-          if (path0 != null && nowJoin.path !== path0) emit({ type: 'reset' });   // same rule as the join watcher; it then sees path0 already moved
-          path0 = nowJoin.path;
-          applyCodex(nowJoin);
-        }
-        if (!closed && session.status !== lastStatus) {
-          emit({ type: 'status', status: session.status });
-          lastStatus = session.status;
-        }
-      } catch (_) { /* next tick */ }
-    };
-    st = setInterval(statusTick, statusPollMs);
+    // Freshness: a status change reaches an open stream one build cycle after the change (freshMs scheduler wait
+    // plus that build's duration); a stalled or failed build keeps the last good status. No absolute 2 s promise.
+    // HMXL-001: status and gone come from accepted list-snapshot PUBLICATION, not from a per-stream tree read.
+    // gone = the row is absent from 2 consecutive accepted builds (counted per build generation, reset on
+    // presence; failed builds publish nothing, and a repeated read of one snapshot is ignored).
+    let seenGen = -1;
+    let absent = 0;
+    function onSnap(snap, gen, initial) {
+      if (closed || !snap || !snap.rows) return;
+      if (!initial) { if (gen === seenGen) return; seenGen = gen; }
+      const ent = snap.rows.get(id);
+      if (!ent) {
+        if (initial) return;   // not seen yet is not a build without the row
+        if (++absent >= 2) { emit({ type: 'gone' }); res.end(); done(); }
+        return;
+      }
+      absent = 0;
+      if (initial) seenGen = gen;
+      const { session, join: nowJoin } = ent;
+      if (session.kind === 'codex' && nowJoin && nowJoin.kind === 'codex') {
+        if (path0 != null && nowJoin.path !== path0) emit({ type: 'reset' });   // same rule as the join watcher; it then sees path0 already moved
+        path0 = nowJoin.path;
+        applyCodex(nowJoin);
+      }
+      if (!closed && session.status !== lastStatus) {
+        emit({ type: 'status', status: session.status });
+        lastStatus = session.status;
+      }
+    }
+    snapSubs.add(onSnap);
+    listAskedAt = listNow();
+    if (listSnapshotMs) {
+      armListLoop();
+      const g = goodSnap();
+      if (g) { try { onSnap(g, listSnapGen, true); } catch (_) { /* isolated */ } }
+      else rebuildList().catch(() => {});
+    } else {
+      // listSnapshotMs 0 (no list loop; every GET builds): the stream asks for a shared build itself.
+      st = setInterval(() => { rebuildList().catch(() => {}); }, statusPollMs);
+    }
   }
 
   // ---- A10 sub-agents ----------------------------------------------------------------------------
