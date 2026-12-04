@@ -124,11 +124,17 @@ const defaultFs = {
   realpath: (p) => fsp.realpath(p),
   stat: (p) => fsp.stat(p),
   // k235: the first n bytes of p (fewer at end of file), or null.
-  async head(p, n) {
+  async head(p, n) { return defaultFs.headFrom(p, 0, n); },
+  // HMX28-01: n bytes of p from byte `from` (fewer at end of file), or null. The buffer is sized to what
+  // the file holds (was a fresh n-byte buffer per read: 1 MB for a short transcript).
+  async headFrom(p, from, n) {
     let fh;
     try {
       fh = await fsp.open(p, 'r');
-      const { buffer, bytesRead } = await fh.read(Buffer.alloc(n), 0, n, 0);
+      const { size } = await fh.stat();
+      const len = Math.max(0, Math.min(n, size - from));
+      if (!len) return '';
+      const { buffer, bytesRead } = await fh.read(Buffer.allocUnsafe(len), 0, len, from);
       return buffer.toString('utf8', 0, bytesRead);
     } catch (_) { return null; } finally { if (fh) await fh.close().catch(() => {}); }
   },
@@ -196,8 +202,27 @@ async function entrypointOf(fs, p, mtime, budget) {
   const hit = cache.get(p);
   if (hit && (hit.entry !== null || hit.mtime === mtime)) return hit.entry || null;
   if (budget) { if (budget.left <= 0) return undefined; budget.left--; }
+  // HMX28-01: an undecided head grows by appends only: read from where the whole lines already read end
+  // (no entrypoint in them) instead of the whole head again on every mtime change.
+  if (hit && hit.entry === null && hit.scanned > 0 && typeof fs.headFrom === 'function') {
+    let more = null;
+    try { more = await fs.headFrom(p, hit.scanned, HEADLESS_HEAD_MAX - hit.scanned); } catch (_) { more = null; }
+    let e = null;
+    let scanned = hit.scanned;
+    if (typeof more === 'string') {
+      const full = filled(more, HEADLESS_HEAD_MAX - hit.scanned);
+      e = entryIn(more, full);
+      if (e === null && full) e = '';
+      const nl = more.lastIndexOf('\n');
+      if (nl >= 0) scanned += Buffer.byteLength(more.slice(0, nl + 1), 'utf8');
+    }
+    cache.delete(p);
+    cache.set(p, { mtime, entry: e, scanned });
+    return e || null;
+  }
   let entry = null;
   let text = null;
+  let scanned = 0;
   try { text = await fs.head(p, HEADLESS_HEAD_FIRST); } catch (_) { text = null; }
   if (typeof text === 'string') {
     entry = entryIn(text, filled(text, HEADLESS_HEAD_FIRST));
@@ -208,9 +233,13 @@ async function entrypointOf(fs, p, mtime, budget) {
         if (entry === null && filled(text, HEADLESS_HEAD_MAX)) entry = '';
       }
     }
+    if (entry === null && typeof text === 'string') {   // HMX28-01: the whole lines read hold no entrypoint
+      const nl = text.lastIndexOf('\n');
+      if (nl >= 0) scanned = Buffer.byteLength(text.slice(0, nl + 1), 'utf8');
+    }
   }
   if (cache.size >= ENTRY_CACHE_MAX) cache.delete(cache.keys().next().value);
-  cache.set(p, { mtime, entry });
+  cache.set(p, { mtime, entry, scanned });
   return entry || null;
 }
 const isHeadless = async (fs, p, mtime) => (await entrypointOf(fs, p, mtime)) === 'sdk-cli';

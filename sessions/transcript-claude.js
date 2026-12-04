@@ -569,11 +569,21 @@ async function cursorRecord(h, size, { id, off }, bannerPreset, sidechain, uploa
 const clampLimit = (n) => Math.min(MAX_LIMIT, Math.max(1, Math.floor(Number(n)) || DEFAULT_LIMIT));
 
 async function readThread(p, opts = {}) {
-  const { before, sessionId = '', bannerPreset = true, chunkSize = CHUNK, sidechain = false, agentIdFor = null, uploadRoot = null } = opts;
-  const limit = clampLimit(opts.limit == null ? DEFAULT_LIMIT : opts.limit);
   const h = await (opts.fs || REAL_FS).open(p, 'r');
   try {
     const { size } = await h.stat();
+    return await readThreadOn(h, size, opts);
+  } finally {
+    await h.close();
+  }
+}
+
+// readThread on an open file. opts.keep (HMX28-01, readThreadDelta): an object that gets the BackReader
+// (`br`) and the headMeta read (`head`, when one was read).
+async function readThreadOn(h, size, opts) {
+  const { before, sessionId = '', bannerPreset = true, chunkSize = CHUNK, sidechain = false, agentIdFor = null, uploadRoot = null } = opts;
+  const limit = clampLimit(opts.limit == null ? DEFAULT_LIMIT : opts.limit);
+  {
     let end = size;
     let cursorEntry = null;
     let cursorId = null;
@@ -607,14 +617,93 @@ async function readThread(p, opts = {}) {
     let color = norm.color;
     if ((!title || color == null) && !finished) {
       const head = await headMeta(h, size, chunkSize);
+      if (opts.keep) opts.keep.head = head;
       if (!title) title = head.title;
       if (color == null) color = head.color;
     }
+    if (opts.keep) opts.keep.br = br;
     const cursor = hasOlder ? encodeCursor(messages[0].id, norm.offs.get(messages[0].id)) : null;
     const thread = withEnd({ title, messages, cursor }, br, size);
     // D130: the session's /color name (allowed names only); not part of the thread JSON reply.
     Object.defineProperty(thread, 'color', { value: color || null, enumerable: false });
     return thread;
+  }
+}
+
+// HMX28-01: readThread's newest page (no `before`) with the state of the last read (`prev`), so an
+// append-only transcript is parsed only from where the last read stopped. -> {thread, state}. Same answer
+// as readThread: its backward chunk walk (chunk k starts at size - k*chunkSize and holds the records that
+// start after that point; all of them at 0) is replayed over the kept records. No state yet, a shrunk /
+// replaced (ino) / rewritten (head bytes, or no newline where the last whole line ended) file, or a walk
+// that needs records older than those kept: readThread reads it, and its reader becomes the new state.
+// state: {ino, size, end, pos, entries, sig, head, chunkSize}: `entries` are the whole lines in [pos, end)
+// (every record starting after `pos` is in it), `end` the end of the last whole line, `head` the headMeta
+// of a file larger than one chunk (its first chunk never changes).
+const HEAD_SIG = 64;
+async function readThreadDelta(p, prev, opts = {}) {
+  const { sessionId = '', bannerPreset = true, chunkSize = CHUNK, sidechain = false, agentIdFor = null, uploadRoot = null } = opts;
+  if (opts.before != null) return { thread: await readThread(p, opts), state: null };
+  const limit = clampLimit(opts.limit == null ? DEFAULT_LIMIT : opts.limit);
+  const h = await (opts.fs || REAL_FS).open(p, 'r');
+  try {
+    const st = await h.stat();
+    const size = st.size;
+    const sig = await readAt(h, 0, Math.min(HEAD_SIG, size));
+    const full = async () => {
+      const keep = {};
+      const thread = await readThreadOn(h, size, { ...opts, keep });
+      const br = keep.br;
+      const end = br.completeEnd;
+      const state = end == null ? null : {
+        ino: st.ino, size, end, pos: br.pos, entries: br.entries.filter((e) => e.off < end), sig: Buffer.from(sig),
+        head: keep.head || null, chunkSize, lastNl: end,
+      };
+      return { thread, state };
+    };
+    if (!prev || prev.ino !== st.ino || size < prev.size || prev.chunkSize !== chunkSize || sig.length < prev.sig.length
+      || !sig.subarray(0, prev.sig.length).equals(prev.sig) || (await readAt(h, prev.end - 1, 1))[0] !== NL) return await full();
+    const entries = prev.entries.slice();
+    let end = prev.end;
+    if (size > end) {
+      const buf = await readAt(h, end, size - end);
+      const nl = buf.lastIndexOf(NL);
+      if (nl >= 0) { for (const e of parseLines(buf.subarray(0, nl + 1), end)) entries.push(e); end += nl + 1; }
+    }
+    // The unterminated last line counts (parseLines reads the text after the last newline) but is not kept.
+    const tail = end < size ? parseLines(await readAt(h, end, size - end), end) : [];
+    let norm;
+    let start = size;
+    for (;;) {
+      start = Math.max(0, start - chunkSize);
+      if (start < prev.pos) return await full();   // older records than those kept
+      norm = new Normaliser({ bannerPreset, sidechain, agentIdFor, uploadRoot });
+      for (const e of entries) if (start === 0 || e.off > start) norm.push(e);
+      for (const e of tail) if (start === 0 || e.off > start) norm.push(e);
+      if (start === 0 || norm.out.length > limit) break;
+    }
+    const used = entries.filter((e) => start === 0 || e.off > start);
+    const older = norm.out;
+    const messages = older.slice(-limit);
+    const hasOlder = older.length > limit;
+    if (messages.some((m) => m.kind === 'attachment')) {
+      const first = used.length ? used[0] : tail.find((e) => start === 0 || e.off > start);
+      const imgBase = await countImages(h, first ? first.off : size);
+      for (const m of messages) if (m.kind === 'attachment') norm.numberAttachment(m, imgBase, sessionId);
+    }
+    let title = norm.title;
+    let color = norm.color;
+    let head = prev.head;
+    if ((!title || color == null) && start > 0) {
+      if (!head) head = await headMeta(h, size, chunkSize);
+      if (!title) title = head.title;
+      if (color == null) color = head.color;
+    }
+    const cursor = hasOlder ? encodeCursor(messages[0].id, norm.offs.get(messages[0].id)) : null;
+    const thread = { title, messages, cursor };
+    Object.defineProperty(thread, 'endOffset', { value: end, enumerable: false });
+    Object.defineProperty(thread, 'color', { value: color || null, enumerable: false });
+    // Trim to the chunk this walk stopped at: every record starting after `start` is still kept.
+    return { thread, state: { ino: st.ino, size, end, pos: start, entries: used, sig: Buffer.from(sig), head: head || null, chunkSize } };
   } finally {
     await h.close();
   }
@@ -721,4 +810,4 @@ async function* tailThread(p, fromOffset, opts = {}) {
 }
 
 module.exports = {
-  peerOf, teammatesOf, readThread, tailThread, readAttachment, uploadRefs, BadCursorError, AGENT_ID_RE };
+  peerOf, teammatesOf, readThread, readThreadDelta, tailThread, readAttachment, uploadRefs, BadCursorError, AGENT_ID_RE };

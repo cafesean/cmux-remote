@@ -24,12 +24,12 @@ const { redactTokens } = require('../lib/redact-tokens');
 const path = require('path');
 
 const { detectKind, foregroundCommand, harnessOf, isCodeMode, latestSurfaceEvent } = require('./detect');
-const { readThread, tailThread, readAttachment, uploadRefs, BadCursorError } = require('./transcript-claude');
+const { readThread, readThreadDelta, tailThread, readAttachment, uploadRefs, BadCursorError } = require('./transcript-claude');
 const codexT = require('./transcript-codex');
 const uploads = require('./uploads');
 const thumbs = require('./thumbs');
 const { transcriptFor, watchJoin, isAllowedTranscriptPath, WATCH_POLL_MS } = require('./join');
-const { statusFor, contextUsage } = require('./status');
+const { statusFor, contextUsageDelta } = require('./status');
 const eventlog = require('../radar/eventlog');
 const tmuxIds = require('../lib/tmux-ids');
 const procs = require('./procs');
@@ -384,22 +384,31 @@ function createSessionRoutes(deps) {
     // (null / throw) is never cached, so it stays unknown and the next build reads again.
     const tKey = `thread\0${id}\0${join.path}`;
     if (d.rowKeys) d.rowKeys.add(tKey);
-    let thread = rowCache.get(tKey, o.st) || null;
+    // HMX28-01: a changed transcript is read from where the last build stopped (readThreadDelta / contextUsageDelta
+    // keep their state in the same row-cache entry), not 256 KB again: the busy-Mac native-memory growth.
+    const tPrev = rowCache.prev(tKey);
+    const tHit = rowCache.get(tKey, o.st) || null;
+    let thread = tHit && tHit.thread;
     if (thread) await o.fh.close().catch(() => {});
     else {
-      try { thread = await timed(d, 'rows.thread', () => readThread(join.path, { limit: LIMITS.statusTailMsgs, sessionId: id, fs: shim(o.fh) })); } catch (_) { thread = null; }
-      if (thread) rowCache.set(tKey, join.path, o.st, thread);
+      let r = null;
+      try { r = await timed(d, 'rows.thread', () => readThreadDelta(join.path, tPrev && tPrev.state, { limit: LIMITS.statusTailMsgs, sessionId: id, fs: shim(o.fh) })); } catch (_) { r = null; }
+      thread = r && r.thread;
+      if (thread) rowCache.set(tKey, join.path, o.st, r);
     }
     const o2 = await timed(d, 'rows.open', () => safeOpen(join.path));
     let cu = null;
     if (o2) {
       const uKey = `usage\0${join.path}`;
       if (d.rowKeys) d.rowKeys.add(uKey);
-      cu = rowCache.get(uKey, o2.st) || null;
-      if (cu) await o2.fh.close().catch(() => {});
+      const uPrev = rowCache.prev(uKey);
+      const uHit = rowCache.get(uKey, o2.st) || null;
+      cu = uHit ? uHit.result : null;
+      if (uHit) await o2.fh.close().catch(() => {});
       else {
-        cu = await timed(d, 'rows.usage', () => contextUsage(join.path, { fs: shim(o2.fh) }));
-        if (cu) rowCache.set(uKey, join.path, o2.st, cu);
+        const r = await timed(d, 'rows.usage', () => contextUsageDelta(join.path, uPrev && uPrev.state, { fs: shim(o2.fh) }));
+        cu = r && r.result;
+        if (r && (cu || r.state)) rowCache.set(uKey, join.path, o2.st, r);
       }
     }
     s.title = titleOf(thread && thread.title, false);
@@ -585,8 +594,14 @@ function createSessionRoutes(deps) {
     try { r = await buildListTimed(steps); return r; } finally {
       const n = r && r.body && Array.isArray(r.body.sessions) ? r.body.sessions.length : 0;
       const list = Object.entries(steps).map(([k, v]) => `${k}:${v}`).join(',');
-      try { log(`list-build ms=${Date.now() - t0} steps=${list} sessions=${n} ${r && r.code === 200 ? 'ok' : 'fail'}`); } catch (_) { /* logging never fails a build */ }
+      try { log(`list-build ms=${Date.now() - t0} steps=${list} sessions=${n} ${r && r.code === 200 ? 'ok' : 'fail'} mem=${memMb()}`); } catch (_) { /* logging never fails a build */ }
     }
+  }
+  // HMX28-01: process memory at the end of a build (MB): the device proof of the native-buffer growth.
+  function memMb() {
+    const m = process.memoryUsage();
+    const mb = (b) => Math.round((b || 0) / 1048576);
+    return `rss:${mb(m.rss)},heap:${mb(m.heapUsed)},ab:${mb(m.arrayBuffers)},ext:${mb(m.external)}`;
   }
   async function buildListTimed(steps) {
     const d = requestDeps();

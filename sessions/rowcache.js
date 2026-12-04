@@ -22,10 +22,16 @@ function createRowCache({ max }) {
     m.set(key, { path: p, mtimeMs: st.mtimeMs, size: st.size, v });
     while (m.size > cap) m.delete(m.keys().next().value);
   }
+  // HMX28-01: the last value stored under key, whatever the file's stat now (the delta readers' state).
+  // Ask before get(): a get() that finds the file changed drops the entry.
+  function prev(key) {
+    const e = cap ? m.get(key) : undefined;
+    return e ? e.v : undefined;
+  }
   function retain(keys) {
     for (const k of m.keys()) if (!keys.has(k)) m.delete(k);
   }
-  return { get, set, retain, get size() { return m.size; } };
+  return { get, set, prev, retain, get size() { return m.size; } };
 }
 
 module.exports = { createRowCache };

@@ -60,30 +60,85 @@ function contextPct(usage, model) {
 
 // The newest assistant row with usage in the last 256 KB of the transcript. A half-written last line and
 // sidechain (sub-agent) rows are skipped.
-async function contextUsage(file, deps) {
+const usageOf = (row) => {
+  if (!(row && row.type === 'assistant' && !row.isSidechain && row.message && row.message.usage
+      && row.message.model !== '<synthetic>')) return null;
+  // D145: `at` = when that model response came back (transcript timestamp). The prompt cache is warm
+  // from THIS time, not from the file mtime (titles, /color, hooks and snapshots touch the file too).
+  const at = Date.parse(row.timestamp);
+  return { usage: row.message.usage, model: row.message.model || '', at: Number.isFinite(at) ? at : null };
+};
+const NL = 10;
+// HMX28-01: the first bytes of the file, compared on a delta read; a different head = a rewritten file.
+const HEAD_SIG = 64;
+
+async function readRange(fh, pos, len) {
+  const buf = Buffer.allocUnsafe(len);
+  let got = 0;
+  while (got < len) {
+    const { bytesRead } = await fh.read(buf, got, len - got, pos + got);
+    if (!bytesRead) break;
+    got += bytesRead;
+  }
+  return got < len ? buf.subarray(0, got) : buf;
+}
+
+// The newest usage row among the lines of buf (file offset base), back to front: {hit, off} | null.
+// `dropFirst`: buf began mid-line (the old tail rule: its first line is never read).
+function lastUsage(buf, base, dropFirst) {
+  let e = buf.length;
+  for (;;) {
+    const nl = e > 0 ? buf.lastIndexOf(NL, e - 1) : -1;
+    const s = nl + 1;
+    if (nl < 0 && dropFirst) return null;
+    if (e > s) {
+      let row = null;
+      try { row = JSON.parse(buf.toString('utf8', s, e)); } catch (_) { row = null; }
+      const hit = usageOf(row);
+      if (hit) return { hit, off: base + s };
+    }
+    if (nl < 0) return null;
+    e = nl;
+  }
+}
+
+// HMX28-01: contextUsage with the state of the last read (`prev`), so an append-only transcript is read
+// only from where the last read stopped. -> {result, state}. Same answer as a full read of the last
+// USAGE_TAIL bytes: a shrunk, replaced (ino) or rewritten (head) file, or a cached row that slid out of
+// the tail window, is read in full again. state: {ino, size, end, sig, hit, off}; `end` = end of the
+// last whole line read (a partial last line is read again next time).
+async function contextUsageDelta(file, prev, deps) {
   const f = ((deps && deps.fs) || fs.promises);
   let fh;
   try {
     fh = await f.open(file, 'r');
-    const { size } = await fh.stat();
-    const start = Math.max(0, size - USAGE_TAIL);
-    const buf = Buffer.alloc(size - start);
-    await fh.read(buf, 0, buf.length, start);
-    const lines = buf.toString('utf8').split('\n');
-    if (start > 0) lines.shift();                   // began mid-line
-    for (let i = lines.length - 1; i >= 0; i--) {
-      let row;
-      try { row = JSON.parse(lines[i]); } catch (_) { continue; }
-      if (row && row.type === 'assistant' && !row.isSidechain && row.message && row.message.usage
-          && row.message.model !== '<synthetic>') {
-        // D145: `at` = when that model response came back (transcript timestamp). The prompt cache is warm
-        // from THIS time, not from the file mtime (titles, /color, hooks and snapshots touch the file too).
-        const at = Date.parse(row.timestamp);
-        return { usage: row.message.usage, model: row.message.model || '', at: Number.isFinite(at) ? at : null };
-      }
+    const st = await fh.stat();
+    const size = st.size;
+    const sig = await readRange(fh, 0, Math.min(HEAD_SIG, size));
+    const tailStart = Math.max(0, size - USAGE_TAIL);
+    const ok = prev && prev.ino === st.ino && size >= prev.size && prev.sig && sig.length >= prev.sig.length
+      && sig.subarray(0, prev.sig.length).equals(prev.sig) && (tailStart === 0 || prev.end > tailStart)
+      && (!prev.hit || tailStart === 0 || prev.off > tailStart);
+    const from = ok ? prev.end : tailStart;
+    const dropFirst = !ok && from > 0;            // the old rule: a tail that began mid-line skips that line
+    const buf = await readRange(fh, from, size - from);
+    const nl = buf.lastIndexOf(NL);
+    const end = nl >= 0 ? from + nl + 1 : from;
+    // The unterminated last line counts now (as before) but is not kept: it is read again next time.
+    let partial = null;
+    if (end < from + buf.length && !(dropFirst && nl < 0)) {
+      try { partial = usageOf(JSON.parse(buf.toString('utf8', end - from))); } catch (_) { partial = null; }
     }
-    return null;
-  } catch (_) { return null; } finally { if (fh) await fh.close().catch(() => {}); }
+    const whole = lastUsage(buf.subarray(0, end - from), from, dropFirst);
+    const kept = whole || (ok && prev.hit ? { hit: prev.hit, off: prev.off } : null);
+    const hit = partial || (kept ? kept.hit : null);
+    const state = { ino: st.ino, size, end, sig: Buffer.from(sig), hit: kept ? kept.hit : null, off: kept ? kept.off : 0 };
+    return { result: hit, state };
+  } catch (_) { return { result: null, state: null }; } finally { if (fh) await fh.close().catch(() => {}); }
+}
+
+async function contextUsage(file, deps) {
+  return (await contextUsageDelta(file, null, deps)).result;
 }
 
 const oneLine = (s, n) => {
@@ -192,4 +247,4 @@ function statusFor(input) {
   return out('idle', idlePreview);
 }
 
-module.exports = { statusFor, tailOf, contextPct, contextUsage, CONTEXT_WINDOWS, LIMITS, PREVIEW_MAX };
+module.exports = { statusFor, tailOf, contextPct, contextUsage, contextUsageDelta, CONTEXT_WINDOWS, LIMITS, PREVIEW_MAX };
