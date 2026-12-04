@@ -53,6 +53,14 @@ const LIMITS = Object.freeze({
     // the old files to take more. Guard name: HEAP_SNAPSHOT_MAX_FILES (lib/heap-snapshot.js).
     maxFiles: 2,
   }),
+  memAttribution: Object.freeze({
+    // HMX-205: the daemon logs one `mem rss=... spawns=... routes=... outbound=...` line this often
+    // (lib/mem-attribution.js). Diagnostic cadence, HMX-205. Guard name: MEM_ATTRIBUTION_EVERY_MS.
+    everyMs: 60000,
+    // HMX-205: distinct spawn / route keys kept per line; past this they count under `other` (bounded memory).
+    // Guard name: MEM_ATTRIBUTION_MAX_KEYS.
+    maxKeys: 64,
+  }),
   choice: {
     choiceScreenTailRows: 40,     // bottom grid rows the menu parser looks at
     choiceScreenTimeoutMs: 1500,  // a screen read slower than this is "no live menu"

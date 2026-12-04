@@ -31,6 +31,8 @@ const secretsIn = require('./lib/secrets-stdin');
 if (secretsIn.pending()) secretsIn.loadSecrets({ require: ['BRIDGE_SECRET'] }).then(main);
 else main();
 function main() {
+// HMX-205: count child_process / http(s) / fetch calls by patching the modules before anything destructures them.
+require('./lib/mem-attribution').patchModules();
 const http = require('http');
 const fs = require('fs');
 const os = require('os');
@@ -3336,6 +3338,8 @@ const graceful = require('./lib/graceful').createGraceful(server);
 graceful.install(() => screenStream.stopAll());
 // HMX28-02: `kill -USR2 <pid>` writes one heap snapshot into the Bridge logs dir (lib/heap-snapshot.js).
 require('./lib/heap-snapshot').install();
+// HMX-205: one `mem rss=... streams=... spawns=... routes=... outbound=...` line a minute (lib/mem-attribution.js).
+require('./lib/mem-attribution').install(server);
 // What both listen paths print and do once the bridge is reachable.
 function afterListen() {
   graceful.markReady();
