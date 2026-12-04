@@ -83,6 +83,14 @@ function normalizeEvent(raw, fallbackTs) {
 // ---- writing -----------------------------------------------------------------------------------
 // Synchronous by design: the caller is a hook process whose entire job is this one line. An async
 // write would race the process exit.
+// HMXL-003: optional in-process listeners, called once per appended event after the write. A listener that
+// throws never breaks the append. Out-of-process hook receivers have none registered; the timer covers them.
+const appendListeners = new Set();
+function addAppendListener(fn) {
+  if (typeof fn !== 'function') return () => {};
+  appendListeners.add(fn);
+  return () => { appendListeners.delete(fn); };
+}
 function appendEventSync(radarDir, raw, now) {
   const ts = now == null ? Date.now() : now;
   const ev = normalizeEvent(raw, ts);
@@ -92,6 +100,7 @@ function appendEventSync(radarDir, raw, now) {
   // One write, one line. O_APPEND on a local filesystem keeps concurrent hook processes from
   // interleaving inside a line — several Claude sessions fire hooks at the same instant routinely.
   fs.appendFileSync(dayFile(dir, ts), JSON.stringify(ev) + '\n', 'utf8');
+  for (const fn of [...appendListeners]) { try { fn(ev); } catch (_) { /* a listener never breaks the append */ } }
   return ev;
 }
 
@@ -188,7 +197,7 @@ async function pruneEvents(opts) {
 
 module.exports = {
   defaultRadarDir, eventsDir, dayFile, utcDay,
-  normalizeEvent, appendEventSync,
+  normalizeEvent, appendEventSync, addAppendListener,
   parseNdjson, listEventFiles, readEvents, pruneEvents,
   FILE_RE, MAX_PAGE, RETENTION_MS, DAY_MS,
 };

@@ -353,6 +353,10 @@ const sessionRoutes = require('./sessions/routes').createSessionRoutes({
   readGrid: (surface) => new Promise((resolve) => gridPayload(surface, (obj) => resolve(obj && obj.grid ? { seq: obj.seq, grid: obj.grid } : null))),
 });
 
+// HMXL-003: a hook event appended in this process marks the sessions list due (a build starts only while a
+// list reader is live; a hook receiver in another process is covered by the list timer).
+eventlog.addAppendListener(() => sessionRoutes.invalidateList({ ifRead: true }));
+
 // ---------- compose-box completions (p7 §6.2) --------------------------------
 // Off unless switched on, and off means off: no module required, no route registered.
 const COMPLETIONS_ENABLED = !/^(0|false|no|off)$/i.test(String(process.env.COMPLETIONS_ENABLED ?? '1').trim());

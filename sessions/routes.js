@@ -495,6 +495,8 @@ function createSessionRoutes(deps) {
   let listSnapGen = 0;
   let listAskedAt = 0;
   let listTimer = null;
+  let listTimerMs = 0;   // HMXL-003: the period the pending timer was armed with
+  let listDirty = false; // HMXL-003: an invalidation landed while a build was in flight
   // HMXL-001 (D16): in-process subscribers, called where an accepted successful build replaces listSnap.
   // Each call is isolated: a throwing subscriber never fails publication or starves the others.
   const snapSubs = new Set();
@@ -506,11 +508,13 @@ function createSessionRoutes(deps) {
     if (!listBuild || listNow() - listBuildAt > LIMITS.listBuildStuckMs) {
       const gen = ++listGen;
       listBuildAt = listNow();
+      listDirty = false;
       const p = buildList()
         .then((r) => {
           if (gen < listSnapGen) return goodSnap() || { at: listNow(), ...r };
           if (r.code === 200 || !goodSnap()) {
             listSnap = { at: listNow(), ...r }; listSnapGen = gen;
+            if (listDirty && r.code === 200) listSnap.stale = true;   // HMXL-003: a write landed mid-build; the next tick rebuilds
             if (r.code === 200) publishSnap(listSnap, gen);   // HMXL-001: only an accepted successful build notifies
           }
           return goodSnap() || listSnap;   // D296: a failed build answers the last good snapshot
@@ -522,19 +526,35 @@ function createSessionRoutes(deps) {
   }
   // D272/D278: a write that changes what the list shows (rename, new/closed surface) starts a rebuild now;
   // the old snapshot still answers until it lands, so no client waits a full build after a write.
-  function invalidateList() {
+  // HMXL-003: opts.ifRead (hook-append trigger) marks the snapshot due but starts a build only while a list
+  // reader is live; with no reader the idle refresh picks it up. Coalesces into the one build in flight.
+  const listReaderLive = () => threadStreams > 0 || listNow() - listAskedAt <= LIMITS.listIdleStopMs;
+  function invalidateList(opts) {
     if (!listSnapshotMs) { listSnap = null; return; }
     if (listSnap) listSnap.stale = true;   // still answers; a rebuild is due at once
+    if (listBuild) listDirty = true;
+    if (opts && opts.ifRead && !listReaderLive()) return;
     rebuildList().catch(() => {});
   }
   function listAge() { return listSnap ? listNow() - listSnap.at : Infinity; }
   const listDue = (every) => !listSnap || listSnap.stale || listAge() >= every;
+  // HMXL-003: the 2 s (listSnapshotMs) timer runs only while a list reader is live (an open thread stream, or
+  // a GET within listIdleStopMs). With no reader a single listIdleRefreshMs timer keeps the snapshot warm;
+  // a reader arriving re-arms the fast one at once.
   function armListLoop() {
-    if (listTimer || !listSnapshotMs) return;
-    listTimer = setInterval(() => {
-      const idle = threadStreams === 0 && listNow() - listAskedAt > LIMITS.listIdleStopMs;   // an open thread stream is a list reader
-      if (listDue(idle ? LIMITS.listIdleRefreshMs : listSnapshotMs)) rebuildList().catch(() => {});
-    }, listSnapshotMs);
+    if (!listSnapshotMs) return;
+    const live = listReaderLive();
+    const ms = live ? listSnapshotMs : LIMITS.listIdleRefreshMs;
+    if (listTimer) {
+      if (!(live && listTimerMs > ms)) return;
+      clearTimeout(listTimer); listTimer = null;
+    }
+    listTimerMs = ms;
+    listTimer = setTimeout(() => {
+      listTimer = null;
+      if (listDue(listReaderLive() ? listSnapshotMs : LIMITS.listIdleRefreshMs)) rebuildList().catch(() => {});
+      armListLoop();
+    }, ms);
     if (listTimer.unref) listTimer.unref();
   }
   if (deps.listWarm && listSnapshotMs) {

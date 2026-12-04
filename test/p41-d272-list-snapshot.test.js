@@ -90,17 +90,15 @@ test('D278: listWarm builds the list at start, before any GET', async () => {
   assert.equal(builds.n, 1, 'the first GET did not build');
 });
 
-test('D278: idle, the loop keeps the list warm every listIdleRefreshMs (never stops)', async () => {
+test('D278/HMXL-003: idle, the fast timer stops; one listIdleRefreshMs timer keeps the list warm, at most one build per period', async () => {
   const { get, clock, builds } = routes({ listSnapshotMs: 5 });
   await get();
   clock.t += 31000;   // idle (> listIdleStopMs) and older than listIdleRefreshMs
   await new Promise((res) => setTimeout(res, 30));
-  assert.equal(builds.n, 2, 'idle loop rebuilt once');
-  await new Promise((res) => setTimeout(res, 30));
-  assert.equal(builds.n, 2, 'not again until listIdleRefreshMs has passed');
+  assert.equal(builds.n, 2, 'the pending fast tick rebuilt once');
   clock.t += 16000;
   await new Promise((res) => setTimeout(res, 30));
-  assert.equal(builds.n, 3);
+  assert.equal(builds.n, 2, 'no 5 ms ticks while idle: the next look is a listIdleRefreshMs timer');
 });
 
 test('D272: listSnapshotMs 0 builds on every GET (pre-D272 behaviour)', async () => {
