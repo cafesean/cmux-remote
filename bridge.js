@@ -3330,6 +3330,8 @@ const server = http.createServer((req, res) => {
 const graceful = require('./lib/graceful').createGraceful(server);
 // p43: no stream helper outlives the bridge (each is SIGKILLed; its stdin EOF alone is not trusted).
 graceful.install(() => screenStream.stopAll());
+// HMX28-02: `kill -USR2 <pid>` writes one heap snapshot into the Bridge logs dir (lib/heap-snapshot.js).
+require('./lib/heap-snapshot').install();
 // What both listen paths print and do once the bridge is reachable.
 function afterListen() {
   graceful.markReady();

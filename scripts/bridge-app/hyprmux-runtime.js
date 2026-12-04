@@ -64,6 +64,8 @@ function openLog() {
 function supervise(cmd, args, env, stdio) {
   const child = spawn(cmd, args, { env, stdio });
   for (const sig of ['SIGTERM', 'SIGINT', 'SIGHUP']) process.on(sig, () => child.kill(sig));
+  // HMX28-02: SIGUSR2 (heap snapshot) reaches the bridge child; unhandled here it would end the supervisor.
+  if (mode === 'bridge') process.on('SIGUSR2', () => child.kill('SIGUSR2'));
   child.on('exit', (code, signal) => process.exit(code === null ? (signal === 'SIGTERM' ? 0 : 1) : code));
   child.on('error', (e) => fail('spawn_failed', e.code));
 }
@@ -138,6 +140,8 @@ if (mode === 'tunnel') {
     const dflt = require('./lib/hm-home').bridgeUploadDefault(fs.readFileSync(path.join(STATE_DIR, '.env'), 'utf8'));
     if (dflt) process.env.UPLOAD_DIR = dflt;
   }
+  // HMX28-02: heap snapshots land next to bridge.log (fixed path, never from the environment).
+  if (mode === 'bridge') process.env.HYPRMUX_LOGS_DIR = path.join(STATE_DIR, 'logs');
   if (mode === 'bridge') require('./bridge.js');
   else require('./server.js');
 }

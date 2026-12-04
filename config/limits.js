@@ -44,6 +44,12 @@ const LIMITS = Object.freeze({
     // HMX25-04: a press still in the Bridge's held set this long after its up was forwarded logs `held_stuck`.
     heldStuckMs: 2000,
   }),
+  heapSnapshot: Object.freeze({
+    // HMX28-02: SIGUSR2 writes one heap snapshot (heap-<time>.heapsnapshot) into the Bridge logs dir. With this many
+    // heap files already there the signal is refused (`heap-snapshot skipped reason=limit`): no disk fill. Delete
+    // the old files to take more. Guard name: HEAP_SNAPSHOT_MAX_FILES (lib/heap-snapshot.js).
+    maxFiles: 2,
+  }),
   choice: {
     choiceScreenTailRows: 40,     // bottom grid rows the menu parser looks at
     choiceScreenTimeoutMs: 1500,  // a screen read slower than this is "no live menu"
