@@ -43,15 +43,54 @@ func prepareState() {
   _ = try? InstallKeyStore(store: LoginKeychain()).loadOrCreate()
 }
 
+/// HMX-212: the installed bundle is the bundle of record; a process that is not that copy never registers agents.
+let bundleRecord = BundleOfRecord.live(runningVersion: bundleVersion)
+
+/// Ask the installed bundle to restart every agent from itself (LaunchServices launch: outside this job's process
+/// group, so it survives the core restart it performs).
+func handOverToInstalled() {
+  let p = Process()
+  p.executableURL = URL(fileURLWithPath: "/usr/bin/open")
+  p.arguments = ["-g", "-n", bundleRecord.installedPath, "--args", BundleOfRecord.reconcileArgument]
+  try? p.run()
+}
+
+if CommandLine.arguments.contains(BundleOfRecord.reconcileArgument) {
+  // One shot from the installed bundle: every required agent restarted from here, core last.
+  prepareState()
+  guard !bundleRecord.selfIsStale(), legacy.loadedLabels().isEmpty else {
+    CoreLog.append("reconcile", [("result", "skipped")], logsDir: paths.logsDir)
+    exit(1)
+  }
+  let phase = coordinator.reconcileFromInstalled()
+  if case .failed(let why) = phase {
+    CoreLog.append("reconcile", [("result", "failed"), ("agent", AgentCoordinator.failedAgent(why) ?? "-")], logsDir: paths.logsDir)
+    exit(1)
+  }
+  CoreLog.append("reconcile", [("result", "ok"), ("version", bundleVersion)], logsDir: paths.logsDir)
+  exit(0)
+}
+
 if CommandLine.arguments.contains("--core") {
   prepareState()
+  // HMX-212: a core started from a copy that is no longer the installed bundle hands over at once; its launch
+  // check would judge (and re-register) agents against its own stale bundle.
+  let staleAtLaunch = bundleRecord.selfIsStale()
+  if staleAtLaunch {
+    CoreLog.append("bundle-handover", [("running", bundleVersion), ("at", "launch")], logsDir: paths.logsDir)
+    handOverToInstalled()
+  }
   let guardian = VersionGuard(coordinator: coordinator, state: state, launchctl: launchctl,
                               probe: LocalServerProbe(port: serverPort()), clock: SystemClock(),
-                              bundleVersion: bundleVersion, bundlePath: Bundle.main.bundlePath, selfAgent: .core)
-  let outcome = guardian.runAtLaunch()
-  let manifest = outcome == .updateDidNotStart ? UpdateCheck.fetch() : nil
-  try? CoreStatus.from(outcome, version: bundleVersion, manifest: manifest, at: Date().timeIntervalSince1970)
-    .write(to: paths.coreStatusPath)
+                              bundleVersion: bundleVersion,
+                              bundlePath: bundleRecord.installedPresent ? bundleRecord.installedPath : Bundle.main.bundlePath,
+                              selfAgent: .core)
+  if !staleAtLaunch {
+    let outcome = guardian.runAtLaunch()
+    let manifest = outcome == .updateDidNotStart ? UpdateCheck.fetch() : nil
+    try? CoreStatus.from(outcome, version: bundleVersion, manifest: manifest, at: Date().timeIntervalSince1970)
+      .write(to: paths.coreStatusPath)
+  }
   // HMX23-05: once per version, LaunchServices forgets every other registered Bridge copy (Trash, old scratch
   // builds) so the Apps view shows one icon. Unregister only; off the core loop (lsregister -dump is slow).
   DispatchQueue.global(qos: .utility).async {
@@ -61,19 +100,18 @@ if CommandLine.arguments.contains("--core") {
   }
   // Core loop: delete queue, token refresh 60 s before expiry, plan re-check (300 s), checkout poll (10 s),
   // agent heal (B1/B2), lazy token-endpoint discovery (B3), session build retry (B4). One pass every 10 s.
-  let heal = CoreHeal(coordinator: coordinator, clock: clock, logsDir: paths.logsDir)
+  let heal = CoreHeal(coordinator: coordinator, clock: clock, logsDir: paths.logsDir, record: bundleRecord,
+                      selfAgent: .core, handover: handOverToInstalled)
   let loader = CoreSessionLoader<BridgeSession>(clock: clock, logsDir: paths.logsDir) { try makeSessionThrowing() }
   var started = false
   let timer = DispatchSource.makeTimerSource(queue: DispatchQueue(label: "core"))
   timer.schedule(deadline: .now(), repeating: CheckoutPoller.interval)
   timer.setEventHandler {
-    // k123: a replaced bundle (manual DMG update with the menu app closed) must not keep running old code.
-    let onDisk = BundleSwap.onDiskVersion(bundlePath: Bundle.main.bundlePath)
-    if BundleSwap.replaced(running: bundleVersion, onDisk: onDisk) {
-      CoreLog.append("bundle-replaced-restart", [("running", bundleVersion), ("disk", onDisk ?? "-")], logsDir: paths.logsDir)
-      exit(0)
-    }
+    // k123 + HMX-212: a replaced bundle (in place, or moved to the Trash) must not keep running old code. CoreHeal
+    // judges against the installed bundle of record and hands over to it; it also restarts any required agent not
+    // running from the installed bundle.
     heal.pass()
+    if bundleRecord.selfIsStale() { return }
     guard let session = loader.current() else {
       if loader.shouldExit {
         CoreLog.append("core-exit", [("reason", "session_unavailable"), ("failures", String(loader.failures))], logsDir: paths.logsDir)

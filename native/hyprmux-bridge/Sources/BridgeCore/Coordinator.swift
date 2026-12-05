@@ -34,6 +34,7 @@ public final class AgentCoordinator {
 
   /// The last register / reregister result in this process; CoreHeal retries while it is `.failed`.
   public private(set) var lastPhase: Phase?
+  func recordPhase(_ p: Phase) { lastPhase = p }
 
   /// "<agent>: <error>" for the first agent that failed (the menu shows it).
   static func failure(_ a: BridgeAgent, _ error: Error) -> String { "\(a.rawValue): \(error)" }

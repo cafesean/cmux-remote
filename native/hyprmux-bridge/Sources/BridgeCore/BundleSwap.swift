@@ -1,9 +1,8 @@
 import Foundation
 
 /// k123 (m 3237: a new Bridge copied over the old one kept the old services running until the menu app was
-/// relaunched): the core agent compares the version of the bundle on DISK with the version it runs. A different
-/// (or newer) copy on disk = the bundle was replaced; core exits, launchd (KeepAlive) starts the new core, and its
-/// launch check (VersionGuard: version changed) restarts every agent from the new bundle.
+/// relaunched): the version of a bundle on DISK vs the version a process runs. Used by BundleOfRecord (HMX-212),
+/// which judges against the installed bundle and hands a stale core over to it.
 public enum BundleSwap {
   /// The version in `<bundle>/Contents/Info.plist`, read from disk each call (never the cached Bundle), nil when unreadable.
   public static func onDiskVersion(bundlePath: String) -> String? {

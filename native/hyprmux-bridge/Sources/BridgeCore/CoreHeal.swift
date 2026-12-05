@@ -1,31 +1,60 @@
 import Foundation
 
-/// B1/B2: core loop pass re-registers the required agents while the coordinator's last result failed.
-/// Never unregisters anything; waits BridgeLimits.healRetrySeconds between attempts.
+/// B1/B2 + HMX-212: the core loop pass keeps every required agent running from the INSTALLED bundle.
+/// Every BridgeLimits.healRetrySeconds it checks, against the bundle of record (never this process's Bundle.main):
+/// - this core is not the installed copy (bundle moved to the Trash / replaced in place): hand over to the installed
+///   bundle (`--reconcile`), never register from here (SMAppService would bind the agents to this stale copy);
+/// - otherwise re-register the required set while the last result failed, and restart any required agent that is
+///   not running from the installed bundle (dead, or still the old copy). Never unregisters the wanted set.
 public final class CoreHeal {
   let coordinator: AgentCoordinator
   let clock: BridgeClock
   let logsDir: String
+  let record: BundleOfRecord?
+  let selfAgent: BridgeAgent?
+  let handover: () -> Void
   var lastAttempt: TimeInterval
 
-  public init(coordinator: AgentCoordinator, clock: BridgeClock, logsDir: String) {
+  public init(coordinator: AgentCoordinator, clock: BridgeClock, logsDir: String, record: BundleOfRecord? = nil,
+              selfAgent: BridgeAgent? = nil, handover: @escaping () -> Void = {}) {
     self.coordinator = coordinator
     self.clock = clock
     self.logsDir = logsDir
+    self.record = record
+    self.selfAgent = selfAgent
+    self.handover = handover
     lastAttempt = clock.now()
   }
 
+  /// Required agents (except this process) not running from the installed bundle; empty without a record.
+  func offAgents() -> [BridgeAgent] {
+    guard let record, record.installedPresent else { return [] }
+    let lc = coordinator.legacy.launchctl
+    return coordinator.required.filter { $0 != selfAgent && !lc.isRunning($0.label, inside: record.installedPath) }
+  }
+
   public func pass() {
-    guard case .failed? = coordinator.lastPhase else { return }
     let now = clock.now()
     guard now - lastAttempt >= BridgeLimits.healRetrySeconds else { return }
-    lastAttempt = now
     guard coordinator.legacy.loadedLabels().isEmpty else { return }
-    let phase = coordinator.registerRequired()
+    if let record, record.selfIsStale() {
+      lastAttempt = now
+      CoreLog.append("bundle-handover", [("running", record.runningVersion), ("at", "loop")], logsDir: logsDir)
+      handover()
+      return
+    }
+    let failed: Bool
+    if case .failed? = coordinator.lastPhase { failed = true } else { failed = false }
+    let off = offAgents()
+    guard failed || !off.isEmpty else { return }
+    lastAttempt = now
+    let phase = coordinator.heal(restarting: off)
+    let restarted = off.isEmpty ? "-" : off.map(\.rawValue).joined(separator: ".")
     if case .failed(let why) = phase {
-      CoreLog.append("agent-heal", [("result", "failed"), ("agent", AgentCoordinator.failedAgent(why) ?? "-")], logsDir: logsDir)
+      CoreLog.append("agent-heal", [("result", "failed"), ("agent", AgentCoordinator.failedAgent(why) ?? "-"),
+                                    ("restarted", restarted)], logsDir: logsDir)
     } else {
-      CoreLog.append("agent-heal", [("result", "ok")], logsDir: logsDir)
+      CoreLog.append("agent-heal", [("result", "ok"), ("restarted", restarted)], logsDir: logsDir)
     }
   }
 }
