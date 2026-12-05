@@ -239,3 +239,16 @@ test('k171: close-pane, close-tab and close-workspace pass --force to cmux', asy
   assert.equal(c.length, 1, JSON.stringify(calls()));
   assert.ok(c[0].includes('--force'), JSON.stringify(c[0]));
 });
+
+// k173: /cmux/choose logs one pane-write line too (result = the error code); a 409 adds only a short
+// machine `step` id, never question or option text.
+test('k173: /cmux/choose logs one pane-write line with its result', async () => {
+  const b0 = await settle();
+  const r = await fetch(bridge.base + '/cmux/choose', { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ surface: 'example-surface' }) });
+  await r.text();
+  await waitLines(b0 + 1);
+  const lines = writeLines().slice(b0, (await settle()));
+  assert.equal(lines.length, 1, lines.join('\n'));
+  assert.match(lines[0], new RegExp(`pane-write /cmux/choose result=[a-z0-9_]+ status=${r.status} ms=\\d+`));
+  assert.ok(!lines[0].includes('example-surface'), 'no ids in the line');
+});

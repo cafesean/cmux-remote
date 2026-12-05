@@ -268,12 +268,31 @@ function createChoiceReader({ readGrid, now = Date.now } = {}) {
           if (!w.ok) return stale('selection_moved', `${step}:toggle:${i}`);
           st = w.ok;
         }
-        // Leave the question: its own Next/Submit row when it draws one, else the tab bar's →.
+        // Leave the question: its own numbered Next/Submit item when it draws one; else the UNNUMBERED
+        // Submit row Claude Code draws under "Type something" (live 2026-12-05); else the tab bar's →.
         const next = st.menu.items.findIndex((it, i) => i > qs[q].options.length && /^(next|submit|done|continue)\b/i.test(it.text));
+        const anchor = st.menu.items[qs[q].options.length] ? qs[q].options.length : qs[q].options.length - 1;
         if (next >= 0) {
           const m = await moveTo(st, next, `${step}:next`);
           if (m.err) return m.err;
           if (!(await press('enter'))) return keyFail(step);
+        } else if (hasSubmitRowBelow(st, anchor)) {
+          const sstep = `${step}:submit`;
+          const m = await moveTo(st, anchor, sstep);
+          if (m.err) return m.err;
+          st = m.st;
+          if (!(await press('down'))) return keyFail(sstep);
+          // The highlight is now on an unnumbered row, so the numbered-menu parser sees no form: verify
+          // the cursor line IS this question's Submit row from a fresh raw screen before pressing Enter.
+          const until = now() + LIMITS.askFormStepTimeoutMs;
+          let onSubmit = false;
+          do {
+            await sleep(LIMITS.choiceReadbackPollMs);
+            const sc = await read();
+            onSubmit = !!(sc && sc.grid && !sc.grid.plain) && cursorOnSubmitRow(sc.grid, qs[q].question);
+          } while (!onSubmit && now() < until);
+          if (!onSubmit) return stale('selection_moved', sstep);
+          if (!(await press('enter'))) return keyFail(sstep);
         } else if (!(await press('right'))) return keyFail(step);
       }
       const w = await waitFor((f) => f.tab === q + 1);
@@ -312,8 +331,9 @@ function createChoiceReader({ readGrid, now = Date.now } = {}) {
 
 // ---- A17 askForm ------------------------------------------------------------------------------
 
-// Multi-select toggle key in Claude Code's selector (UNVERIFIED live: see task-A17-report.md).
-const ASK_FORM_TOGGLE_KEY = 'space';
+// Multi-select toggle key in Claude Code's selector: Enter ticks the highlighted box (verified live
+// 2026-12-05; Space was never needed). Each toggle is still read back before the next key.
+const ASK_FORM_TOGGLE_KEY = 'enter';
 
 // The pending AskUserQuestion's questions (the transcript's trailing `question` messages of ONE
 // tool_use: ids `<uuid>:<block>` then `<uuid>:<block>:<k>`). Offered as askForm when there is more than
@@ -363,8 +383,31 @@ function reviewPairsOf(lines) {
 }
 
 const compact = (s) => String(s || '').replace(/[\s│|]+/g, '');
-const CHECKBOX_RE = /^(\[.?\]|[☐☒◻◼])\s*/;
-const isChecked = (text) => /^(\[[^\s\]]\]|[☒◼])/.test(text);
+// A glyph inside the brackets may carry U+FE0F (emoji presentation): '[✔️]' is checked too.
+const CHECKBOX_RE = /^(\[(?:[^\]]\uFE0F?)?\]|[☐☒◻◼])\s*/;
+const isChecked = (text) => /^(\[[^\s\]]\uFE0F?\]|[☒◼])/.test(text);
+const CURSOR_GLYPHS = '❯▶►▸➤»‣';
+const PLAIN_SUBMIT_RE = /^\s*(submit|next)\s*$/i;
+const CURSOR_SUBMIT_RE = new RegExp(`^\\s*[${CURSOR_GLYPHS}]\\s*(submit|next)\\s*$`, 'i');
+const CURSOR_NUMBERED_RE = new RegExp(`^\\s*[${CURSOR_GLYPHS}]\\s*\\d{1,2}[.)]\\s`);
+// The single-question multi-select layout: an unnumbered `Submit` row right under item `anchor`
+// (the "Type something" item), before the next numbered item ("Chat about this").
+function hasSubmitRowBelow(f, anchor) {
+  const it = f.menu.items[anchor];
+  if (!it) return false;
+  const next = f.menu.items[anchor + 1];
+  return f.rows.some((r) => r.row > it.startRow && (!next || r.row < next.startRow) && PLAIN_SUBMIT_RE.test(r.trimmed));
+}
+// Fresh screen: the cursor line is the unnumbered Submit row, no numbered item is highlighted, and the
+// question is still on screen above it.
+function cursorOnSubmitRow(grid, question) {
+  const rows = menuparse.buildRows(grid).rows;
+  const at = rows.findIndex((r) => CURSOR_SUBMIT_RE.test(r.trimmed));
+  if (at < 0 || rows.some((r) => CURSOR_NUMBERED_RE.test(r.trimmed))) return false;
+  if (rows.filter((r) => CURSOR_SUBMIT_RE.test(r.trimmed)).length !== 1) return false;
+  const above = compact(rows.slice(0, at).map((r) => r.trimmed).join(' '));
+  return above.includes(compact(question));
+}
 // A selector row's text is the label's first wrapped row: a prefix of the label (whitespace-free compare).
 function itemIs(text, label) {
   const t = compact(String(text).replace(CHECKBOX_RE, ''));

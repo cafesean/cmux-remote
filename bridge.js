@@ -148,6 +148,7 @@ const PANE_WRITE_ROUTES = new Set([
   '/cmux/new-pane', '/cmux/split-off', '/cmux/drop-surface', '/cmux/move-pane', '/cmux/move-to-workspace',
   '/cmux/close-pane', '/cmux/focus-pane', '/cmux/focus-surface', '/cmux/resize-pane', '/cmux/equalize',
   '/cmux/close-tab', '/cmux/close-workspace', '/cmux/new-surface', '/cmux/new-workspace',
+  '/cmux/choose',                                     // k173: one line per answer tap (step on a 409)
 ]);
 /** k171: the cmux refusal code in a 502 detail ('Error: invalid_state: …' -> 'invalid_state'), else 'other'. */
 function cmuxRefusalCode(detail) {
@@ -158,7 +159,7 @@ const paneWriteSteps = new WeakMap();
 function logPaneWrite(route, res) {
   const t0 = Date.now(), steps = [];
   paneWriteSteps.set(res, steps);
-  let code = null, refusal = null, done = false;
+  let code = null, refusal = null, step = null, done = false;
   const end = res.end;
   res.end = function (chunk, ...rest) {
     if (chunk && code === null) {
@@ -166,6 +167,9 @@ function logPaneWrite(route, res) {
         const j = JSON.parse(String(chunk));
         if (j && typeof j.error === 'string') code = j.error;
         if (j && j.error === 'cmux_failed') refusal = cmuxRefusalCode(j.detail);
+        // k173: a choose 409's step id (e.g. q:0:toggle:2) only when it is a short machine id — never
+        // question or option text.
+        if (j && typeof j.step === 'string' && /^[a-z0-9:_-]{1,40}$/.test(j.step)) step = j.step;
       } catch (_) {}
     }
     return end.call(this, chunk, ...rest);
@@ -177,7 +181,8 @@ function logPaneWrite(route, res) {
     const result = gone ? 'client_gone' : res.statusCode < 400 ? 'ok' : (err || `http_${res.statusCode}`);
     const st = steps.length ? ' steps=' + steps.map(([n, ms]) => `${n}:${ms}`).join(',') : '';
     const cx = refusal ? ` cmux=${refusal}` : '';
-    console.log(`pane-write ${route} result=${result} status=${res.statusCode} ms=${Date.now() - t0}${st}${cx}`);
+    const sp = step && res.statusCode === 409 ? ` step=${step}` : '';
+    console.log(`pane-write ${route} result=${result} status=${res.statusCode} ms=${Date.now() - t0}${st}${cx}${sp}`);
   };
   res.on('finish', () => line(false));
   res.on('close', () => line(!res.writableFinished));

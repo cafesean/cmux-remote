@@ -75,7 +75,8 @@ function fakeForm(input, opts = {}) {
       else if (k === 'left') s.tab = Math.max(0, t - 1);
       else if (k === 'right') s.tab = t + 1;
       else if (k === 'backspace' && s.marked[t] === q.options.length) s.other[t] = s.other[t].slice(0, -1);
-      else if (k === 'space' && q.multiSelect && s.marked[t] < q.options.length) s.checked[t][s.marked[t]] = !s.checked[t][s.marked[t]];
+      // k173: Enter ticks a multi-select box (live 2026-12-05); was 'space' before.
+      else if (k === 'enter' && q.multiSelect && s.marked[t] < q.options.length) s.checked[t][s.marked[t]] = !s.checked[t][s.marked[t]];
       else if (k === 'enter') {
         const m = s.marked[t];
         if (q.multiSelect) {
@@ -316,4 +317,96 @@ test('I5: a second choose on the same surface while one drives -> 409 busy, no k
   const res1 = await p1;
   assert.deepEqual(res1, { code: 200, body: { ok: true, confirmed: true } });
   assert.equal(f.s.submitted, true);
+});
+
+// ---- k173: the REAL single-question multi-select screen (observed live 2026-12-05) ---------------
+// One question, no tab bar. Enter ticks the highlighted box; the Submit row is UNNUMBERED, between the
+// "Type something" item and "Chat about this"; Submit opens the review step. Space does nothing.
+function realSingle(input, opts = {}) {
+  const q = input.questions[0];
+  const n = q.options.length;
+  // cursor positions: 0..n-1 options, n = Type something, n+1 = Submit row, n+2 = Chat about this
+  const s = { cur: 0, checked: q.options.map(() => false), review: false, reviewMarked: 0, submitted: false, seq: 1, keys: [] };
+  const glyph = opts.emojiTick ? '✔️' : '✔';
+  function render() {
+    if (s.submitted) return { columns: 100, rows: 1, styles: [{ id: 0, foreground: '#FFFFFF', background: '#000000' }],
+      spans: [{ row: 0, column: 0, style_id: 0, text: '⏺ Thanks, answers received.' }], cursor: { row: 0, column: 0, visible: false } };
+    const lines = ['─'.repeat(80), ` ☐ ${q.header}`, '', q.question, ''];
+    if (!s.review) {
+      q.options.forEach((o, i) => lines.push(`${s.cur === i ? '❯' : ' '} ${i + 1}. [${s.checked[i] ? glyph : ' '}] ${o.label}`));
+      lines.push(`${s.cur === n ? '❯' : ' '} ${n + 1}. [ ] Type something`);
+      lines.push(`${s.cur === n + 1 ? '❯' : ' '}    Submit`);
+      lines.push('  ' + '─'.repeat(11));
+      lines.push(`${s.cur === n + 2 ? '❯' : ' '} ${n + 2}. Chat about this`);
+      lines.push('', 'Enter to select · ↑/↓ to navigate · Esc to cancel' + (s.cur === n + 1 ? ' · ctrl+g to edit in VS Code' : ''));
+    } else {
+      const ans = q.options.filter((o, i) => s.checked[i]).map((o) => o.label).join(', ');
+      lines.length = 1;
+      lines.push('Review your answers', '', ` ● ${q.question}`, `   → ${ans}`, '', 'Ready to submit your answers?', '');
+      ['Submit answers', 'Cancel'].forEach((t, i) => lines.push(`${i === s.reviewMarked ? '❯' : ' '} ${i + 1}. ${t}`));
+    }
+    return { columns: 100, rows: lines.length, styles: [{ id: 0, foreground: '#FFFFFF', background: '#000000' }],
+      spans: lines.map((text, row) => ({ row, column: 0, style_id: 0, text })), cursor: { row: lines.length - 1, column: 0, visible: false } };
+  }
+  const io = {
+    async pressKey(k) {
+      s.keys.push(k);
+      if (opts.onKey && opts.onKey(k, s) === 'swallow') return { ok: true };
+      if (s.review) {
+        if (k === 'up') s.reviewMarked = 0; else if (k === 'down') s.reviewMarked = 1;
+        else if (k === 'enter') { if (s.reviewMarked === 0) s.submitted = true; else s.review = false; }
+      } else if (k === 'up') s.cur = Math.max(0, s.cur - 1);
+      else if (k === 'down') s.cur = Math.min(n + 2, s.cur + 1);
+      else if (k === 'enter') {
+        if (s.cur < n) s.checked[s.cur] = !s.checked[s.cur];
+        else if (s.cur === n + 1) s.review = true;
+      }
+      s.seq++; return { ok: true };
+    },
+    async sendText(text) { s.keys.push(`text:${text}`); s.seq++; return { ok: true }; },
+  };
+  return { s, io, readGrid: async () => ({ seq: s.seq, grid: render() }), render };
+}
+const realInput = { questions: [{ header: 'Scope', question: 'Which parts should ship?', multiSelect: true,
+  options: [{ label: 'Option A', description: '' }, { label: 'Option B', description: '' }, { label: 'Option C', description: '' }, { label: 'Option D', description: '' }] }] };
+async function setupReal(opts) {
+  const f = realSingle(realInput, opts);
+  const r = createChoiceReader({ readGrid: f.readGrid });
+  const current = await r.choiceFor({ status: 'needs-you', surface: 'S1', lastMsgs: msgsOf(realInput) });
+  return { f, r, current };
+}
+
+test('k173: real single multi-select question: Enter toggles, unnumbered Submit row, review, submitted; no space', async () => {
+  const { f, r, current } = await setupReal();
+  assert.equal(current.source, 'askForm');
+  const res = await r.commitForm({ current, choiceId: current.choiceId, surface: 'S1', answers: [{ q: 0, picks: [0, 2] }] }, f.io);
+  assert.equal(res.code, 200, JSON.stringify(res.body)); assert.equal(res.body.ok, true);
+  assert.equal(f.s.submitted, true);
+  assert.deepEqual(f.s.checked, [true, false, true, false]);
+  assert.ok(!f.s.keys.includes('space'), f.s.keys.join(','));
+  assert.deepEqual(f.s.keys, ['enter', 'down', 'down', 'enter', 'down', 'down', 'down', 'enter', 'enter']);
+});
+
+test('k173: a box that does not flip -> 409 selection_moved at the toggle, never submitted', async () => {
+  const { f, r, current } = await setupReal({ onKey: (k, s) => (k === 'enter' && !s.review && s.cur === 1 ? 'swallow' : undefined) });
+  const res = await r.commitForm({ current, choiceId: current.choiceId, surface: 'S1', answers: [{ q: 0, picks: [1] }] }, f.io);
+  assert.equal(res.code, 409);
+  assert.equal(res.body.error, 'selection_moved');
+  assert.equal(res.body.step, 'q:0:toggle:1');
+  assert.equal(f.s.submitted, false); assert.equal(f.s.review, false);
+});
+
+test('k173: [✔️] (U+FE0F) counts as checked; already-ticked boxes are left alone', async () => {
+  const f = realSingle(realInput, { emojiTick: true });
+  f.s.checked[1] = true;
+  const st = formAt(f.render(), realInput.questions);
+  assert.ok(st, 'form located with an emoji tick on screen');
+  assert.deepEqual(st.checked, [false, true, false, false]);
+  const r = createChoiceReader({ readGrid: f.readGrid });
+  const current = await r.choiceFor({ status: 'needs-you', surface: 'S1', lastMsgs: msgsOf(realInput) });
+  const res = await r.commitForm({ current, choiceId: current.choiceId, surface: 'S1', answers: [{ q: 0, picks: [1] }] }, f.io);
+  assert.equal(res.code, 200, JSON.stringify(res.body));
+  assert.equal(f.s.submitted, true);
+  assert.deepEqual(f.s.keys, ['down', 'down', 'down', 'down', 'down', 'enter', 'enter']);   // no toggle on the ticked box
+  assert.deepEqual(f.s.checked, [false, true, false, false]);
 });
