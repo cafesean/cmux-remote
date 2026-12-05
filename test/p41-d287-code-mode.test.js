@@ -60,13 +60,18 @@ const { createSessionRoutes } = require('../sessions/routes.js');
 const { parsePs } = require('../sessions/procs.js');
 
 function rowFor(args) {
+  const home = fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), 'd287-')));
+  // k171: a Claude row is a chat once its transcript exists; the session's hook event names it.
+  const transcript = path.join(home, '.claude', 'projects', '-w', 'd287-sid.jsonl');
+  fs.mkdirSync(path.dirname(transcript), { recursive: true });
+  fs.writeFileSync(transcript, JSON.stringify({ type: 'user', sessionId: 'd287-sid', message: { role: 'user', content: 'hi' } }) + '\n');
   const r = createSessionRoutes({
-    machineId: 'mini', backend: 'cmux', home: fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), 'd287-'))), listSnapshotMs: 0,
+    machineId: 'mini', backend: 'cmux', home, listSnapshotMs: 0,
     // a tmux-hosted pane: shell 300 -> claude 301 (the procs.js process-tree walk, argv only)
     loadTree: async () => [{ ref: 'workspace:1', title: 'W', tabs: [{ id: 'surface:t', ref: '%7', title: 'x-w', type: 'terminal', tmuxPane: '%7', tmuxSocket: '/s' }] }],
     procSnapshot: async () => ({ table: parsePs(`300 1 -zsh\n301 300 ${args}\n`),
       sessions: [{ socket: '/s', name: 'x-w', panes: [{ id: '%7', pid: 300, active: true }] }] }),
-    readEvents: async () => ({ events: [], more: false }),
+    readEvents: async () => ({ events: [{ ts: Date.now(), event: 'UserPromptSubmit', tmuxPane: '%7', tmuxSocket: '/s', transcriptPath: transcript, sessionId: 'd287-sid' }], more: false }),
   });
   return new Promise((resolve) => {
     let code = 0;

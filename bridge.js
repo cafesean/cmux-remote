@@ -140,19 +140,33 @@ const CMUX_SCROLLBACK_MAX = 5000;  // hard cap for on-demand history paging
 // total ms and, where a handler records them (move-pane), the ms of each step. A dropped tunnel
 // connection otherwise leaves no trace that a write ever reached the Bridge. No ids, no payload text:
 // the error code is cut to [a-z0-9_] and the route is the fixed path.
+// k171: Close session (close-tab), New terminal (new-surface) and the workspace pair log too: a Mini report of
+// "close does nothing" had four close-pane lines and no line at all for the six close-tab calls beside them.
+// A cmux refusal adds `cmux=<code>`: the snake_case code from cmux's own error text (e.g. invalid_state), or
+// `other`; never the text itself (it can name surfaces).
 const PANE_WRITE_ROUTES = new Set([
   '/cmux/new-pane', '/cmux/split-off', '/cmux/drop-surface', '/cmux/move-pane', '/cmux/move-to-workspace',
   '/cmux/close-pane', '/cmux/focus-pane', '/cmux/focus-surface', '/cmux/resize-pane', '/cmux/equalize',
+  '/cmux/close-tab', '/cmux/close-workspace', '/cmux/new-surface', '/cmux/new-workspace',
 ]);
+/** k171: the cmux refusal code in a 502 detail ('Error: invalid_state: …' -> 'invalid_state'), else 'other'. */
+function cmuxRefusalCode(detail) {
+  const m = /\b([a-z]+(?:_[a-z]+)+)\b/.exec(String(detail || ''));
+  return m ? m[1].slice(0, 40) : 'other';
+}
 const paneWriteSteps = new WeakMap();
 function logPaneWrite(route, res) {
   const t0 = Date.now(), steps = [];
   paneWriteSteps.set(res, steps);
-  let code = null, done = false;
+  let code = null, refusal = null, done = false;
   const end = res.end;
   res.end = function (chunk, ...rest) {
     if (chunk && code === null) {
-      try { const j = JSON.parse(String(chunk)); if (j && typeof j.error === 'string') code = j.error; } catch (_) {}
+      try {
+        const j = JSON.parse(String(chunk));
+        if (j && typeof j.error === 'string') code = j.error;
+        if (j && j.error === 'cmux_failed') refusal = cmuxRefusalCode(j.detail);
+      } catch (_) {}
     }
     return end.call(this, chunk, ...rest);
   };
@@ -162,7 +176,8 @@ function logPaneWrite(route, res) {
     const err = code && String(code).toLowerCase().replace(/[^a-z0-9_]/g, '').slice(0, 40);
     const result = gone ? 'client_gone' : res.statusCode < 400 ? 'ok' : (err || `http_${res.statusCode}`);
     const st = steps.length ? ' steps=' + steps.map(([n, ms]) => `${n}:${ms}`).join(',') : '';
-    console.log(`pane-write ${route} result=${result} status=${res.statusCode} ms=${Date.now() - t0}${st}`);
+    const cx = refusal ? ` cmux=${refusal}` : '';
+    console.log(`pane-write ${route} result=${result} status=${res.statusCode} ms=${Date.now() - t0}${st}${cx}`);
   };
   res.on('finish', () => line(false));
   res.on('close', () => line(!res.writableFinished));
@@ -3210,6 +3225,7 @@ function dispatchCmux(req, res, u) {
   if (req.method === 'POST' && /^\/cmux\/(new-(surface|workspace|pane)|close-(tab|workspace|pane)|orphans\/close)$/.test(p)) {
     res.once('finish', () => sessionRoutes.invalidateList());
   }
+  if (req.method === 'POST' && PANE_WRITE_ROUTES.has(p)) logPaneWrite(p, res);   // k244 (k171: before every route it names)
   if (req.method === 'POST' && p === '/cmux/send') return cmuxSend(req, res);
   if (req.method === 'POST' && p === '/cmux/choose') return cmuxChoose(req, res);
   if (req.method === 'POST' && p === '/cmux/session-name') return cmuxSessionName(req, res);
@@ -3221,7 +3237,6 @@ function dispatchCmux(req, res, u) {
   if (p === '/cmux/orphans' || p === '/cmux/orphans/close') return cmuxOrphans(req, res, p);
   if (req.method === 'POST' && p === '/cmux/rename-workspace') return cmuxRenameWorkspace(req, res);
   if (req.method === 'POST' && p === '/cmux/close-workspace') return cmuxCloseWorkspace(req, res);
-  if (req.method === 'POST' && PANE_WRITE_ROUTES.has(p)) logPaneWrite(p, res);   // k244
   if (req.method === 'POST' && p === '/cmux/new-pane') return cmuxNewPane(req, res);
   if (req.method === 'POST' && p === '/cmux/split-off') return cmuxSplitOff(req, res);
   if (req.method === 'POST' && p === '/cmux/drop-surface') return cmuxDropSurface(req, res);

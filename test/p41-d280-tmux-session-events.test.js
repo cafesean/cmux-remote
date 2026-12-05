@@ -45,12 +45,16 @@ test('D280: latestSurfaceEvent matches an id-less event by the pane\'s tmux pane
 
 test('D280: a cmux pane whose tmux session logs id-less events shows as the agent', async () => {
   const home = fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), 'd280-')));
+  // k171: an agent row needs its transcript to exist (a running session's events name it).
+  const transcript = path.join(home, '.claude', 'projects', '-w', 'd280-sid.jsonl');
+  fs.mkdirSync(path.dirname(transcript), { recursive: true });
+  fs.writeFileSync(transcript, JSON.stringify({ type: 'user', sessionId: 'd280-sid', message: { role: 'user', content: 'hi' } }) + '\n');
   const r = createSessionRoutes({
     machineId: 'mini', backend: 'cmux', home, listSnapshotMs: 0,
     loadTree: async () => [{ ref: 'workspace:1', title: 'W', tabs: [{ id: 'S1', ref: 'surface:1', title: 'tab', type: 'terminal' }] }],
     // the tmux session still records the pane it was attached from (ownerOf); the claude env does not
     procSnapshot: async () => ({ table: [], sessions: [{ socket: '/tmp/s', name: 'm-chief', panes: [{ id: '%3' }], surfaceId: 'S1', clientPids: [] }] }),
-    readEvents: async () => ({ events: [{ ts: Date.now(), event: 'UserPromptSubmit', tmuxPane: '%3', tmuxSocket: '/tmp/s' }], more: false }),
+    readEvents: async () => ({ events: [{ ts: Date.now(), event: 'UserPromptSubmit', tmuxPane: '%3', tmuxSocket: '/tmp/s', transcriptPath: transcript, sessionId: 'd280-sid' }], more: false }),
   });
   const kind = await new Promise((resolve) => {
     let code = 0;

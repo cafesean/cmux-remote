@@ -196,3 +196,26 @@ test('k244: one pane-write log line per request with route, result and ms', asyn
   assert.equal(lines.length, 1, lines.join('\n'));
   assert.match(lines[0], /pane-write \/cmux\/equalize result=\w+ status=\d{3} ms=\d+/);
 });
+
+test('k171: close-pane / close-tab log a line; a cmux refusal names its code, never ids or text', async () => {
+  const b0 = await settle();
+  fs.writeFileSync(failFile, 'close-surface ' + A);
+  const r = await fetch(bridge.base + '/cmux/close-pane', { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ workspace: WS, pane: P1 }) });
+  assert.equal(r.status, 502);
+  await r.text();
+  await waitLines(b0 + 1);
+  let lines = writeLines().slice(b0, (await settle()));
+  assert.equal(lines.length, 1, lines.join('\n'));
+  assert.match(lines[0], /pane-write \/cmux\/close-pane result=cmux_failed status=502 ms=\d+ cmux=invalid_state$/);
+  for (const id of [WS, P1, A, B, C]) assert.ok(!lines[0].includes(id), 'no ids in the line');
+  assert.ok(!lines[0].includes('refused'), 'no cmux text in the line');
+
+  fs.writeFileSync(failFile, '');
+  const b1 = await settle();
+  const r2 = await fetch(bridge.base + '/cmux/close-tab', { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ surface: D }) });
+  await r2.text();
+  await waitLines(b1 + 1);
+  lines = writeLines().slice(b1, (await settle()));
+  assert.equal(lines.length, 1, lines.join('\n'));
+  assert.match(lines[0], /pane-write \/cmux\/close-tab result=\w+ status=\d{3} ms=\d+/);
+});

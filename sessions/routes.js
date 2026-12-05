@@ -372,10 +372,21 @@ function createSessionRoutes(deps) {
     // "unknown", not "terminal", so the pane keeps the agent kind it had within kindStickyMs. A real answer
     // (another command in front, or SessionEnd) still turns it into a terminal at once.
     const memo = kindMemo.get(tab.id);
-    if (s.kind === 'terminal' && fg == null && !join && memo && kindNow() - memo.at < LIMITS.kindStickyMs) {
+    const memoFresh = !!memo && kindNow() - memo.at < LIMITS.kindStickyMs;
+    const heldElsewhere = (j) => !!(j && d.excludeSessionIds && d.excludeSessionIds.has(j.sessionId));
+    if (s.kind === 'terminal' && fg == null && !join && memoFresh) {
       // D299: a remembered join another pane holds is not this pane's: keep the kind, drop the join.
       s.kind = memo.kind;
-      join = memo.join && d.excludeSessionIds && d.excludeSessionIds.has(memo.join.sessionId) ? null : memo.join;
+      join = heldElsewhere(memo.join) ? null : memo.join;
+    } else if (s.kind === 'claude' && !join) {
+      // k171 (Sean: "starting claude session in the pane, the pane suddenly goes blank"): Claude is in
+      // front but no transcript joins yet. A fresh `claude` writes its transcript only at the first
+      // prompt, so the row would be a chat with nothing in it, and the app draws an empty thread where
+      // the terminal was. Until a transcript joins, the pane stays a terminal and shows Claude's own
+      // screen. A pane that had a chat a moment ago (a /clear before its new file exists) keeps that
+      // chat for kindStickyMs, as D279 does for an empty probe.
+      if (memoFresh && memo.join && !heldElsewhere(memo.join)) join = memo.join;
+      else { s.kind = 'terminal'; kindMemo.delete(tab.id); }
     } else if (s.kind !== 'terminal') kindMemo.set(tab.id, { kind: s.kind, join, at: kindNow() });
     else kindMemo.delete(tab.id);
     // A Codex transcript is never parsed with the Claude reader (p46: sessions/transcript-codex.js reads it): kind only here.
