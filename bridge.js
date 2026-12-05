@@ -1710,6 +1710,13 @@ function cmuxOrphans(req, res, p) {
   return send(res, 404, { error: 'not_found' });
 }
 
+// k171 (Sean: "Panes don't close after clicking on Close session or Close pane"): cmux 0.65 refuses to close a
+// surface with a running process (`confirmation_required: Surface has a running process; retry with force=true`)
+// unless the caller passes --force. Every pane Sean closes runs Claude or a tmux attach, so each close came back
+// 502. These closes are the person's own, already confirmed in the app (sessions/close.ts one confirm), so the
+// Bridge closes with --force. Older cmux without the flag: cmux() drops an unknown flag and retries.
+const USER_CLOSE_FORCE = ['--force'];
+
 // POST /cmux/close-tab { surface } — close a tab (surface).
 //
 // SCOPE IS MANDATORY (cmux >= 0.64.22): `close-surface` refuses a bare `--surface` with
@@ -1740,8 +1747,8 @@ function cmuxCloseTab(req, res) {
         // And cmux will not close a workspace's LAST surface at all (`invalid_state: Cannot close the
         // last surface`). Closing that tab used to take the workspace with it, so it still does.
         const args = (ws.tabs || []).length <= 1
-          ? ['close-workspace', '--workspace', ws.id]
-          : ['close-surface', '--surface', surface, '--workspace', ws.id];
+          ? ['close-workspace', '--workspace', ws.id, ...USER_CLOSE_FORCE]
+          : ['close-surface', '--surface', surface, '--workspace', ws.id, ...USER_CLOSE_FORCE];
         const out = await cmuxErr(args);
         if (out) return send(res, 502, { error: 'cmux_failed', detail: out.slice(0, 400) });
       }
@@ -1794,7 +1801,7 @@ function cmuxCloseWorkspace(req, res) {
     if (!b) return send(res, 400, { error: 'bad_json' });
     const workspace = String(b.workspace || '');
     if (!WORKSPACE_RE.test(workspace)) return send(res, 400, { error: 'bad_workspace' });
-    cmux(['close-workspace', '--workspace', workspace], async (err, stdout, stderr) => {
+    cmux(['close-workspace', '--workspace', workspace, ...USER_CLOSE_FORCE], async (err, stdout, stderr) => {
       if (err) return send(res, 502, { error: 'cmux_failed', detail: String(stderr || err.message || '').slice(0, 400) });
       const workspaces = await treePayload();
       send(res, 200, { ok: true, closed: workspace, workspaces: workspaces || [] });
@@ -2305,7 +2312,7 @@ function cmuxClosePane(req, res) {
       // refuses the last one (`invalid_state: Cannot close the last surface`). Closing that pane
       // always did take the workspace with it, so close the workspace and say so.
       if (surfaces.length >= ((ws && ws.tabs) || []).length) {
-        const out = await cmuxErr(['close-workspace', '--workspace', workspace]);
+        const out = await cmuxErr(['close-workspace', '--workspace', workspace, ...USER_CLOSE_FORCE]);
         if (out) return send(res, 502, { error: 'cmux_failed', detail: out.slice(0, 400) });
         const workspaces = await treePayload();
         return send(res, 200, { ok: true, closed: surfaces, closedWorkspace: workspace,
@@ -2314,7 +2321,7 @@ function cmuxClosePane(req, res) {
       for (const s of surfaces) {
         // `--workspace` is REQUIRED, not decoration — see cmuxCloseTab for why the bridge never
         // gets the implicit scope an interactive shell does.
-        const out = await cmuxErr(['close-surface', '--surface', s, '--workspace', workspace]);
+        const out = await cmuxErr(['close-surface', '--surface', s, '--workspace', workspace, ...USER_CLOSE_FORCE]);
         if (out) return send(res, 502, { error: 'cmux_failed', detail: out.slice(0, 400) });
       }
       const [workspaces, layout] = await Promise.all([treePayload(), layoutPayload(workspace)]);

@@ -219,3 +219,23 @@ test('k171: close-pane / close-tab log a line; a cmux refusal names its code, ne
   assert.equal(lines.length, 1, lines.join('\n'));
   assert.match(lines[0], /pane-write \/cmux\/close-tab result=\w+ status=\d{3} ms=\d+/);
 });
+
+// k171: cmux 0.65 refuses to close a surface with a running process unless --force; every close the person
+// asks for (already confirmed in the app) passes it: close-pane, close-tab, close-workspace.
+test('k171: close-pane, close-tab and close-workspace pass --force to cmux', async () => {
+  const req = (route, body) => fetch(bridge.base + route, { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify(body) }).then((r) => r.text());
+  await req('/cmux/close-pane', { workspace: WS, pane: P1 });
+  let c = calls().filter((a) => a[0] === 'close-surface');
+  assert.deepEqual(c.map((a) => a[2]), [A, B, C]);
+  for (const a of c) assert.ok(a.includes('--force'), JSON.stringify(a));
+  fs.writeFileSync(log, '');
+  await req('/cmux/close-tab', { surface: D });
+  c = calls().filter((a) => a[0] === 'close-surface' || a[0] === 'close-workspace');
+  assert.equal(c.length, 1, JSON.stringify(calls()));
+  assert.ok(c[0].includes('--force'), JSON.stringify(c[0]));
+  fs.writeFileSync(log, '');
+  await req('/cmux/close-workspace', { workspace: WS });
+  c = calls().filter((a) => a[0] === 'close-workspace');
+  assert.equal(c.length, 1, JSON.stringify(calls()));
+  assert.ok(c[0].includes('--force'), JSON.stringify(c[0]));
+});
