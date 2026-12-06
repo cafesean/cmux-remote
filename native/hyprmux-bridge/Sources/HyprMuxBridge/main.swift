@@ -85,18 +85,29 @@ if CommandLine.arguments.contains("--core") {
                               bundleVersion: bundleVersion,
                               bundlePath: bundleRecord.installedPresent ? bundleRecord.installedPath : Bundle.main.bundlePath,
                               selfAgent: .core)
+  var launchOutcome: VersionGuard.Outcome?
   if !staleAtLaunch {
     let outcome = guardian.runAtLaunch()
+    launchOutcome = outcome
     let manifest = outcome == .updateDidNotStart ? UpdateCheck.fetch() : nil
     try? CoreStatus.from(outcome, version: bundleVersion, manifest: manifest, at: Date().timeIntervalSince1970)
       .write(to: paths.coreStatusPath)
   }
   // HMX23-05: once per version, LaunchServices forgets every other registered Bridge copy (Trash, old scratch
   // builds) so the Apps view shows one icon. Unregister only; off the core loop (lsregister -dump is slow).
+  // After a clean start (bundle of record, launch check passed) the trashed Bridge copies each replace install
+  // left are deleted; never the installed bundle or one a live process runs from. Undo for users: re-download the
+  // previous release.
+  let cleanStart = TrashCleanup.isCleanStart(staleAtLaunch: staleAtLaunch, installedPresent: bundleRecord.installedPresent,
+                                             outcome: launchOutcome)
   DispatchQueue.global(qos: .utility).async {
-    LaunchServicesCleanup(io: SystemLSRegister(), bundleID: Bundle.main.bundleIdentifier ?? BridgeAgent.bundleIdentifier,
-                          running: Bundle.main.bundlePath, version: bundleVersion,
-                          markerPath: paths.lsCleanupVersionPath, log: coreLog).runIfNewVersion()
+    let bridgeID = Bundle.main.bundleIdentifier ?? BridgeAgent.bundleIdentifier
+    let unregistered = LaunchServicesCleanup(io: SystemLSRegister(), bundleID: bridgeID,
+                                             running: Bundle.main.bundlePath, version: bundleVersion,
+                                             markerPath: paths.lsCleanupVersionPath, log: coreLog).runIfNewVersion()
+    TrashCleanup(io: SystemTrashIO(), bundleID: bridgeID, trashDir: SystemTrashIO.trashDir,
+                 installedPath: bundleRecord.installedPath, extraPaths: unregistered ?? [], log: coreLog)
+      .run(cleanStart: cleanStart)
   }
   // Core loop: delete queue, token refresh 60 s before expiry, plan re-check (300 s), checkout poll (10 s),
   // agent heal (B1/B2), lazy token-endpoint discovery (B3), session build retry (B4). One pass every 10 s.
