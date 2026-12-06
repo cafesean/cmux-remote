@@ -36,6 +36,20 @@ test('local command and its output show; the caveat stays hidden', async () => {
   assert.ok(!JSON.stringify(messages).includes('Caveat'));
 });
 
+test('output written as a system local_command record shows as the callout too', async () => {
+  const p = path.join(tmp, 'sys.jsonl');
+  const rows = [
+    user(1, '<command-name>/reload-plugins</command-name>\n<command-message>reload-plugins</command-message>\n<command-args></command-args>'),
+    { type: 'system', subtype: 'local_command', level: 'info', isMeta: false, uuid: uid(2), timestamp: ts(2), content: '<local-command-stdout>Reloaded: 28 plugins</local-command-stdout>' },
+    { type: 'system', subtype: 'other', uuid: uid(3), timestamp: ts(3), content: '<local-command-stdout>hidden</local-command-stdout>' },
+  ];
+  fs.writeFileSync(p, rows.map((r) => JSON.stringify(r)).join('\n') + '\n');
+  const { messages } = await readThread(p);
+  assert.deepStrictEqual(messages.filter((m) => m.kind === 'user').map((m) => m.text), ['/reload-plugins']);
+  const co = messages.filter((m) => m.kind === 'callout').map((m) => m.callout);
+  assert.deepStrictEqual(co.map((c) => [c.title, c.body]), [['/reload-plugins', 'Reloaded: 28 plugins']]);
+});
+
 test('other <tag> user rows stay hidden', async () => {
   const p = path.join(tmp, 'other.jsonl');
   fs.writeFileSync(p, JSON.stringify(user(1, '<system-reminder>x</system-reminder>')) + '\n');

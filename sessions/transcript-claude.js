@@ -243,6 +243,17 @@ class Normaliser {
       if (!this.peer(off, rec, changed)) this.queued(off, rec, changed);
       return changed;
     }
+    // HMX k19: newer Claude Code writes a local command's output as a system record (subtype local_command).
+    if (rec.type === 'system' && rec.subtype === 'local_command' && typeof rec.content === 'string') {
+      const lc = localCommand(rec.content);
+      if (lc && lc.stdout) {
+        const parsed = Date.parse(rec.timestamp);
+        const ts = Number.isNaN(parsed) ? this.lastTs : parsed;
+        this.lastTs = ts;
+        this.add({ id: rec.uuid || `@${off}`, ts, kind: 'callout', callout: { type: 'info', title: this.lastLocalCommand || '', body: lc.stdout, options: [] } }, off, changed);
+      }
+      return changed;
+    }
     if (rec.type !== 'user' && rec.type !== 'assistant') return changed;
     const mates = teammatesOf(rec);
     if (mates) { this.teammates(off, rec, mates, changed); return changed; }
@@ -415,7 +426,7 @@ function parseLines(buf, base) {
       try {
         const rec = JSON.parse(buf.toString('utf8', s, e));
         if (rec && (rec.type === 'user' || rec.type === 'assistant' || rec.type === 'custom-title' ||
-          rec.type === 'agent-color' || (rec.type === 'attachment' && (isQueuedHuman(rec.attachment) || peerOf(rec))))) entries.push({ off: base + s, rec });
+          rec.type === 'agent-color' || (rec.type === 'system' && rec.subtype === 'local_command') || (rec.type === 'attachment' && (isQueuedHuman(rec.attachment) || peerOf(rec))))) entries.push({ off: base + s, rec });
       } catch { /* half-written or foreign line */ }
     }
     s = e + 1;
