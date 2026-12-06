@@ -3,9 +3,12 @@ import Security
 
 /// HMX23-02 (k195): Install for Check for Updates. Download the DMG the feed names, verify its sha256 against the
 /// feed, mount it, copy the app beside the destination, verify its code signature + Team ID (same team as the
-/// running bundle) and version, then swap: old bundle(s) to the Trash, the new one into /Applications. Every
-/// failure before the swap leaves the installed app untouched; a failed swap puts the old bundle back. There is
-/// only ever one copy of the app afterwards. The caller relaunches (core's BundleSwap + VersionGuard restart agents).
+/// running bundle) and version, then swap: old bundle(s) renamed aside, the new one into /Applications, then the old
+/// one(s) deleted. Never the Trash: macOS re-registers bundles in the Trash, so every update added a Bridge to
+/// Spotlight. Every failure before the swap leaves the installed app untouched; a failed swap puts the old bundle
+/// back. There is only ever one copy of the app afterwards. The caller relaunches (core's BundleSwap + VersionGuard
+/// restart agents). Owner decision: the Bridge deletes its old copies after a clean update; undo = re-download the
+/// previous release.
 public protocol UpdateIO {
   func download(_ url: URL, timeout: TimeInterval) throws -> URL
   func sha256(of file: URL) throws -> String
@@ -16,9 +19,8 @@ public protocol UpdateIO {
   func teamID(of app: URL) -> String?
   func bundleVersion(of app: URL) -> String?
   func exists(_ url: URL) -> Bool
-  /// Moves to the Trash; returns where it went.
-  func trash(_ url: URL) throws -> URL
   func move(_ src: URL, to dst: URL) throws
+  /// Deletes (FileManager.removeItem); never the Trash. Errors are ignored: callers check `exists` after.
   func remove(_ url: URL)
   /// HMX23-05: LaunchServices forgets a bundle path (lsregister -u); true = ok. Never fails the update.
   func lsUnregister(_ app: URL) -> Bool
@@ -88,32 +90,52 @@ public struct UpdateInstaller {
     return swap()
   }
 
-  /// Old bundle(s) to the Trash (the running one and anything at the destination), new one into place. Any
-  /// failure moves the trashed bundles back and drops the staged copy.
+  /// Where an old bundle waits during the swap: beside it (same volume, so a rename), hidden, and not named `.app`
+  /// so LaunchServices does not list it if it ever outlives the update.
+  static func aside(_ old: URL) -> URL {
+    old.deletingLastPathComponent().appendingPathComponent("." + old.lastPathComponent + ".old")
+  }
+
+  /// Old bundle(s) renamed aside (the running one and anything at the destination), new one into place, then the
+  /// old one(s) deleted. Any failure renames the old bundles back and drops the staged copy. The running process
+  /// keeps its mapped binary after the delete; agents still running old code are restarted from the installed
+  /// bundle by the bundle-of-record handover (their executable path is no longer inside it). Logs one
+  /// `update-old-bundle` line: removed | kept-renamed (delete failed; left under the non-app name) | failed (swap
+  /// failed, old bundle put back).
   func swap() -> Result<URL, UpdateInstallError> {
     var olds = [running.standardizedFileURL]
     if destination.standardizedFileURL != olds[0] { olds.append(destination.standardizedFileURL) }
-    var trashed: [(from: URL, to: URL)] = []
-    func rollback() {
-      for t in trashed.reversed() { try? io.move(t.to, to: t.from) }
+    var moved: [(from: URL, to: URL)] = []
+    func rollback() -> Result<URL, UpdateInstallError> {
+      for m in moved.reversed() { try? io.move(m.to, to: m.from) }
       io.remove(staged)
+      log("update-old-bundle", [("result", "failed")])
+      return .failure(.swap)
     }
     for o in olds where io.exists(o) {
-      guard let t = try? io.trash(o) else { rollback(); return .failure(.swap) }
-      trashed.append((o, t))
+      let a = Self.aside(o)
+      // A copy an earlier update could not delete.
+      io.remove(a)
+      guard (try? io.move(o, to: a)) != nil else { return rollback() }
+      moved.append((o, a))
     }
-    guard (try? io.move(staged, to: destination)) != nil else { rollback(); return .failure(.swap) }
-    reregister(trashed: trashed.map(\.to))
+    guard (try? io.move(staged, to: destination)) != nil else { return rollback() }
+    let asides = moved.map(\.to)
+    reregister(old: asides)
+    for a in asides { io.remove(a) }
+    let kept = asides.filter { io.exists($0) }.count
+    log("update-old-bundle", [("result", kept == 0 ? "removed" : "kept-renamed"),
+                              ("removed", String(asides.count - kept)), ("kept", String(kept))])
     return .success(destination)
   }
 
-  /// HMX23-05: after a successful swap, LaunchServices forgets each trashed bundle (else every update adds an
+  /// HMX23-05: after a successful swap, LaunchServices forgets each old bundle (else every update adds an
   /// "HyprMux Bridge" icon to the Apps view) and registers the new one. Logged; never fails the update.
-  func reregister(trashed: [URL]) {
-    let failed = trashed.filter { !io.lsUnregister($0) }.count
+  func reregister(old: [URL]) {
+    let failed = old.filter { !io.lsUnregister($0) }.count
     let registered = io.lsRegister(destination)
     log("update-lsregister", [("result", failed == 0 && registered ? "ok" : "partial"),
-                              ("unregistered", String(trashed.count - failed)), ("failed", String(failed)),
+                              ("unregistered", String(old.count - failed)), ("failed", String(failed)),
                               ("registered", registered ? "yes" : "no")])
   }
 }
@@ -175,13 +197,6 @@ public struct SystemUpdateIO: UpdateIO {
 
   public func bundleVersion(of app: URL) -> String? { BundleSwap.onDiskVersion(bundlePath: app.path) }
   public func exists(_ url: URL) -> Bool { fm.fileExists(atPath: url.path) }
-
-  public func trash(_ url: URL) throws -> URL {
-    var out: NSURL?
-    try fm.trashItem(at: url, resultingItemURL: &out)
-    guard let u = out as URL? else { throw UpdateInstallError.swap }
-    return u
-  }
 
   public func move(_ src: URL, to dst: URL) throws { try fm.moveItem(at: src, to: dst) }
   public func lsUnregister(_ app: URL) -> Bool { SystemLSRegister().unregister(app.path) }
