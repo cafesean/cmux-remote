@@ -93,8 +93,9 @@ test('skips meta and system-tag user rows', async () => {
     asst(8, 'hi'),
   ]);
   const { messages } = await readThread(p);
-  assert.deepStrictEqual(messages.map((m) => [m.kind, m.text]), [['user', 'hello there'], ['assistant', 'hi']]);
-  assert.strictEqual(messages[0].ts, T0 + 6000);
+  // HMX k19: a local slash command row now shows as typed (hmx-local-command-rows.test.js); other tag rows stay hidden.
+  assert.deepStrictEqual(messages.map((m) => [m.kind, m.text]), [['user', '/clear'], ['user', 'hello there'], ['assistant', 'hi']]);
+  assert.strictEqual(messages[1].ts, T0 + 6000);
 });
 
 test('title from last custom-title', async () => {

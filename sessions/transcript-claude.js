@@ -43,6 +43,14 @@
 // on (the default).
 const fs = require('fs');
 const { splitCallouts } = require('./callouts.js');
+// HMX k19: Claude Code's local slash command rows -> { name, command } or { stdout }; null for any other row.
+const tagText = (raw, tag) => { const m = new RegExp(`<${tag}>([\\s\\S]*?)</${tag}>`).exec(raw); return m ? m[1].trim() : null; };
+function localCommand(raw) {
+  const name = tagText(raw, 'command-name');
+  if (name) { const args = tagText(raw, 'command-args') || ''; return { name, command: args ? `${name} ${args}` : name }; }
+  const out = tagText(raw, 'local-command-stdout');
+  return out ? { stdout: out } : null;
+}
 
 const CHUNK = 256 * 1024;
 const SCAN_CHUNK = 1024 * 1024;
@@ -254,7 +262,15 @@ class Normaliser {
         if (b.type === 'text' && typeof b.text === 'string') this.assistantText(id, ts, b.text, off, changed, rec);
         else if (b.type === 'tool_use') this.toolUse(id, ts, b, off, changed);
       } else if (b.type === 'text' && typeof b.text === 'string') {
-        if (b.text.startsWith('<')) return;
+        if (b.text.startsWith('<')) {
+          // HMX k19 (owner 2026-12-06: "user sees nothing happened even after reload plugins"): a local slash
+          // command shows as typed (the app's sent bubble finds its echo) and its output as an info callout
+          // titled with the command. Every other <tag> row stays hidden.
+          const lc = localCommand(b.text);
+          if (lc && lc.command) { this.lastLocalCommand = lc.name; this.userText(id, ts, lc.command, off, changed); }
+          else if (lc && lc.stdout) this.add({ id, ts, kind: 'callout', callout: { type: 'info', title: this.lastLocalCommand || '', body: lc.stdout, options: [] } }, off, changed);
+          return;
+        }
         if (this.queuedText != null && b.text.trim() === this.queuedText) { this.queuedText = null; return; }
         this.userText(id, ts, b.text, off, changed);
       } else if (b.type === 'image') {
