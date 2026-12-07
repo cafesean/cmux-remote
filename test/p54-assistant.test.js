@@ -201,6 +201,36 @@ test("start on 'default' runs the launcher on the Mac's own login without a Keyc
   assert.deepEqual(m.calls.probe[0].argv.slice(0, 3), [A.launcherPath(), 'a', '--']);
 });
 
+// Release blocker (packaging): the app ships only what build-runtime.sh copies into Resources/server.
+test('packaging: build-runtime.sh ships assistant/ and config/; every assistant file and relative require resolves inside the shipped dirs', () => {
+  const repo = path.join(__dirname, '..');
+  const sh = fs.readFileSync(path.join(repo, 'scripts', 'bridge-app', 'build-runtime.sh'), 'utf8');
+  const cp = sh.split('\n').find((l) => /^cp -R \$SRC\/public /.test(l));
+  assert.ok(cp, 'the server copy line');
+  const shipped = [...cp.matchAll(/\$SRC\/([a-z-]+)/g)].map((m) => m[1]);
+  for (const d of ['public', 'bin', 'lib', 'assistant', 'config']) assert.ok(shipped.includes(d), `build-runtime.sh copies ${d}/`);
+  assert.equal(A.PKG_DIR, path.join(repo, 'assistant'), 'PKG_DIR = pkgRoot()/assistant');
+  for (const f of ['launch.json', 'settings.json', 'CLAUDE.md', 'hmx-assist.js']) assert.ok(fs.existsSync(path.join(A.PKG_DIR, f)), f);
+  // hmx-assist.js runs from disk as its own script: each relative require must land in a shipped dir
+  for (const f of fs.readdirSync(A.PKG_DIR).filter((x) => x.endsWith('.js'))) {
+    for (const m of fs.readFileSync(path.join(A.PKG_DIR, f), 'utf8').matchAll(/require\('(\.{1,2}\/[^']+)'\)/g)) {
+      const top = path.relative(repo, path.resolve(A.PKG_DIR, m[1])).split(path.sep)[0];
+      assert.ok(shipped.includes(top), `${f} requires ${m[1]} (${top}/ must ship)`);
+    }
+  }
+  // the server agent gets the bundled launcher wrapper dir, like the bridge (lib/assistant.js launcherPath)
+  const rt = fs.readFileSync(path.join(repo, 'scripts', 'bridge-app', 'hyprmux-runtime.js'), 'utf8');
+  assert.match(rt, /\n  if \(!process\.env\.HYPERMUX_BIN_DIR\) process\.env\.HYPERMUX_BIN_DIR = /);
+});
+
+test('the MCP config runs hmx-assist in bun-CLI mode (BUN_BE_BUN=1: the compiled runtime runs script files only so)', async () => {
+  const m = autoReady();
+  assert.equal((await m.a.start({ machine: 'm1', account: 'acc1' })).status, 200);
+  const cfg = JSON.parse(fs.readFileSync(m.hostOf('m1').mcpFile, 'utf8')).mcpServers['hmx-assist'];
+  assert.equal(cfg.env.BUN_BE_BUN, '1');
+  assert.deepEqual(cfg.args, [path.join(A.PKG_DIR, 'hmx-assist.js')]);
+});
+
 test('start refuses in open mode with 409 assistant_needs_auth', async () => {
   const m = mk({ deps: { serverToken: () => '' } });
   const r = await m.a.start({ machine: 'm1', account: 'acc1' });

@@ -132,7 +132,8 @@ if (mode === 'tunnel') {
   if (!process.env.HYPERMUX_PKG_ROOT) process.env.HYPERMUX_PKG_ROOT = path.join(CONTENTS, 'Resources', 'server');
   // D128: the account scripts run in cmux panes on Macs without node; the bridge points at wrappers that
   // set HYPERMUX_NODE to the bundled runtime (Resources/server/node-compat/node) before the real script.
-  if (mode === 'bridge' && !process.env.HYPERMUX_BIN_DIR) process.env.HYPERMUX_BIN_DIR = path.join(CONTENTS, 'Resources', 'server', 'hyprmux-bin');
+  // p54: the server needs it too: the Assistant launches through the same hypermux-claude wrapper (lib/assistant.js launcherPath).
+  if (!process.env.HYPERMUX_BIN_DIR) process.env.HYPERMUX_BIN_DIR = path.join(CONTENTS, 'Resources', 'server', 'hyprmux-bin');
   // Uploads (files dropped into a session): default ~/HyprMux-Uploads. The old default ~/Downloads/cmux-remote fails
   // where ~/Downloads is privacy-protected for a background agent or is an alias file (seen on some Macs: ENOTDIR).
   // No spaces: the path is typed into the agent's prompt. A user's own UPLOAD_DIR line in .env still wins.
