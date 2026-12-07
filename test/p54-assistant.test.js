@@ -39,7 +39,7 @@ function mk(over = {}) {
   const hostOf = (machine) => hosts[machine] || (hosts[machine] = (() => {
     const pairing = (over.pairingFor && over.pairingFor(machine)) || createPairing({ file: path.join(d, machine, 'devices.json'), now: () => t, log: quiet });
     const h = A.createAssistantHost({ dir: path.join(d, machine, 'assistant'), pairing, api: { url: 'http://127.0.0.1:1' }, runtime: '/usr/bin/env', now: () => t,
-      setTimer: over.setTimer, probeInit: async (x) => { calls.probe.push(x); return over.init !== undefined ? over.init : INIT_OK; } });
+      setTimer: over.setTimer, accounts: over.accounts || { keychainStatus: async () => 'ok', exists: async (n) => n === 'acc1' }, probeInit: async (x) => { calls.probe.push(x); return over.init !== undefined ? over.init : INIT_OK; } });
     h.pairing = pairing;
     return h;
   })());
@@ -73,15 +73,21 @@ test('read key passes only the session reads and its heartbeat', () => {
 });
 
 test('host ops: the literal objects the selecting server sends pass hostBody unchanged; anything else is refused', () => {
-  const lit = [{ op: 'prepare', epoch: 2 }, { op: 'wait', epoch: 2, keyId: 'k1', timeoutMs: 1000 }, { op: 'status', epoch: 2, keyId: 'k1' }, { op: 'retire', epoch: 3, keyId: 'k1' }, { op: 'retire', epoch: 3 }];
+  const lit = [{ op: 'prepare', epoch: 2 }, { op: 'prepare', epoch: 2, account: 'acc1' }, { op: 'prepare', epoch: 2, account: 'default' }, { op: 'wait', epoch: 2, keyId: 'k1', timeoutMs: 1000 }, { op: 'status', epoch: 2, keyId: 'k1' }, { op: 'retire', epoch: 3, keyId: 'k1' }, { op: 'retire', epoch: 3 }];
   for (const b of lit) assert.deepEqual(A.hostBody(b), b);
   assert.equal(A.hostBody({ op: 'wait', epoch: 1, keyId: 'k', timeoutMs: A.LIMITS.readyMs * 10 }).timeoutMs, A.LIMITS.readyMs);
   for (const b of [{ op: 'send', epoch: 1 }, { op: 'prepare' }, { op: 'prepare', epoch: -1 }, null]) assert.equal(A.hostBody(b), null);
 });
 
 test('pinned launch: no --bare, no built-in tools, only hmx-assist, hooks off, CLAUDE.md by flag; argv carries no secret', () => {
-  const argv = A.launchArgv({ mcpConfig: '/x/mcp.json', settings: '/x/settings.json', claudeMd: '/x/CLAUDE.md' });
-  assert.equal(argv[0], 'claude');
+  const argv = A.launchArgv({ mcpConfig: '/x/mcp.json', settings: '/x/settings.json', claudeMd: '/x/CLAUDE.md', account: 'acc1' });
+  // the account launcher every Bridge-started Claude session uses, then the account, then the claude flags
+  assert.deepEqual(argv.slice(0, 3), [A.launcherPath(), 'acc1', '--']);
+  assert.ok(A.launcherPath().endsWith('/bin/hypermux-claude') && fs.existsSync(A.launcherPath()));
+  assert.equal(A.launchArgv({ mcpConfig: '/m', settings: '/s', claudeMd: '/c', account: 'default' })[1], 'a', "'default' = the Mac's own login, as new-session maps it");
+  // no token or env value in argv: only the launcher, the account name, fixed flags and our own file paths
+  assert.ok(argv.every((a) => !/TOKEN|OAUTH|sk-ant|=/.test(a)), 'no env assignment or token in argv');
+  assert.equal(A.LAUNCH_ENV_PREFIX, 'CMUX_CLAUDE_HOOKS_DISABLED=1 HYPERMUX_SKIP_PERMISSIONS= ', 'the command prefix is fixed literals only');
   assert.ok(!argv.includes('--bare'), '--bare drops OAuth/keychain auth');
   assert.equal(argv[argv.indexOf('--append-system-prompt-file') + 1], '/x/CLAUDE.md');
   assert.equal(argv[argv.indexOf('--settings') + 1], '/x/settings.json');
@@ -111,7 +117,7 @@ for (const [name, init, reason] of [
 ]) {
   test(`start fails closed on ${name}: 500 assistant_config_rejected, nothing launched, key revoked`, async () => {
     const m = mk({ init });
-    const r = await m.a.start({ machine: 'm1' });
+    const r = await m.a.start({ machine: 'm1', account: 'acc1' });
     assert.deepEqual([r.status, r.body.error, r.body.reason], [500, 'assistant_config_rejected', reason]);
     assert.equal(m.calls.launch.length, 0);
     assert.equal(m.calls.probe.length, 1);
@@ -127,11 +133,11 @@ test('real init shape (6 built-in plugins, exact tools/MCP, no hook) passes; plu
 
 test('start with the real init shape: 200, plugins recorded on the start record and on GET status', async () => {
   const m = autoReady({ init: REAL.init });
-  const r = await m.a.start({ machine: 'm1' });
+  const r = await m.a.start({ machine: 'm1', account: 'acc1' });
   assert.equal(r.status, 200);
   assert.deepEqual(r.body.plugins, REAL_PLUGINS);
   assert.equal(m.calls.launch.length, 1);
-  assert.ok(m.calls.launch[0].command.startsWith('claude --tools'));
+  assert.ok(m.calls.launch[0].command.startsWith(`${A.LAUNCH_ENV_PREFIX}${A.launcherPath()} acc1 -- --tools`));
   assert.ok(m.calls.launch[0].command.includes(`--append-system-prompt-file ${path.join(A.PKG_DIR, 'CLAUDE.md')}`));
   assert.ok(fs.existsSync(path.join(A.PKG_DIR, 'CLAUDE.md')));
   assert.ok(!fs.existsSync(path.join(m.hostOf('m1').dir, 'CLAUDE.md')), 'no cwd copy: one source, no double load');
@@ -146,7 +152,7 @@ test('the probe runs with the probe flag in its MCP env; the launch config has n
   const m2 = autoReady({ init: undefined });
   const h2 = m2.hostOf('m1');
   m2.calls.probe.push = function (x) { probeEnv = JSON.parse(fs.readFileSync(h2.mcpFile, 'utf8')).mcpServers['hmx-assist'].env; return Array.prototype.push.call(this, x); };
-  assert.equal((await m2.a.start({ machine: 'm1' })).status, 200);
+  assert.equal((await m2.a.start({ machine: 'm1', account: 'acc1' })).status, 200);
   assert.equal(probeEnv.HMX_ASSIST_PROBE, '1');
   assert.equal(JSON.parse(fs.readFileSync(h2.mcpFile, 'utf8')).mcpServers['hmx-assist'].env.HMX_ASSIST_PROBE, undefined);
 });
@@ -170,16 +176,41 @@ test('probeInitWith reports hook events printed before init (real order); the ch
   assert.deepEqual(A.checkEffectiveConfig(init), { ok: false, reason: 'hooks' });
 });
 
+for (const [name, body, accounts, want] of [
+  ['no account in the request', { machine: 'm1' }, null, [400, 'assistant_needs_account']],
+  ["'terminal' (no launcher)", { machine: 'm1', account: 'terminal' }, null, [400, 'assistant_needs_account']],
+  ['a bad account name', { machine: 'm1', account: 'Bad Name' }, null, [400, 'bad_account']],
+  ['an account this Mac does not have', { machine: 'm1', account: 'zz' }, null, [409, 'assistant_needs_account']],
+  ['a locked Keychain', { machine: 'm1', account: 'acc1' }, { keychainStatus: async () => 'locked', exists: async () => true }, [409, 'keychain_locked']],
+]) {
+  test(`start refuses ${name}: ${want[1]}, no key minted, no probe, nothing launched`, async () => {
+    const m = mk(accounts ? { accounts } : {});
+    const r = await m.a.start(body);
+    assert.deepEqual([r.status, r.body.error], want);
+    assert.equal(m.calls.probe.length, 0);
+    assert.equal(m.calls.launch.length, 0);
+    if (m.calls.target.length) assert.ok(!fs.existsSync(m.hostOf('m1').keyFile));
+  });
+}
+
+test("start on 'default' runs the launcher on the Mac's own login without a Keychain check", async () => {
+  let checked = 0;
+  const m = autoReady({ accounts: { keychainStatus: async () => { checked++; return 'locked'; }, exists: async () => { checked++; return false; } } });
+  const r = await m.a.start({ machine: 'm1', account: 'default' });
+  assert.deepEqual([r.status, r.body.account, checked], [200, 'default', 0]);
+  assert.deepEqual(m.calls.probe[0].argv.slice(0, 3), [A.launcherPath(), 'a', '--']);
+});
+
 test('start refuses in open mode with 409 assistant_needs_auth', async () => {
   const m = mk({ deps: { serverToken: () => '' } });
-  const r = await m.a.start({ machine: 'm1' });
+  const r = await m.a.start({ machine: 'm1', account: 'acc1' });
   assert.deepEqual([r.status, r.body.error], [409, 'assistant_needs_auth']);
   assert.equal(m.calls.target.length, 0);
 });
 
 test('concurrent starts return the same sessionId and launch one workspace; key file 0600 on the target; no SERVER_TOKEN anywhere', async () => {
   const m = autoReady();
-  const [r1, r2] = await Promise.all([m.a.start({ machine: 'm1' }), m.a.start({ machine: 'm1' })]);
+  const [r1, r2] = await Promise.all([m.a.start({ machine: 'm1', account: 'acc1' }), m.a.start({ machine: 'm1', account: 'acc1' })]);
   assert.equal(r1.status, 200);
   assert.equal(r1.body.sessionId, 'm1:S1');
   assert.equal(r2.body.sessionId, r1.body.sessionId);
@@ -202,7 +233,7 @@ test('startup timeout -> 504 assistant_not_ready, workspace closed, key revoked,
   const m = mk({ setTimer: (fn, ms) => { waitedMs = ms; return setTimeout(fn, 5); } });
   let r0 = null;
   m.calls.launch.push = function (x) { r0 = readKeyFile(m.hostOf('m1')); return Array.prototype.push.call(this, x); };
-  const r = await m.a.start({ machine: 'm1' });
+  const r = await m.a.start({ machine: 'm1', account: 'acc1' });
   assert.deepEqual([r.status, r.body.error], [504, 'assistant_not_ready']);
   assert.ok(waitedMs > 0 && waitedMs <= A.LIMITS.readyMs);
   assert.equal(m.calls.close.length, 1);
@@ -213,11 +244,11 @@ test('startup timeout -> 504 assistant_not_ready, workspace closed, key revoked,
 
 test('Mac change bumps epoch; the old Mac retires its key; offline old Mac keeps pendingRevoke, applied on reconnect, its API then refuses', async () => {
   const m = autoReady();
-  const r1 = await m.a.start({ machine: 'm1' });
+  const r1 = await m.a.start({ machine: 'm1', account: 'acc1' });
   const h1 = m.hostOf('m1');
   const k1 = readKeyFile(h1);
   m.offline.add('m1');
-  const r2 = await m.a.start({ machine: 'm2' });
+  const r2 = await m.a.start({ machine: 'm2', account: 'acc1' });
   assert.equal(r2.status, 200);
   assert.equal(r2.body.epoch, r1.body.epoch + 1);
   assert.ok(JSON.parse(fs.readFileSync(m.a.selFile, 'utf8')).pendingRevoke);
@@ -230,17 +261,17 @@ test('Mac change bumps epoch; the old Mac retires its key; offline old Mac keeps
 
 test('online Mac change revokes the old key at once (other epoch refused by the old Mac)', async () => {
   const m = autoReady();
-  await m.a.start({ machine: 'm1' });
+  await m.a.start({ machine: 'm1', account: 'acc1' });
   const h1 = m.hostOf('m1');
   const k1 = readKeyFile(h1);
-  await m.a.start({ machine: 'm2' });
+  await m.a.start({ machine: 'm2', account: 'acc1' });
   assert.equal(credOf(h1, k1.key), null);
   assert.equal(JSON.parse(fs.readFileSync(m.a.selFile, 'utf8')).pendingRevoke, null);
 });
 
 test('key expires at TTL when nothing renews it; renewal only for the current epoch', async () => {
   const m = autoReady();
-  await m.a.start({ machine: 'm1' });
+  await m.a.start({ machine: 'm1', account: 'acc1' });
   const h = m.hostOf('m1');
   const k = readKeyFile(h);
   assert.ok(credOf(h, k.key));
@@ -251,8 +282,8 @@ test('key expires at TTL when nothing renews it; renewal only for the current ep
 
 test('readiness: process gone (no heartbeat) -> not ready, closed, key revoked, sessionId null; healthy start returns as-is', async () => {
   const m = autoReady();
-  const r1 = await m.a.start({ machine: 'm1' });
-  const again = await m.a.start({ machine: 'm1' });
+  const r1 = await m.a.start({ machine: 'm1', account: 'acc1' });
+  const again = await m.a.start({ machine: 'm1', account: 'acc1' });
   assert.equal(again.body.epoch, r1.body.epoch);
   assert.equal(m.calls.launch.length, 1);
   const h = m.hostOf('m1');
@@ -266,7 +297,7 @@ test('readiness: process gone (no heartbeat) -> not ready, closed, key revoked, 
 
 test('an unreachable target leaves the record as it is (unknown, never cleared)', async () => {
   const m = autoReady();
-  const r1 = await m.a.start({ machine: 'm1' });
+  const r1 = await m.a.start({ machine: 'm1', account: 'acc1' });
   m.offline.add('m1');
   const s = await m.a.status();
   assert.equal(s.body.sessionId, r1.body.sessionId);
@@ -274,7 +305,7 @@ test('an unreachable target leaves the record as it is (unknown, never cleared)'
 
 test('stale-epoch handshake is refused', async () => {
   const m = autoReady();
-  await m.a.start({ machine: 'm1' });
+  await m.a.start({ machine: 'm1', account: 'acc1' });
   const h = m.hostOf('m1');
   const k = readKeyFile(h);
   assert.equal(h.ready(credOf(h, k.key), { epoch: k.epoch - 1, keyId: k.keyId }).status, 409);
@@ -282,7 +313,7 @@ test('stale-epoch handshake is refused', async () => {
 
 test('revoking the Assistant key in pairing ends the Assistant session', async () => {
   const m = autoReady();
-  await m.a.start({ machine: 'm1' });
+  await m.a.start({ machine: 'm1', account: 'acc1' });
   const h = m.hostOf('m1');
   const k = readKeyFile(h);
   assert.equal(h.pairing.revoke(k.keyId), true);
@@ -297,7 +328,7 @@ test('an unreadable devices.json on the target refuses start and mints nothing',
   const file = path.join(d, 'devices.json');
   fs.writeFileSync(file, '{not json');
   const m = mk({ pairingFor: () => createPairing({ file, log: quiet }) });
-  const r = await m.a.start({ machine: 'm1' });
+  const r = await m.a.start({ machine: 'm1', account: 'acc1' });
   assert.deepEqual([r.status, r.body.error], [503, 'assistant_storage_failed']);
   assert.equal(m.calls.probe.length + m.calls.launch.length, 0);
   assert.ok(!fs.existsSync(m.hostOf('m1').keyFile));
@@ -306,7 +337,7 @@ test('an unreadable devices.json on the target refuses start and mints nothing',
 
 test('an Assistant key is never a device credential, never listed, and its revoke keeps the follow token', async () => {
   const m = autoReady();
-  await m.a.start({ machine: 'm1' });
+  await m.a.start({ machine: 'm1', account: 'acc1' });
   const h = m.hostOf('m1');
   const k = readKeyFile(h);
   assert.equal(h.pairing.verifyKey(k.key), null);
@@ -354,6 +385,8 @@ function fakeClaude(init) {
   fs.writeFileSync(path.join(d, 'claude'), `#!/bin/sh\necho '${JSON.stringify(init)}'\nsleep 5\n`, { mode: 0o755 });
   return d;
 }
+// The probe runs through the real bin/hypermux-claude; its claude is the fake (HYPERMUX_CLAUDE_BIN, the launcher's seam).
+const fakeClaudeEnv = (init) => { const d = fakeClaude(init); return { PATH: `${d}:${process.env.PATH}`, HYPERMUX_CLAUDE_BIN: path.join(d, 'claude') }; };
 async function fakeBridgeTcp() {
   const log = [];
   const srv = http.createServer((req, res) => {
@@ -389,9 +422,9 @@ function req(base, method, p, token, body) {
 }
 
 test('server: open mode start -> 409 assistant_needs_auth', async () => {
-  const s = await bootServer({ env: { PATH: `${fakeClaude(INIT_OK)}:${process.env.PATH}`, PUSH_ENABLED: '0' } });
+  const s = await bootServer({ env: { ...fakeClaudeEnv(INIT_OK), PUSH_ENABLED: '0' } });
   try {
-    const r = await req(s.base, 'POST', '/api/assistant/start', null, { machine: 'default' });
+    const r = await req(s.base, 'POST', '/api/assistant/start', null, { machine: 'default', account: 'default' });
     assert.deepEqual([r.status, r.body && r.body.error], [409, 'assistant_needs_auth']);
   } finally { await s.stop(); }
 });
@@ -399,10 +432,10 @@ test('server: open mode start -> 409 assistant_needs_auth', async () => {
 test('server: an extra tool in the real init event refuses start (500 assistant_config_rejected), nothing launched', async () => {
   const br = await fakeBridgeTcp();
   const TOKEN = 'p54-server-token';
-  const s = await bootServer({ env: { PATH: `${fakeClaude({ ...INIT_OK, tools: [...INIT_OK.tools, 'Bash'] })}:${process.env.PATH}`, SERVER_TOKEN: TOKEN, CMUX_MACHINE_URL: br.url, CMUX_MACHINE_SECRET: 'p54-secret', PUSH_ENABLED: '0' } });
+  const s = await bootServer({ env: { ...fakeClaudeEnv({ ...INIT_OK, tools: [...INIT_OK.tools, 'Bash'] }), SERVER_TOKEN: TOKEN, CMUX_MACHINE_URL: br.url, CMUX_MACHINE_SECRET: 'p54-secret', PUSH_ENABLED: '0' } });
   br.serverPort = s.port;
   try {
-    const r = await req(s.base, 'POST', '/api/assistant/start', TOKEN, { machine: 'default' });
+    const r = await req(s.base, 'POST', '/api/assistant/start', TOKEN, { machine: 'default', account: 'default' });
     assert.deepEqual([r.status, r.body && r.body.error, r.body && r.body.reason], [500, 'assistant_config_rejected', 'tools']);
     assert.equal(br.log.filter((l) => l.url === '/cmux/new-workspace').length, 0);
   } finally { await s.stop(); br.close(); }
@@ -411,10 +444,10 @@ test('server: an extra tool in the real init event refuses start (500 assistant_
 test('server: start requires auth, launches one workspace, read key gets only reads; mutations 403 read_only', async () => {
   const br = await fakeBridgeTcp();
   const TOKEN = 'p54-server-token';
-  const s = await bootServer({ env: { PATH: `${fakeClaude(INIT_OK)}:${process.env.PATH}`, SERVER_TOKEN: TOKEN, CMUX_MACHINE_URL: br.url, CMUX_MACHINE_SECRET: 'p54-secret', PUSH_ENABLED: '0' } });
+  const s = await bootServer({ env: { ...fakeClaudeEnv(INIT_OK), SERVER_TOKEN: TOKEN, CMUX_MACHINE_URL: br.url, CMUX_MACHINE_SECRET: 'p54-secret', PUSH_ENABLED: '0' } });
   br.serverPort = s.port;
   try {
-    assert.equal((await req(s.base, 'POST', '/api/assistant/start', null, { machine: 'default' })).status, 401);
+    assert.equal((await req(s.base, 'POST', '/api/assistant/start', null, { machine: 'default', account: 'default' })).status, 401);
     // the host route is the daemon's only: a client credential does not open it
     assert.equal((await req(s.base, 'POST', '/api/assistant/host', TOKEN, { op: 'prepare', epoch: 1 })).status, 403);
     const keyFile = path.join(s.cwd, '.hyprmux', 'assistant', 'key');
@@ -429,7 +462,7 @@ test('server: start requires auth, launches one workspace, read key gets only re
       }
       return k;
     })();
-    const [r1, r2] = await Promise.all([req(s.base, 'POST', '/api/assistant/start', TOKEN, { machine: 'default' }), req(s.base, 'POST', '/api/assistant/start', TOKEN, { machine: 'default' })]);
+    const [r1, r2] = await Promise.all([req(s.base, 'POST', '/api/assistant/start', TOKEN, { machine: 'default', account: 'default' }), req(s.base, 'POST', '/api/assistant/start', TOKEN, { machine: 'default', account: 'default' })]);
     const k = await hs;
     assert.equal(r1.status, 200, JSON.stringify(r1.body));
     assert.equal(r1.body.sessionId, 'default:SURF-9');
@@ -437,7 +470,7 @@ test('server: start requires auth, launches one workspace, read key gets only re
     assert.equal(br.log.filter((l) => l.url === '/cmux/new-workspace').length, 1);
     const launched = JSON.parse(br.log.find((l) => l.url === '/cmux/new-workspace').body);
     assert.ok(!launched.command.includes(TOKEN));
-    assert.ok(launched.command.startsWith('claude --tools'));
+    assert.ok(launched.command.startsWith(`${A.LAUNCH_ENV_PREFIX}${A.launcherPath()} a -- --tools`));
     for (const p of ['/api/cmux/send', '/api/cmux/choose', '/api/cmux/new-workspace', '/api/cmux/focus-pane']) {
       const r = await req(s.base, 'POST', p, k.key, { machine: 'default' });
       assert.deepEqual([r.status, r.body && r.body.error], [403, 'read_only'], p);

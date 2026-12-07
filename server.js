@@ -640,6 +640,7 @@ const assistantHost = assistantLib.createAssistantHost({
   api: { get socket() { return SERVER_SOCKET || ''; }, get url() { return `http://127.0.0.1:${assistApiPort}`; } },
   runtime: process.execPath,
   probeInit: assistantLib.probeInitWith(require('child_process').spawn),
+  accounts: require('./lib/accounts').createAccounts(),   // names only: the launcher reads the token itself
 });
 // The selecting side (this server is the one the app pairs with): the record, the lock, the epoch.
 // Every key op goes to the target Mac through its Bridge daemon (POST /cmux/assistant), which forwards

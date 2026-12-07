@@ -1,7 +1,9 @@
 {
-  "comment": "p54 V-4 pinned Assistant launch (specs R-8). The only argv the Bridge runs; {MCP_CONFIG}, {SETTINGS} and {CLAUDE_MD} are filled with absolute paths. --tools \"\" removes every built-in tool; --strict-mcp-config loads only hmx-assist; --setting-sources \"\" ignores user/project/local settings. settings.json sets disableAllHooks: built-in plugin hooks (a SessionStart hook) still run with --setting-sources \"\", and --bare is not used because it drops OAuth/keychain auth. assistant/CLAUDE.md is passed with --append-system-prompt-file, never left to cwd discovery (not guaranteed with --setting-sources \"\"). Built-in and org-managed plugins still load, so 'allow' checks the model-reachable surface: tools and mcpServers exact, no hook event; plugin names are recorded on the Assistant record, never a refusal.",
+  "comment": "p54 V-4 pinned Assistant launch (specs R-8). The only argv the Bridge runs. It goes through the same account launcher as every Claude session the Bridge starts: {LAUNCHER} = <pkg>/bin/hypermux-claude, {ACCOUNT} = the account the start request names ('default' = the Mac's own login 'a', or a Keychain account), then '--' and the claude flags; the launcher reads the token itself, never argv. {MCP_CONFIG}, {SETTINGS} and {CLAUDE_MD} are absolute paths. --tools \"\" removes every built-in tool; --strict-mcp-config loads only hmx-assist; --setting-sources \"\" ignores user/project/local settings. settings.json sets disableAllHooks: built-in plugin hooks (a SessionStart hook) still run with --setting-sources \"\"; --bare is not used because it drops OAuth/keychain auth. assistant/CLAUDE.md is passed with --append-system-prompt-file, never left to cwd discovery. Built-in and org-managed plugins still load, so 'allow' checks the model-reachable surface: tools and mcpServers exact, no hook event; plugin names are recorded, never a refusal.",
   "argv": [
-    "claude",
+    "{LAUNCHER}",
+    "{ACCOUNT}",
+    "--",
     "--tools",
     "",
     "--strict-mcp-config",
