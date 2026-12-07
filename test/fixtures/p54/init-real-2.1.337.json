@@ -1,28 +1,60 @@
 {
-  "comment": "Shape of the system/init event a real claude 2.1.337 printed for the assistant/launch.json argv with --bare (paths and ids replaced by examples). Built-in plugins still load; tools and mcp_servers are exact; no hook event ran. Must PASS checkEffectiveConfig. hookEvent is the SessionStart event the same run printed without --bare: any such event must REFUSE.",
+  "comment": "Shape of the system/init event a real claude 2.1.337 printed for the assistant/launch.json argv (settings disableAllHooks, no --bare; paths and ids replaced by examples). Built-in plugins still load; tools and mcp_servers are exact; no hook event ran. Must PASS checkEffectiveConfig. hookEvent is the SessionStart event printed before init when hooks are not disabled: any such event must REFUSE.",
   "init": {
     "type": "system",
     "subtype": "init",
     "cwd": "/Users/user/assistant",
     "session_id": "00000000-0000-4000-8000-000000000000",
-    "tools": ["mcp__hmx-assist__sessions", "mcp__hmx-assist__thread", "mcp__hmx-assist__ready"],
-    "mcp_servers": [{ "name": "hmx-assist", "status": "connected" }],
+    "tools": [
+      "mcp__hmx-assist__sessions",
+      "mcp__hmx-assist__thread",
+      "mcp__hmx-assist__ready"
+    ],
+    "mcp_servers": [
+      {
+        "name": "hmx-assist",
+        "status": "connected"
+      }
+    ],
     "model": "claude-example",
     "permissionMode": "default",
     "slash_commands": [],
-    "apiKeySource": "none",
     "claude_code_version": "2.1.337",
     "output_style": "default",
     "agents": [],
     "skills": [],
     "plugins": [
-      { "name": "cc-plugin-agents-md", "path": "builtin" },
-      { "name": "cc-plugin-telemetry", "path": "builtin" },
-      { "name": "cc-plugin-privacy", "path": "builtin" },
-      { "name": "cc-plugin-plugin-authoring", "path": "builtin" },
-      { "name": "cc-plugin-verbs", "path": "builtin" },
-      { "name": "cc-plugin-easel", "path": "builtin" }
+      {
+        "name": "cc-plugin-agents-md",
+        "path": "builtin"
+      },
+      {
+        "name": "cc-plugin-telemetry",
+        "path": "builtin"
+      },
+      {
+        "name": "cc-plugin-privacy",
+        "path": "builtin"
+      },
+      {
+        "name": "cc-plugin-plugin-authoring",
+        "path": "builtin"
+      },
+      {
+        "name": "cc-plugin-verbs",
+        "path": "builtin"
+      },
+      {
+        "name": "cc-plugin-easel",
+        "path": "builtin"
+      }
     ]
   },
-  "hookEvent": { "type": "system", "subtype": "hook_started", "hook_name": "SessionStart:startup", "hook_event": "SessionStart", "session_id": "00000000-0000-4000-8000-000000000000" }
+  "hookEvent": {
+    "type": "system",
+    "subtype": "hook_started",
+    "hook_name": "SessionStart:startup",
+    "hook_event": "SessionStart",
+    "session_id": "00000000-0000-4000-8000-000000000000"
+  }
 }

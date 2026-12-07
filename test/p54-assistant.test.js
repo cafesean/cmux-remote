@@ -79,10 +79,13 @@ test('host ops: the literal objects the selecting server sends pass hostBody unc
   for (const b of [{ op: 'send', epoch: 1 }, { op: 'prepare' }, { op: 'prepare', epoch: -1 }, null]) assert.equal(A.hostBody(b), null);
 });
 
-test('pinned launch: --bare, no built-in tools, only hmx-assist, no hooks; argv carries no secret', () => {
-  const argv = A.launchArgv({ mcpConfig: '/x/mcp.json', settings: '/x/settings.json' });
+test('pinned launch: no --bare, no built-in tools, only hmx-assist, hooks off, CLAUDE.md by flag; argv carries no secret', () => {
+  const argv = A.launchArgv({ mcpConfig: '/x/mcp.json', settings: '/x/settings.json', claudeMd: '/x/CLAUDE.md' });
   assert.equal(argv[0], 'claude');
-  assert.equal(argv[1], '--bare');
+  assert.ok(!argv.includes('--bare'), '--bare drops OAuth/keychain auth');
+  assert.equal(argv[argv.indexOf('--append-system-prompt-file') + 1], '/x/CLAUDE.md');
+  assert.equal(argv[argv.indexOf('--settings') + 1], '/x/settings.json');
+  assert.ok(argv.every((a) => !/\{[A-Z_]+\}/.test(a)), 'every placeholder filled');
   assert.ok(!argv.includes('-p'), 'print mode is the probe\'s only, never in the pinned argv');
   assert.equal(A.LAUNCH.allow.plugins, undefined, 'plugins are recorded, not allow-listed');
   assert.equal(argv[argv.indexOf('--tools') + 1], '');
@@ -128,7 +131,10 @@ test('start with the real init shape: 200, plugins recorded on the start record 
   assert.equal(r.status, 200);
   assert.deepEqual(r.body.plugins, REAL_PLUGINS);
   assert.equal(m.calls.launch.length, 1);
-  assert.ok(m.calls.launch[0].command.startsWith('claude --bare --tools'));
+  assert.ok(m.calls.launch[0].command.startsWith('claude --tools'));
+  assert.ok(m.calls.launch[0].command.includes(`--append-system-prompt-file ${path.join(A.PKG_DIR, 'CLAUDE.md')}`));
+  assert.ok(fs.existsSync(path.join(A.PKG_DIR, 'CLAUDE.md')));
+  assert.ok(!fs.existsSync(path.join(m.hostOf('m1').dir, 'CLAUDE.md')), 'no cwd copy: one source, no double load');
   assert.deepEqual(JSON.parse(fs.readFileSync(m.a.selFile, 'utf8')).plugins, REAL_PLUGINS);
   assert.deepEqual((await m.a.status()).body.plugins, REAL_PLUGINS);
   assert.deepEqual((await m.a.stop()).body.plugins, [], 'stop clears the record');
@@ -155,19 +161,14 @@ test('probeInitWith returns the first system/init line of the real child, print 
   assert.match(fs.readFileSync(argsFile, 'utf8'), /-p --output-format stream-json --verbose --include-hook-events/);
 });
 
-for (const [when, script] of [
-  ['before init', (hook, init) => `echo '${hook}'\necho '${init}'`],
-  ['just after init', (hook, init) => `echo '${init}'\necho '${hook}'`],
-]) {
-  test(`probeInitWith reports a hook event ${when}; the check refuses it`, async () => {
-    const d = tmp();
-    const bin = path.join(d, 'claude');
-    fs.writeFileSync(bin, `#!/bin/sh\n${script(JSON.stringify(REAL.hookEvent), JSON.stringify(REAL.init))}\nsleep 5\n`, { mode: 0o755 });
-    const init = await A.probeInitWith(spawn)({ argv: [bin], cwd: d, timeoutMs: 3000 });
-    assert.deepEqual(init.hook_events, ['SessionStart:startup']);
-    assert.deepEqual(A.checkEffectiveConfig(init), { ok: false, reason: 'hooks' });
-  });
-}
+test('probeInitWith reports hook events printed before init (real order); the check refuses it', async () => {
+  const d = tmp();
+  const bin = path.join(d, 'claude');
+  fs.writeFileSync(bin, `#!/bin/sh\necho '${JSON.stringify(REAL.hookEvent)}'\necho '${JSON.stringify(REAL.init)}'\nsleep 5\n`, { mode: 0o755 });
+  const init = await A.probeInitWith(spawn)({ argv: [bin], cwd: d, timeoutMs: 3000 });
+  assert.deepEqual(init.hook_events, ['SessionStart:startup']);
+  assert.deepEqual(A.checkEffectiveConfig(init), { ok: false, reason: 'hooks' });
+});
 
 test('start refuses in open mode with 409 assistant_needs_auth', async () => {
   const m = mk({ deps: { serverToken: () => '' } });
@@ -436,7 +437,7 @@ test('server: start requires auth, launches one workspace, read key gets only re
     assert.equal(br.log.filter((l) => l.url === '/cmux/new-workspace').length, 1);
     const launched = JSON.parse(br.log.find((l) => l.url === '/cmux/new-workspace').body);
     assert.ok(!launched.command.includes(TOKEN));
-    assert.ok(launched.command.startsWith('claude --bare --tools'));
+    assert.ok(launched.command.startsWith('claude --tools'));
     for (const p of ['/api/cmux/send', '/api/cmux/choose', '/api/cmux/new-workspace', '/api/cmux/focus-pane']) {
       const r = await req(s.base, 'POST', p, k.key, { machine: 'default' });
       assert.deepEqual([r.status, r.body && r.body.error], [403, 'read_only'], p);

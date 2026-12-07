@@ -1,8 +1,7 @@
 {
-  "comment": "p54 V-4 pinned Assistant launch (specs R-8). The only argv the Bridge runs; {MCP_CONFIG} and {SETTINGS} are filled with absolute paths. --bare skips settings/plugin hooks, LSP, plugin sync and CLAUDE.md auto-discovery; --tools \"\" removes every built-in tool; --strict-mcp-config loads only hmx-assist; --setting-sources \"\" ignores user/project/local settings. Built-in and org-managed plugins still load under --bare, so 'allow' checks the model-reachable surface: tools and mcpServers must match exactly and no hook may run; plugin names are recorded on the Assistant record, never a refusal.",
+  "comment": "p54 V-4 pinned Assistant launch (specs R-8). The only argv the Bridge runs; {MCP_CONFIG}, {SETTINGS} and {CLAUDE_MD} are filled with absolute paths. --tools \"\" removes every built-in tool; --strict-mcp-config loads only hmx-assist; --setting-sources \"\" ignores user/project/local settings. settings.json sets disableAllHooks: built-in plugin hooks (a SessionStart hook) still run with --setting-sources \"\", and --bare is not used because it drops OAuth/keychain auth. assistant/CLAUDE.md is passed with --append-system-prompt-file, never left to cwd discovery (not guaranteed with --setting-sources \"\"). Built-in and org-managed plugins still load, so 'allow' checks the model-reachable surface: tools and mcpServers exact, no hook event; plugin names are recorded on the Assistant record, never a refusal.",
   "argv": [
     "claude",
-    "--bare",
     "--tools",
     "",
     "--strict-mcp-config",
@@ -12,6 +11,8 @@
     "{SETTINGS}",
     "--setting-sources",
     "",
+    "--append-system-prompt-file",
+    "{CLAUDE_MD}",
     "--allowedTools",
     "mcp__hmx-assist__sessions,mcp__hmx-assist__thread,mcp__hmx-assist__ready"
   ],
