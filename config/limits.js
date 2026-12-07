@@ -23,7 +23,7 @@ const LIMITS = Object.freeze({
     readyMs: 45000,               // assistantReadyMs: start waits this long for the init probe + hmx-assist ready handshake, else 504 assistant_not_ready
     heartbeatMs: 15000,           // assistantHeartbeatMs: hmx-assist heartbeats this often; no heartbeat for 2x = not ready (closed, key revoked)
     keyTtlMs: 300000,             // assistantKeyTtlMs: read key lifetime; renewed only by a current-epoch heartbeat, so an orphaned key dies by itself
-    threadLimitMax: 20,           // assistantThreadLimit: messages one thread read returns into the Assistant's context (story V-4 step 3)
+    threadPageSize: 20,           // assistantThreadPageSize: messages per hmx-assist thread page; older messages stay reachable with before=<cursor>
     apiTimeoutMs: 10000,          // assistantApiTimeoutMs: one hmx-assist read settles by then (Bun: a unix read can otherwise stay pending forever)
   }),
   sessionsProxy: Object.freeze({

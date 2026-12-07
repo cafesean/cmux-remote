@@ -1,10 +1,10 @@
 'use strict';
 // p54 V-4 (Build A): the read-only Assistant session + hmx-assist read tools.
-// Unit: lib/assistant.js on a REAL lib/pairing.js (the read key is a pairing credential kind), with the
-// init probe faked by fixture events; assistant/hmx-assist.js over a UNIX socket.
-// Integration: a REAL server.js child (test/helpers/server-boot.js) with a test-owned fake bridge and a
-// fake `claude` on PATH that prints an init event; the hmx-assist handshake is driven with the key the
-// server wrote to its 0600 file.
+// Unit: the selecting side (createAssistant) talks to one target-Mac host per machine
+// (createAssistantHost on its own REAL lib/pairing.js) through the literal host-op objects the Bridge
+// daemon forwards; the init probe is faked by fixture events. hmx-assist runs over a UNIX socket.
+// Integration: REAL server.js + REAL bridge.js children: selecting server -> daemon /cmux/assistant ->
+// the daemon's own loopback server /api/assistant/host; a fake `claude` on PATH prints the init event.
 const { test, after } = require('node:test');
 const assert = require('node:assert/strict');
 const fs = require('fs');
@@ -15,6 +15,8 @@ const { spawn } = require('child_process');
 const A = require('../lib/assistant');
 const H = require('../assistant/hmx-assist');
 const { bootServer } = require('./helpers/server-boot');
+const { bootBridge } = require('./helpers/bridge-child');
+const { writeFakeCmux } = require('./helpers/fake-cmux');
 const { createPairing } = require('../lib/pairing');
 
 const dirs = [];
@@ -27,23 +29,32 @@ const quiet = { error() {}, log() {}, warn() {} };
 
 function mk(over = {}) {
   let t = 1_000_000;
-  const calls = { launch: [], close: [], probe: [] };
+  const calls = { launch: [], close: [], probe: [], target: [] };
   const d = tmp();
-  const pairing = over.pairing || createPairing({ file: path.join(d, 'devices.json'), now: () => t, log: quiet });
+  const hosts = {};
+  const offline = new Set(over.offline || []);
+  const hostOf = (machine) => hosts[machine] || (hosts[machine] = (() => {
+    const pairing = (over.pairingFor && over.pairingFor(machine)) || createPairing({ file: path.join(d, machine, 'devices.json'), now: () => t, log: quiet });
+    const h = A.createAssistantHost({ dir: path.join(d, machine, 'assistant'), pairing, api: { url: 'http://127.0.0.1:1' }, runtime: '/usr/bin/env', now: () => t,
+      setTimer: over.setTimer, probeInit: async (x) => { calls.probe.push(x); return over.init !== undefined ? over.init : INIT_OK; } });
+    h.pairing = pairing;
+    return h;
+  })());
   const a = A.createAssistant({
-    dir: path.join(d, 'assistant'), pairing, serverToken: () => 'tok', api: { url: 'http://127.0.0.1:1' }, runtime: '/usr/bin/env', now: () => t,
-    probeInit: async (x) => { calls.probe.push(x); return over.init !== undefined ? over.init : INIT_OK; },
-    launch: async (x) => { calls.launch.push(x); if (over.onLaunch) over.onLaunch(a); return { workspace: 'workspace:' + calls.launch.length, surface: 'S' + calls.launch.length }; },
+    dir: path.join(d, 'selecting'), serverToken: () => 'tok', now: () => t,
+    // the wire: what the selecting server sends is what the host reads (JSON round trip, like the daemon hop)
+    target: async (machine, body) => { calls.target.push({ machine, body }); if (offline.has(machine)) throw new Error('offline'); return hostOf(machine).handle(JSON.parse(JSON.stringify(body))); },
+    launch: async (x) => { calls.launch.push(x); if (over.onLaunch) over.onLaunch(hostOf(x.machine)); return { workspace: 'workspace:' + calls.launch.length, surface: 'S' + calls.launch.length }; },
     close: async (x) => { calls.close.push(x); },
     ...over.deps,
   });
-  return { a, pairing, calls, tick: (ms) => { t += ms; }, now: () => t };
+  return { a, hostOf, offline, calls, tick: (ms) => { t += ms; } };
 }
-const readKeyFile = (a) => JSON.parse(fs.readFileSync(a.keyFile, 'utf8'));
-const credOf = (a, secret) => a.presentedKey({ headers: { authorization: `Bearer ${secret}` } }, new URL('http://x/'));
+const readKeyFile = (h) => JSON.parse(fs.readFileSync(h.keyFile, 'utf8'));
+const credOf = (h, secret) => h.presentedKey({ headers: { authorization: `Bearer ${secret}` } }, new URL('http://x/'));
 // The literal body hmx-assist sends to /api/assistant/ready (app<->Bridge shape rule: assert the other side's shape).
-const handshakeAs = (a) => { const r = readKeyFile(a); return a.ready(credOf(a, r.key), { epoch: r.epoch, keyId: r.keyId }); };
-const autoReady = (over = {}) => mk({ ...over, onLaunch: (x) => setImmediate(() => handshakeAs(x)) });
+const handshakeAs = (h) => { const r = readKeyFile(h); return h.ready(credOf(h, r.key), { epoch: r.epoch, keyId: r.keyId }); };
+const autoReady = (over = {}) => mk({ ...over, onLaunch: (h) => setImmediate(() => handshakeAs(h)) });
 
 test('hmx-assist exposes only sessions, thread, ready (no propose/send/choose)', () => {
   assert.deepEqual(H.TOOLS.map((t) => t.name).sort(), ['ready', 'sessions', 'thread']);
@@ -55,7 +66,14 @@ test('read key passes only the session reads and its heartbeat', () => {
   assert.equal(A.readAllowed('GET', '/api/sessions/m1:S1/thread'), true);
   assert.equal(A.readAllowed('POST', '/api/assistant/ready'), true);
   for (const [m, p] of [['POST', '/api/cmux/send'], ['POST', '/api/cmux/choose'], ['POST', '/api/cmux/new-workspace'], ['POST', '/api/cmux/focus-pane'],
-    ['POST', '/api/assistant/start'], ['GET', '/api/sessions/x/attachment/1'], ['POST', '/api/sessions'], ['GET', '/api/cmux/tree']]) assert.equal(A.readAllowed(m, p), false, p);
+    ['POST', '/api/assistant/start'], ['POST', '/api/assistant/host'], ['GET', '/api/sessions/x/attachment/1'], ['POST', '/api/sessions'], ['GET', '/api/cmux/tree']]) assert.equal(A.readAllowed(m, p), false, p);
+});
+
+test('host ops: the literal objects the selecting server sends pass hostBody unchanged; anything else is refused', () => {
+  const lit = [{ op: 'prepare', epoch: 2 }, { op: 'wait', epoch: 2, keyId: 'k1', timeoutMs: 1000 }, { op: 'status', epoch: 2, keyId: 'k1' }, { op: 'retire', epoch: 3, keyId: 'k1' }, { op: 'retire', epoch: 3 }];
+  for (const b of lit) assert.deepEqual(A.hostBody(b), b);
+  assert.equal(A.hostBody({ op: 'wait', epoch: 1, keyId: 'k', timeoutMs: A.LIMITS.readyMs * 10 }).timeoutMs, A.LIMITS.readyMs);
+  for (const b of [{ op: 'send', epoch: 1 }, { op: 'prepare' }, { op: 'prepare', epoch: -1 }, null]) assert.equal(A.hostBody(b), null);
 });
 
 test('pinned launch: no built-in tools, only hmx-assist, no hooks/plugins; argv carries no secret', () => {
@@ -69,7 +87,7 @@ test('pinned launch: no built-in tools, only hmx-assist, no hooks/plugins; argv 
   assert.equal(settings.disableAllHooks, true);
 });
 
-// R-8 through the real entry: start runs the probe and refuses on the init event it reports.
+// R-8 through the real entry: start -> prepare on the target runs the probe and refuses on its init event.
 for (const [name, init, reason] of [
   ['extra tool', { ...INIT_OK, tools: [...INIT_OK.tools, 'Bash'] }, 'tools'],
   ['inherited hook', { ...INIT_OK, hooks: ['Stop'] }, 'hooks'],
@@ -85,17 +103,19 @@ for (const [name, init, reason] of [
     assert.deepEqual([r.status, r.body.error, r.body.reason], [500, 'assistant_config_rejected', reason]);
     assert.equal(m.calls.launch.length, 0);
     assert.equal(m.calls.probe.length, 1);
-    assert.ok(!fs.existsSync(m.a.keyFile));
-    assert.ok(!fs.readFileSync(path.join(path.dirname(m.a.dir), 'devices.json'), 'utf8').includes('"assistant"'));
+    assert.ok(!fs.existsSync(m.hostOf('m1').keyFile));
   });
 }
 
 test('the probe runs with the probe flag in its MCP env; the launch config has no probe flag', async () => {
   let probeEnv = null;
-  const m = autoReady({ deps: { probeInit: async () => { probeEnv = JSON.parse(fs.readFileSync(m.a.mcpFile, 'utf8')).mcpServers['hmx-assist'].env; return INIT_OK; } } });
-  assert.equal((await m.a.start({ machine: 'm1' })).status, 200);
+  // read the probe env from inside the probe
+  const m2 = autoReady({ init: undefined });
+  const h2 = m2.hostOf('m1');
+  m2.calls.probe.push = function (x) { probeEnv = JSON.parse(fs.readFileSync(h2.mcpFile, 'utf8')).mcpServers['hmx-assist'].env; return Array.prototype.push.call(this, x); };
+  assert.equal((await m2.a.start({ machine: 'm1' })).status, 200);
   assert.equal(probeEnv.HMX_ASSIST_PROBE, '1');
-  assert.equal(JSON.parse(fs.readFileSync(m.a.mcpFile, 'utf8')).mcpServers['hmx-assist'].env.HMX_ASSIST_PROBE, undefined);
+  assert.equal(JSON.parse(fs.readFileSync(h2.mcpFile, 'utf8')).mcpServers['hmx-assist'].env.HMX_ASSIST_PROBE, undefined);
 });
 
 test('probeInitWith returns the first system/init line of the real child, print mode added', async () => {
@@ -109,62 +129,82 @@ test('probeInitWith returns the first system/init line of the real child, print 
 });
 
 test('start refuses in open mode with 409 assistant_needs_auth', async () => {
-  const { a, calls } = mk({ deps: { serverToken: () => '' } });
-  const r = await a.start({ machine: 'm1' });
+  const m = mk({ deps: { serverToken: () => '' } });
+  const r = await m.a.start({ machine: 'm1' });
   assert.deepEqual([r.status, r.body.error], [409, 'assistant_needs_auth']);
-  assert.equal(calls.launch.length + calls.probe.length, 0);
+  assert.equal(m.calls.target.length, 0);
 });
 
-test('concurrent starts return the same sessionId and launch one workspace; key file 0600; no SERVER_TOKEN anywhere', async () => {
-  const { a, calls } = autoReady();
-  const [r1, r2] = await Promise.all([a.start({ machine: 'm1' }), a.start({ machine: 'm1' })]);
+test('concurrent starts return the same sessionId and launch one workspace; key file 0600 on the target; no SERVER_TOKEN anywhere', async () => {
+  const m = autoReady();
+  const [r1, r2] = await Promise.all([m.a.start({ machine: 'm1' }), m.a.start({ machine: 'm1' })]);
   assert.equal(r1.status, 200);
   assert.equal(r1.body.sessionId, 'm1:S1');
   assert.equal(r2.body.sessionId, r1.body.sessionId);
   assert.equal(r2.body.epoch, r1.body.epoch);
-  assert.equal(calls.launch.length, 1);
-  assert.equal(fs.statSync(a.keyFile).mode & 0o777, 0o600);
-  assert.ok(!calls.launch[0].command.includes('tok'));
-  for (const f of fs.readdirSync(a.dir)) assert.ok(!fs.readFileSync(path.join(a.dir, f), 'utf8').includes('"tok"'), f);
-  const mcp = JSON.parse(fs.readFileSync(a.mcpFile, 'utf8'));
+  assert.equal(m.calls.launch.length, 1);
+  const h = m.hostOf('m1');
+  assert.equal(fs.statSync(h.keyFile).mode & 0o777, 0o600);
+  assert.ok(!m.calls.launch[0].command.includes('tok'));
+  for (const dir of [h.dir, m.a.dir]) for (const f of fs.readdirSync(dir)) assert.ok(!fs.readFileSync(path.join(dir, f), 'utf8').includes('"tok"'), f);
+  assert.ok(!fs.existsSync(path.join(m.a.dir, 'key')), 'the selecting server never holds a key');
+  const mcp = JSON.parse(fs.readFileSync(h.mcpFile, 'utf8'));
   assert.deepEqual(Object.keys(mcp.mcpServers), ['hmx-assist']);
   assert.ok(!('SERVER_TOKEN' in mcp.mcpServers['hmx-assist'].env));
+  // the literal sequence the target saw
+  assert.deepEqual(m.calls.target.map((c) => c.body.op), ['prepare', 'wait', 'status']);
 });
 
 test('startup timeout -> 504 assistant_not_ready, workspace closed, key revoked, lock released', async () => {
   let waitedMs = null;
+  const m = mk({ setTimer: (fn, ms) => { waitedMs = ms; return setTimeout(fn, 5); } });
   let r0 = null;
-  const m = mk({ deps: { setTimer: (fn, ms) => { waitedMs = ms; return setTimeout(fn, 5); } }, onLaunch: (x) => { r0 = readKeyFile(x); } });
+  m.calls.launch.push = function (x) { r0 = readKeyFile(m.hostOf('m1')); return Array.prototype.push.call(this, x); };
   const r = await m.a.start({ machine: 'm1' });
-  assert.ok(waitedMs > 0 && waitedMs <= A.LIMITS.readyMs);
   assert.deepEqual([r.status, r.body.error], [504, 'assistant_not_ready']);
+  assert.ok(waitedMs > 0 && waitedMs <= A.LIMITS.readyMs);
   assert.equal(m.calls.close.length, 1);
-  assert.equal(credOf(m.a, r0.key), null);
+  assert.equal(credOf(m.hostOf('m1'), r0.key), null);
   assert.ok(!fs.existsSync(path.join(m.a.dir, 'lock')));
-  assert.ok(!fs.existsSync(m.a.keyFile));
+  assert.ok(!fs.existsSync(m.hostOf('m1').keyFile));
 });
 
-test('Mac change bumps epoch and revokes the old key; old-epoch renewal refused; offline old Mac revoked on reconnect', async () => {
-  const m = autoReady({ deps: { offline: (id) => id === 'm1' } });
+test('Mac change bumps epoch; the old Mac retires its key; offline old Mac keeps pendingRevoke, applied on reconnect, its API then refuses', async () => {
+  const m = autoReady();
   const r1 = await m.a.start({ machine: 'm1' });
-  const k1 = readKeyFile(m.a);
+  const h1 = m.hostOf('m1');
+  const k1 = readKeyFile(h1);
+  m.offline.add('m1');
   const r2 = await m.a.start({ machine: 'm2' });
+  assert.equal(r2.status, 200);
   assert.equal(r2.body.epoch, r1.body.epoch + 1);
-  assert.equal(credOf(m.a, k1.key), null);
-  assert.equal(m.pairing.renewAssistant(k1.keyId, k1.epoch, A.LIMITS.keyTtlMs), false);
   assert.ok(JSON.parse(fs.readFileSync(m.a.selFile, 'utf8')).pendingRevoke);
-  assert.equal(m.a.reconnected('m1'), true);
+  m.offline.delete('m1');
+  await m.a.status();   // m1 reachable again: the held revoke is applied
+  assert.equal(JSON.parse(fs.readFileSync(m.a.selFile, 'utf8')).pendingRevoke, null);
+  assert.equal(credOf(h1, k1.key), null);
+  assert.equal(h1.pairing.renewAssistant(k1.keyId, k1.epoch, A.LIMITS.keyTtlMs), false);
+});
+
+test('online Mac change revokes the old key at once (other epoch refused by the old Mac)', async () => {
+  const m = autoReady();
+  await m.a.start({ machine: 'm1' });
+  const h1 = m.hostOf('m1');
+  const k1 = readKeyFile(h1);
+  await m.a.start({ machine: 'm2' });
+  assert.equal(credOf(h1, k1.key), null);
   assert.equal(JSON.parse(fs.readFileSync(m.a.selFile, 'utf8')).pendingRevoke, null);
 });
 
 test('key expires at TTL when nothing renews it; renewal only for the current epoch', async () => {
   const m = autoReady();
   await m.a.start({ machine: 'm1' });
-  const k = readKeyFile(m.a);
-  assert.ok(credOf(m.a, k.key));
-  assert.equal(m.pairing.renewAssistant(k.keyId, k.epoch + 1, A.LIMITS.keyTtlMs), false);
+  const h = m.hostOf('m1');
+  const k = readKeyFile(h);
+  assert.ok(credOf(h, k.key));
+  assert.equal(h.pairing.renewAssistant(k.keyId, k.epoch + 1, A.LIMITS.keyTtlMs), false);
   m.tick(A.LIMITS.keyTtlMs + 1);
-  assert.equal(credOf(m.a, k.key), null);
+  assert.equal(credOf(h, k.key), null);
 });
 
 test('readiness: process gone (no heartbeat) -> not ready, closed, key revoked, sessionId null; healthy start returns as-is', async () => {
@@ -173,54 +213,65 @@ test('readiness: process gone (no heartbeat) -> not ready, closed, key revoked, 
   const again = await m.a.start({ machine: 'm1' });
   assert.equal(again.body.epoch, r1.body.epoch);
   assert.equal(m.calls.launch.length, 1);
-  const k = readKeyFile(m.a);
+  const h = m.hostOf('m1');
+  const k = readKeyFile(h);
   m.tick(A.LIMITS.heartbeatMs * 2 + 1);
   const s = await m.a.status();
   assert.equal(s.body.sessionId, null);
   assert.equal(m.calls.close.length, 1);
-  assert.equal(credOf(m.a, k.key), null);
+  assert.equal(credOf(h, k.key), null);
+});
+
+test('an unreachable target leaves the record as it is (unknown, never cleared)', async () => {
+  const m = autoReady();
+  const r1 = await m.a.start({ machine: 'm1' });
+  m.offline.add('m1');
+  const s = await m.a.status();
+  assert.equal(s.body.sessionId, r1.body.sessionId);
 });
 
 test('stale-epoch handshake is refused', async () => {
   const m = autoReady();
   await m.a.start({ machine: 'm1' });
-  const k = readKeyFile(m.a);
-  assert.equal(m.a.ready(credOf(m.a, k.key), { epoch: k.epoch - 1, keyId: k.keyId }).status, 409);
+  const h = m.hostOf('m1');
+  const k = readKeyFile(h);
+  assert.equal(h.ready(credOf(h, k.key), { epoch: k.epoch - 1, keyId: k.keyId }).status, 409);
 });
 
 test('revoking the Assistant key in pairing ends the Assistant session', async () => {
   const m = autoReady();
   await m.a.start({ machine: 'm1' });
-  const k = readKeyFile(m.a);
-  assert.equal(m.pairing.revoke(k.keyId), true);
-  assert.equal(credOf(m.a, k.key), null);
+  const h = m.hostOf('m1');
+  const k = readKeyFile(h);
+  assert.equal(h.pairing.revoke(k.keyId), true);
+  assert.equal(credOf(h, k.key), null);
   const s = await m.a.status();
   assert.equal(s.body.sessionId, null);
   assert.equal(m.calls.close.length, 1);
 });
 
-test('an unreadable devices.json refuses start and mints nothing', async () => {
+test('an unreadable devices.json on the target refuses start and mints nothing', async () => {
   const d = tmp();
   const file = path.join(d, 'devices.json');
   fs.writeFileSync(file, '{not json');
-  const pairing = createPairing({ file, log: quiet });
-  const m = mk({ pairing });
+  const m = mk({ pairingFor: () => createPairing({ file, log: quiet }) });
   const r = await m.a.start({ machine: 'm1' });
   assert.deepEqual([r.status, r.body.error], [503, 'assistant_storage_failed']);
   assert.equal(m.calls.probe.length + m.calls.launch.length, 0);
-  assert.ok(!fs.existsSync(m.a.keyFile));
+  assert.ok(!fs.existsSync(m.hostOf('m1').keyFile));
   assert.equal(fs.readFileSync(file, 'utf8'), '{not json');
 });
 
 test('an Assistant key is never a device credential, never listed, and its revoke keeps the follow token', async () => {
   const m = autoReady();
   await m.a.start({ machine: 'm1' });
-  const k = readKeyFile(m.a);
-  assert.equal(m.pairing.verifyKey(k.key), null);
-  assert.equal(m.pairing.list().length, 0);
-  const before = m.pairing.followToken();
-  m.pairing.revoke(k.keyId);
-  assert.equal(m.pairing.followToken(), before);
+  const h = m.hostOf('m1');
+  const k = readKeyFile(h);
+  assert.equal(h.pairing.verifyKey(k.key), null);
+  assert.equal(h.pairing.list().length, 0);
+  const before = h.pairing.followToken();
+  h.pairing.revoke(k.keyId);
+  assert.equal(h.pairing.followToken(), before);
 });
 
 // ---------- hmx-assist over HMX_API_SOCKET (SERVER_SOCKET install) ----------
@@ -244,9 +295,12 @@ test('hmx-assist works over HMX_API_SOCKET and sends the read key + ready shape 
   await on({ jsonrpc: '2.0', id: 3, method: 'tools/call', params: { name: 'thread', arguments: { id: 'm1:S1', limit: 99 } } });
   await on({ jsonrpc: '2.0', id: 4, method: 'tools/call', params: { name: 'ready', arguments: {} } });
   await on({ jsonrpc: '2.0', id: 5, method: 'tools/call', params: { name: 'send', arguments: {} } });
+  await on({ jsonrpc: '2.0', id: 6, method: 'tools/call', params: { name: 'thread', arguments: { id: 'm1:S1', before: 'c-40' } } });
   srv.close();
   assert.equal(out[1].result.isError, false);
-  assert.deepEqual(seen.map((s) => `${s.m} ${s.url}`), ['GET /api/sessions', `GET /api/sessions/m1%3AS1/thread?limit=${A.LIMITS.threadLimitMax}`, 'POST /api/assistant/ready']);
+  // the thread route's own query (sessions/routes.js: ?before=&limit= -> {messages, cursor}): paging back keeps every message reachable
+  assert.deepEqual(seen.map((s) => `${s.m} ${s.url}`), ['GET /api/sessions', `GET /api/sessions/m1%3AS1/thread?limit=${A.LIMITS.threadPageSize}`, 'POST /api/assistant/ready',
+    `GET /api/sessions/m1%3AS1/thread?limit=${A.LIMITS.threadPageSize}&before=c-40`]);
   assert.ok(seen.every((s) => s.auth === `Bearer ${A.KEY_PREFIX}abc`));
   assert.deepEqual(JSON.parse(seen[2].body), { epoch: 3, keyId: 'k1' });
   assert.equal(out[4].error.code, -32602);
@@ -266,12 +320,17 @@ async function fakeBridgeTcp() {
       log.push({ url: req.url, body: b });
       res.setHeader('content-type', 'application/json');
       if (req.url === '/cmux/new-workspace') return res.end(JSON.stringify({ ok: true, workspace: 'workspace:9', id: 'SURF-9', workspaces: [] }));
+      if (req.url === '/cmux/assistant') {   // plays the daemon with the real forwarder (the bridge.js hop has its own test below)
+        return A.forwardToServer({ port: fb.serverPort }, A.hostBody(JSON.parse(b)), req.headers['x-bridge-secret'], A.HOST_RELAY_MS)
+          .then((r) => { res.statusCode = r.status; res.end(JSON.stringify(r.body)); });
+      }
       if (req.url.startsWith('/cmux/sessions')) return res.end(JSON.stringify({ sessions: [] }));
       res.end(JSON.stringify({ ok: true }));
     });
   });
   await new Promise((r) => srv.listen(0, '127.0.0.1', r));
-  return { log, url: `http://127.0.0.1:${srv.address().port}`, close: () => srv.close() };
+  const fb = { log, url: `http://127.0.0.1:${srv.address().port}`, close: () => srv.close(), serverPort: 0 };
+  return fb;
 }
 function req(base, method, p, token, body) {
   return new Promise((resolve, reject) => {
@@ -299,6 +358,7 @@ test('server: an extra tool in the real init event refuses start (500 assistant_
   const br = await fakeBridgeTcp();
   const TOKEN = 'p54-server-token';
   const s = await bootServer({ env: { PATH: `${fakeClaude({ ...INIT_OK, tools: [...INIT_OK.tools, 'Bash'] })}:${process.env.PATH}`, SERVER_TOKEN: TOKEN, CMUX_MACHINE_URL: br.url, CMUX_MACHINE_SECRET: 'p54-secret', PUSH_ENABLED: '0' } });
+  br.serverPort = s.port;
   try {
     const r = await req(s.base, 'POST', '/api/assistant/start', TOKEN, { machine: 'default' });
     assert.deepEqual([r.status, r.body && r.body.error, r.body && r.body.reason], [500, 'assistant_config_rejected', 'tools']);
@@ -310,8 +370,11 @@ test('server: start requires auth, launches one workspace, read key gets only re
   const br = await fakeBridgeTcp();
   const TOKEN = 'p54-server-token';
   const s = await bootServer({ env: { PATH: `${fakeClaude(INIT_OK)}:${process.env.PATH}`, SERVER_TOKEN: TOKEN, CMUX_MACHINE_URL: br.url, CMUX_MACHINE_SECRET: 'p54-secret', PUSH_ENABLED: '0' } });
+  br.serverPort = s.port;
   try {
     assert.equal((await req(s.base, 'POST', '/api/assistant/start', null, { machine: 'default' })).status, 401);
+    // the host route is the daemon's only: a client credential does not open it
+    assert.equal((await req(s.base, 'POST', '/api/assistant/host', TOKEN, { op: 'prepare', epoch: 1 })).status, 403);
     const keyFile = path.join(s.cwd, '.hyprmux', 'assistant', 'key');
     // play hmx-assist: handshake once the workspace was launched
     const hs = (async () => {
@@ -344,4 +407,28 @@ test('server: start requires auth, launches one workspace, read key gets only re
       assert.ok(!fs.readFileSync(path.join(s.cwd, '.hyprmux', 'assistant', f), 'utf8').includes(TOKEN), f);
     }
   } finally { await s.stop(); br.close(); }
+});
+
+test('bridge.js hop: POST /cmux/assistant forwards the literal host op + its BRIDGE_SECRET to its own loopback server', async () => {
+  const seen = [];
+  const srv = http.createServer((q, res) => {
+    let b = ''; q.on('data', (c) => { b += c; });
+    q.on('end', () => { seen.push({ url: q.url, secret: q.headers['x-bridge-secret'], body: JSON.parse(b) }); res.setHeader('content-type', 'application/json'); res.end(JSON.stringify({ alive: true })); });
+  });
+  await new Promise((r) => srv.listen(0, '127.0.0.1', r));
+  const fake = writeFakeCmux(tmp());
+  const b = await bootBridge({ env: { CMUX_BIN: fake.file, BRIDGE_SECRET: 'p54-bridge-secret', PORT: String(srv.address().port) } });
+  try {
+    const lit = { op: 'status', epoch: 4, keyId: 'k9' };   // what lib/assistant.js createAssistant sends
+    const r = await new Promise((resolve, reject) => {
+      const data = Buffer.from(JSON.stringify(lit));
+      const u = new URL(b.base + '/cmux/assistant');
+      const q = http.request({ method: 'POST', hostname: u.hostname, port: u.port, path: u.pathname, headers: { 'x-bridge-secret': 'p54-bridge-secret', 'content-type': 'application/json', 'content-length': data.length } }, (res) => {
+        let s = ''; res.on('data', (c) => { s += c; }); res.on('end', () => resolve({ status: res.statusCode, body: JSON.parse(s) }));
+      });
+      q.on('error', reject); q.end(data);
+    });
+    assert.deepEqual(r, { status: 200, body: { alive: true } });
+    assert.deepEqual(seen, [{ url: '/api/assistant/host', secret: 'p54-bridge-secret', body: lit }]);
+  } finally { await b.stop(); srv.close(); }
 });

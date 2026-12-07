@@ -1602,6 +1602,24 @@ async function cmuxStartDirs(req, res, u) {
   send(res, 200, { current: current.path, currentSource: current.source, dirs });
 }
 
+// p54 V-4: POST /cmux/assistant { op, epoch, keyId?, timeoutMs? } — a key op for this Mac's Assistant, sent
+// by the selecting server. Forwarded unchanged (lib/assistant.js hostBody) to this Mac's own loopback
+// server (POST /api/assistant/host), the only writer of pairing state; this daemon holds no key.
+function cmuxAssistant(req, res) {
+  const assistantLib = require('./lib/assistant');
+  cmuxReadBody(req, async (b) => {
+    const body = assistantLib.hostBody(b);
+    if (!body) return send(res, 400, { error: 'bad_request' });
+    // Bun: the caller may be gone with no 'close'. (req.destroyed is already true here: its body was read.)
+    const gone = () => res.destroyed || !!(res.socket && res.socket.destroyed);
+    if (gone()) return;
+    const where = process.env.SERVER_SOCKET ? { socket: process.env.SERVER_SOCKET } : { port: Number(process.env.PORT || 8080) };
+    const r = await assistantLib.forwardToServer(where, body, SECRET, assistantLib.HOST_RELAY_MS, (abort) => res.on('close', abort));
+    if (!r || gone()) return;
+    send(res, r.status, r.body || { error: 'assistant_host_failed' });
+  });
+}
+
 // POST /cmux/new-workspace { cwd?, command? } — create a whole new workspace.
 function cmuxNewWorkspace(req, res) {
   cmuxReadBody(req, (b) => {
@@ -3245,6 +3263,7 @@ function dispatchCmux(req, res, u) {
   if (req.method === 'POST' && p === '/cmux/new-surface') return cmuxNewSurface(req, res);
   if (req.method === 'GET' && p === '/cmux/start-dirs') return cmuxStartDirs(req, res, u);
   if (req.method === 'POST' && p === '/cmux/new-workspace') return cmuxNewWorkspace(req, res);
+  if (req.method === 'POST' && p === '/cmux/assistant') return cmuxAssistant(req, res);
   if (req.method === 'POST' && p === '/cmux/close-tab') return cmuxCloseTab(req, res);
   if (p === '/cmux/orphans' || p === '/cmux/orphans/close') return cmuxOrphans(req, res, p);
   if (req.method === 'POST' && p === '/cmux/rename-workspace') return cmuxRenameWorkspace(req, res);

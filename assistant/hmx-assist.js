@@ -13,8 +13,8 @@ const LIMITS = ALL.assistant;
 const TOOLS = [
   { name: 'sessions', description: 'List every session on every paired Mac: id, title, Mac, status, and whether it needs the person.',
     inputSchema: { type: 'object', properties: {}, additionalProperties: false } },
-  { name: 'thread', description: `Read the last messages of one session (limit up to ${LIMITS.threadLimitMax}).`,
-    inputSchema: { type: 'object', properties: { id: { type: 'string' }, limit: { type: 'integer', minimum: 1, maximum: LIMITS.threadLimitMax } }, required: ['id'], additionalProperties: false } },
+  { name: 'thread', description: `Read one page of a session's messages, newest first page (up to ${LIMITS.threadPageSize} per page). To read further back, call again with before = the cursor the last page returned; a null cursor means the start of the thread.`,
+    inputSchema: { type: 'object', properties: { id: { type: 'string' }, limit: { type: 'integer', minimum: 1, maximum: LIMITS.threadPageSize }, before: { type: 'string' } }, required: ['id'], additionalProperties: false } },
   { name: 'ready', description: 'Report whether this Assistant is connected to HyprMux.',
     inputSchema: { type: 'object', properties: {}, additionalProperties: false } },
 ];
@@ -69,8 +69,10 @@ async function callTool(env, name, args) {
   if (name === 'sessions') return apiCall(env, 'GET', '/api/sessions');
   if (name === 'thread') {
     if (typeof a.id !== 'string' || !a.id) return { status: 400, body: { error: 'bad_id' } };
-    const limit = Math.max(1, Math.min(LIMITS.threadLimitMax, Number.isInteger(a.limit) ? a.limit : LIMITS.threadLimitMax));
-    return apiCall(env, 'GET', `/api/sessions/${encodeURIComponent(a.id)}/thread?limit=${limit}`);
+    const limit = Math.max(1, Math.min(LIMITS.threadPageSize, Number.isInteger(a.limit) ? a.limit : LIMITS.threadPageSize));
+    const q = new URLSearchParams({ limit: String(limit) });
+    if (typeof a.before === 'string' && a.before) q.set('before', a.before);   // page back: every message stays reachable
+    return apiCall(env, 'GET', `/api/sessions/${encodeURIComponent(a.id)}/thread?${q.toString()}`);
   }
   if (name === 'ready') return handshake(env);
   return null;

@@ -633,15 +633,28 @@ function accountsRelay(req, res, u, p) {
 // device key: handleAssistantKey below lets it reach only the session reads; everything else 403 read_only.
 let assistApiPort = PORT;
 const assistantLib = require('./lib/assistant');
-const assistant = assistantLib.createAssistant({
-  dir: path.join(require('os').homedir(), '.hyprmux', 'assistant'),
-  serverToken: () => SERVER_TOKEN,
+const assistDir = path.join(require('os').homedir(), '.hyprmux', 'assistant');
+// This Mac's side: the single writer of the read key (pairing), the init probe and the heartbeat.
+const assistantHost = assistantLib.createAssistantHost({
+  dir: assistDir, pairing,
   api: { get socket() { return SERVER_SOCKET || ''; }, get url() { return `http://127.0.0.1:${assistApiPort}`; } },
   runtime: process.execPath,
-  log: (l) => console.log(l),
-  offline: (id) => !findMachine(id),
-  pairing,
   probeInit: assistantLib.probeInitWith(require('child_process').spawn),
+});
+// The selecting side (this server is the one the app pairs with): the record, the lock, the epoch.
+// Every key op goes to the target Mac through its Bridge daemon (POST /cmux/assistant), which forwards
+// it to that Mac's own loopback server (POST /api/assistant/host), this server included.
+const assistant = assistantLib.createAssistant({
+  dir: assistDir,
+  serverToken: () => SERVER_TOKEN,
+  log: (l) => console.log(l),
+  target: async (machine, body) => {
+    const m = findMachine(machine);
+    if (!m) throw new Error('no_machine');
+    const r = await bridge(m, '/cmux/assistant', { method: 'POST', headers: { 'content-type': 'application/json' },
+      body: JSON.stringify(body), timeout: assistantLib.HOST_RELAY_MS });
+    return { status: r.status, body: await r.json().catch(() => null) };
+  },
   launch: async ({ machine, cwd, command }) => {
     const m = findMachine(machine);
     if (!m) throw new Error('no_machine');
@@ -658,15 +671,26 @@ const assistant = assistantLib.createAssistant({
       body: JSON.stringify({ workspace, force: true }), timeout: 20000 });
   },
 });
+// POST /api/assistant/host: only this Mac's own Bridge daemon, which presents its BRIDGE_SECRET over
+// loopback (or the 0700 server socket). Not a client route: no SERVER_TOKEN or device key opens it.
+function handleAssistantHost(req, res) {
+  const sec = req.headers['x-bridge-secret'] || '';
+  const ours = !!sec && MACHINES.some((m) => m.secret && safeEqual(sec, m.secret));
+  if (req.method !== 'POST' || !ours || !(SERVER_SOCKET || pairing.localOnly(req))) return sendJson(res, 403, { error: 'forbidden' });
+  return readBody(req, (b) => {
+    assistantHost.handle(b).then((r) => { if (!res.destroyed && !(res.socket && res.socket.destroyed)) sendResult(res, r); },   // req.destroyed is true once its body is read
+      () => sendJson(res, 500, { error: 'assistant_failed' }));
+  });
+}
 const sendResult = (res, r) => sendJson(res, r.status, r.body);
 
 async function handleAssistantKey(req, res, u) {
   const p = u.pathname;
-  const cred = assistant.presentedKey(req, u);
+  const cred = assistantHost.presentedKey(req, u);
   if (!cred) return sendJson(res, 401, { error: 'unauthorized' });
   if (!assistantLib.readAllowed(req.method, p)) return sendJson(res, 403, { error: 'read_only' });
   req.cmuxRes = res;
-  if (p === '/api/assistant/ready') return readBody(req, (b) => sendResult(res, assistant.ready(cred, b || {})));
+  if (p === '/api/assistant/ready') return readBody(req, (b) => sendResult(res, assistantHost.ready(cred, b || {})));
   const qm = u.searchParams.get('machine');
   if (qm) await ensureMachine(qm).catch(() => {});
   if (await sessionsProxy.handle(req, res, u)) return;
@@ -682,7 +706,8 @@ async function handleApi(req, res, u) {
   // code is the credential), so it is dispatched before the SERVER_TOKEN gate and checks for itself.
   if (p.startsWith('/api/pair/')) return pairing.handle(req, res, u);
   // p54 V-4: an Assistant read key is handled on its own path (never falls through to authed()).
-  if (p.startsWith('/api/') && assistant.presentsAssistantKey(req, u)) return handleAssistantKey(req, res, u);
+  if (p === '/api/assistant/host') return handleAssistantHost(req, res);
+  if (p.startsWith('/api/') && assistantHost.presentsAssistantKey(req, u)) return handleAssistantKey(req, res, u);
   if (!authed(req, u)) return sendJson(res, 401, { error: 'unauthorized' });
   req.cmuxRes = res;   // lib/read-body.js answers 500 through it if a body handler throws
   // BUG2: GET/query routes carry ?machine=; same bridge-machineId learning as readBody does for bodies.
