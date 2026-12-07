@@ -18,6 +18,17 @@ const LIMITS = Object.freeze({
     // and entries of transcripts no pane joined in the last build are dropped. 0 = off.
     rowCacheMax: 256,
   }),
+  // p54 V-4: the read-only Assistant session (lib/assistant.js, assistant/hmx-assist.js).
+  assistant: Object.freeze({
+    readyMs: 45000,               // LIMITS row assistantReadyMs: start waits this long for the hmx-assist ready handshake, else 504 assistant_not_ready
+    heartbeatMs: 15000,           // LIMITS row assistantHeartbeatMs: hmx-assist heartbeats this often; a heartbeat older than 2x is not ready
+    keyTtlMs: 300000,             // LIMITS row assistantKeyTtlMs: read key lifetime; renewed only by the selecting server for the current epoch
+    readyPollMs: 250,             // start re-checks the ready handshake this often while waiting
+    threadLimitMax: 20,           // hmx-assist thread --limit cap (story V-4 step 3)
+    apiTimeoutMs: 10000,          // hmx-assist gives up on one Bridge API read after this
+    claudeVersionMin: '2.0.0',    // pinned launch (R-8): lowest claude version the allowlist was checked against
+    claudeVersionMaxMajor: 2,     // pinned launch (R-8): a claude major above this fails closed
+  }),
   sessionsProxy: Object.freeze({
     listStaleRaceMs: 4000,        // HMX21-04: with a last good list, a live list read slower than this answers that list (stale) and finishes behind it
   }),

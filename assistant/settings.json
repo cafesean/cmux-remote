@@ -1,0 +1,10 @@
+{
+  "permissions": {
+    "allow": ["mcp__hmx-assist__sessions", "mcp__hmx-assist__thread", "mcp__hmx-assist__ready"],
+    "deny": ["Bash", "Edit", "Write", "MultiEdit", "NotebookEdit", "WebFetch", "WebSearch", "Read", "Glob", "Grep", "Task", "Agent"],
+    "defaultMode": "dontAsk"
+  },
+  "hooks": {},
+  "enabledPlugins": {},
+  "disableAllHooks": true
+}

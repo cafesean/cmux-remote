@@ -1,0 +1,19 @@
+{
+  "comment": "p54 V-4 pinned Assistant launch (specs R-8). The only argv the Bridge runs; {MCP_CONFIG} and {SETTINGS} are filled with absolute paths. --tools \"\" removes every built-in tool; --strict-mcp-config loads only hmx-assist; --setting-sources \"\" ignores user/project/local settings, hooks and plugins.",
+  "argv": [
+    "claude",
+    "--tools", "",
+    "--strict-mcp-config",
+    "--mcp-config", "{MCP_CONFIG}",
+    "--settings", "{SETTINGS}",
+    "--setting-sources", "",
+    "--allowedTools", "mcp__hmx-assist__sessions,mcp__hmx-assist__thread,mcp__hmx-assist__ready"
+  ],
+  "allow": {
+    "tools": ["mcp__hmx-assist__sessions", "mcp__hmx-assist__thread", "mcp__hmx-assist__ready"],
+    "mcpServers": ["hmx-assist"],
+    "hooks": [],
+    "plugins": [],
+    "settingSources": []
+  }
+}
