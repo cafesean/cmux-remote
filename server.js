@@ -640,9 +640,8 @@ const assistant = assistantLib.createAssistant({
   runtime: process.execPath,
   log: (l) => console.log(l),
   offline: (id) => !findMachine(id),
-  claudeVersion: () => new Promise((resolve) => {
-    require('child_process').execFile('claude', ['--version'], { timeout: assistantLib.LIMITS.apiTimeoutMs }, (err, out) => resolve(err ? '' : String(out || '')));
-  }),
+  pairing,
+  probeInit: assistantLib.probeInitWith(require('child_process').spawn),
   launch: async ({ machine, cwd, command }) => {
     const m = findMachine(machine);
     if (!m) throw new Error('no_machine');

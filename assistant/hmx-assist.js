@@ -114,6 +114,7 @@ function main() {
     }
   });
   process.stdin.on('end', () => process.exit(0));   // dies with its Claude process
+  if (env.HMX_ASSIST_PROBE === '1') return;   // the start-time config probe: no handshake, never counted as ready
   handshake(env);
   setInterval(() => handshake(env), LIMITS.heartbeatMs).unref();
 }
