@@ -33,6 +33,10 @@ One terminal, agent or browser surface on one machine.
   the key (`x-agents-lead-94` -> `x-agents-lead`) and read `<dir>/<line>.md` only when it says `line: <line>`; then
   only its `lead` / `lane` apply (no `taskName`, `spawnedBy`, `continues`: those describe the line, not this holder).
   A line file read under its own name never sends its `from:` / `continues:`.
+- `parent`, `line`: strings, optional (p53, same conditions). `parent` = frontmatter `parent:` (name rule, never the
+  row's own name), sent as read, nothing derived. Add `parent: <name>` to a session's task file to nest it under that
+  session (or line) in the outline. A row resolved through its LINE file gets that file's `parent:` (it describes the
+  line) and `line` = the line name, so a `parent:` can name a line. `spawnedBy` / `lead` / `lane` are still sent.
 - `title`: string. The session title shown in the list and the thread header. Chosen by priority
   (sessions/titles.js): transcript custom-title, tmux session name, `<workspace title> <surface ref>`,
   the tab title only when it is not a process/wrapper/shell/prompt title (`cswap`, `zsh`, `user@host:~`).

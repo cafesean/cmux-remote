@@ -288,7 +288,7 @@ final class MenuController: NSObject, NSApplicationDelegate, NSMenuDelegate, NSW
   func chooseTasksFolder() {
     let panel = NSOpenPanel()
     panel.title = "Session Tasks Folder"
-    panel.message = "The folder of this Mac's session task files, for the session outline."
+    panel.message = "The folder of this Mac's session task files, for the session outline. Add `parent: <name>` to a session's task file to nest it under that session (or line) in the outline."
     panel.prompt = "Use Folder"
     panel.canChooseDirectories = true
     panel.canChooseFiles = false

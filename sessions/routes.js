@@ -637,7 +637,7 @@ function createSessionRoutes(deps) {
     send(res, 200, { ...snap.body, snapshotAt: snap.at, snapshotAge: age, ...(age > LIMITS.listSnapshotMaxAgeMs ? { stale: true } : {}) });
   }
 
-  // p45 S2 / D16 (+k176 lead / lane): stamp taskName / spawnedBy / continues from deps.lineage (lib/tasks.js lineage). At most one
+  // p45 S2 / D16 (+k176 lead / lane, +p53 parent / line): stamp taskName / spawnedBy / continues from deps.lineage (lib/tasks.js lineage). At most one
   // call outstanding (a build while one is out skips enrichment); a call that does not settle within
   // lineageMs is abandoned (signal.aborted, so its late results never write the reader's cache) and the
   // build publishes without fields. The slot frees when the underlying call settles. Never throws.
@@ -670,6 +670,10 @@ function createSessionRoutes(deps) {
       if (!v.viaLine && typeof v.continues === 'string') r.session.continues = v.continues;
       if (typeof v.lead === 'string') r.session.lead = v.lead;
       if (typeof v.lane === 'string') r.session.lane = v.lane;
+      // p53 S1: the declared parent as read; a line-resolved row also names its line (the key minus one trailing
+      // -N, the same rule lib/tasks.js lineage() resolved it by), so a parent can name a line.
+      if (typeof v.parent === 'string') r.session.parent = v.parent;
+      if (v.viaLine) r.session.line = name.replace(/-\d+$/, '');
     }
   }
 
