@@ -42,11 +42,30 @@ public struct BundleOfRecord {
   /// True when this process is not the installed copy: its executable lives outside the installed bundle (the old
   /// app was moved away), or the installed bundle on disk is another version (replaced in place). Installed bundle
   /// unreadable = false (mid-copy, or a dev build with no installed copy: wait, never hand over to nothing).
+  /// B30-01: installed bundle present but this process's executable path unreadable = true. An update that renames
+  /// the running bundle aside and deletes it (same version re-installed) leaves this process on a deleted executable
+  /// whose path proc_pidpath no longer returns; SMAppService calls from it fail, so only the installed copy can heal.
   public func selfIsStale() -> Bool {
     guard let onDisk = installedVersion() else { return false }
     if BundleSwap.replaced(running: runningVersion, onDisk: onDisk) { return true }
-    guard let exe = selfExecutable() else { return false }
+    guard let exe = selfExecutable() else { return true }
     return !Self.isInside(exe, installedPath)
+  }
+}
+
+extension BundleOfRecord {
+  /// `/usr/bin/open` arguments that ask the installed bundle to restart every agent from itself. A LaunchServices
+  /// launch: the reconcile runs outside the caller's job and process group, so it survives the caller's exit.
+  public static func reconcileOpenArguments(bundlePath: String) -> [String] {
+    ["-g", "-n", bundlePath, "--args", reconcileArgument]
+  }
+
+  /// B30-01: after an update install, the `/usr/bin/open` runs (in order) the menu app issues before it quits: the
+  /// reconcile hand-over (agents restart from the new bundle even if the menu job's process group dies with it),
+  /// then the new menu app (`-n`: a new instance, not a re-activation of this quitting one; the reconcile one-shot
+  /// exits and never shows the menu).
+  public static func relaunchOpenArguments(bundlePath: String) -> [[String]] {
+    [reconcileOpenArguments(bundlePath: bundlePath), ["-n", bundlePath]]
   }
 }
 

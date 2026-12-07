@@ -5,6 +5,9 @@ import Foundation
 public enum BridgeLimits {
   /// Seconds between core-pass re-registers of the required agents while the last register / reregister failed.
   public static let healRetrySeconds: TimeInterval = 30
+  /// B30-01: consecutive failed core-pass heals after which core hands over to the installed bundle (`--reconcile`)
+  /// instead of another unregister/register from itself (a core on a deleted bundle can never register).
+  public static let healMaxFailures = 3
   /// Seconds between core-pass OIDC discovery attempts while the token endpoint is unknown (offline boot).
   public static let discoverRetrySeconds: TimeInterval = 60
   /// Seconds between core-pass session builds while the install key cannot be read from the Keychain.
@@ -25,8 +28,6 @@ public enum BridgeLimits {
   public static let updateDownloadTimeoutSeconds: TimeInterval = 300
   /// Seconds hdiutil may take to attach the downloaded DMG.
   public static let updateMountTimeoutSeconds: TimeInterval = 60
-  /// Seconds the relaunch helper waits for this process to quit before opening the new bundle.
-  public static let updateRelaunchDelaySeconds: TimeInterval = 1
   /// Seconds one lsregister run (-dump, -u, -f) may take before it is abandoned (HMX23-05; logged, never fatal).
   public static let lsregisterTimeoutSeconds: TimeInterval = 60
 

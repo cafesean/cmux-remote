@@ -48,11 +48,19 @@ let bundleRecord = BundleOfRecord.live(runningVersion: bundleVersion)
 
 /// Ask the installed bundle to restart every agent from itself (LaunchServices launch: outside this job's process
 /// group, so it survives the core restart it performs).
-func handOverToInstalled() {
+func handOverToInstalled() { runOpen(BundleOfRecord.reconcileOpenArguments(bundlePath: bundleRecord.installedPath)) }
+
+func runOpen(_ args: [String]) {
   let p = Process()
   p.executableURL = URL(fileURLWithPath: "/usr/bin/open")
-  p.arguments = ["-g", "-n", bundleRecord.installedPath, "--args", BundleOfRecord.reconcileArgument]
+  p.arguments = args
   try? p.run()
+  p.waitUntilExit()
+}
+
+/// B30-01: the feed is compared against the newer of this process and the installed bundle on disk.
+func updateCheckCurrent() -> String {
+  UpdateCheck.current(running: bundleVersion, installed: BundleSwap.onDiskVersion(bundlePath: bundleRecord.installedPath))
 }
 
 if CommandLine.arguments.contains(BundleOfRecord.reconcileArgument) {
@@ -154,7 +162,7 @@ let statusIcon: NSImage? = {
 struct LiveAutoUpdateEnv: AutoUpdateEnv {
   func autoInstallEnabled() -> Bool { state.autoInstallOn }
   func liveSessionActive() -> Bool { ScreenStreamProbe().active() }
-  func checkFeed() -> UpdateStatus { UpdateCheck.status(UpdateCheck.fetch(), current: bundleVersion) }
+  func checkFeed() -> UpdateStatus { UpdateCheck.status(UpdateCheck.fetch(), current: updateCheckCurrent()) }
   func install(_ offer: UpdateOffer) -> Result<URL, UpdateInstallError> {
     let running = Bundle.main.bundleURL
     let dest = URL(fileURLWithPath: "/Applications").appendingPathComponent(running.lastPathComponent)
@@ -909,7 +917,7 @@ final class MenuController: NSObject, NSApplicationDelegate, NSMenuDelegate, NSW
     updateText = "Checking for updates…"
     refreshSettings()
     DispatchQueue.global().async { [weak self] in
-      let st = UpdateCheck.status(UpdateCheck.fetch(), current: bundleVersion)
+      let st = UpdateCheck.status(UpdateCheck.fetch(), current: updateCheckCurrent())
       DispatchQueue.main.async { self?.showUpdateResult(st) }
     }
   }
@@ -939,8 +947,8 @@ final class MenuController: NSObject, NSApplicationDelegate, NSMenuDelegate, NSW
     a.runModal()
   }
 
-  /// Download + verify + swap off the main thread; on success relaunch the new bundle (its menu app restarts the
-  /// agents; core sees the replaced bundle and exits so launchd starts the new one). Failure = nothing replaced.
+  /// Download + verify + swap off the main thread; on success relaunch the new bundle (its `--reconcile` restarts
+  /// every agent from it, then its menu app opens). Failure = nothing replaced.
   func installUpdate(_ offer: UpdateOffer) {
     guard !updating, updateGate.begin() else { return }
     updating = true
@@ -975,12 +983,10 @@ final class MenuController: NSObject, NSApplicationDelegate, NSMenuDelegate, NSW
     relaunch(app)
   }
 
-  /// A detached helper waits for this process to quit, then opens the new bundle.
+  /// B30-01: LaunchServices launches (outside this job's process group, so they outlive it) of the new bundle's
+  /// `--reconcile` (every agent restarted from the installed bundle) and of its menu app, then quit.
   func relaunch(_ app: URL) {
-    let p = Process()
-    p.executableURL = URL(fileURLWithPath: "/bin/sh")
-    p.arguments = ["-c", "sleep \"$0\"; /usr/bin/open \"$1\"", String(BridgeLimits.updateRelaunchDelaySeconds), app.path]
-    try? p.run()
+    for args in BundleOfRecord.relaunchOpenArguments(bundlePath: app.path) { runOpen(args) }
     NSApp.terminate(nil)
   }
   /// Troubleshooting (Option held): unregister every agent until the next launch or Restart.

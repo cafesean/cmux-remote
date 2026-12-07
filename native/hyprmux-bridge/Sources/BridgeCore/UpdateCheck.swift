@@ -53,6 +53,13 @@ public enum UpdateCheck {
     return .available(UpdateOffer(version: m.version, url: url, sha256: m.sha256))
   }
 
+  /// B30-01: the version the feed is compared against: the newer of this process's version and the installed
+  /// bundle's on-disk version, so a menu process older than the installed bundle never re-installs what is there.
+  public static func current(running: String, installed: String?) -> String {
+    guard let installed, isNewer(installed, than: running) else { return running }
+    return installed
+  }
+
   public static func parse(_ data: Data) -> UpdateManifest? { try? JSONDecoder().decode(UpdateManifest.self, from: data) }
 
   public static func evaluate(_ data: Data?, current: String) -> UpdateResult {

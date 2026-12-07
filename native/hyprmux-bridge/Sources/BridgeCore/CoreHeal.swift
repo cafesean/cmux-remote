@@ -6,6 +6,8 @@ import Foundation
 ///   bundle (`--reconcile`), never register from here (SMAppService would bind the agents to this stale copy);
 /// - otherwise re-register the required set while the last result failed, and restart any required agent that is
 ///   not running from the installed bundle (dead, or still the old copy). Never unregisters the wanted set.
+/// - B30-01: after BridgeLimits.healMaxFailures heals in a row failed, hand over to the installed bundle instead of
+///   repeating them (this process's own SMAppService calls are not working); a successful heal resets the count.
 public final class CoreHeal {
   let coordinator: AgentCoordinator
   let clock: BridgeClock
@@ -14,6 +16,8 @@ public final class CoreHeal {
   let selfAgent: BridgeAgent?
   let handover: () -> Void
   var lastAttempt: TimeInterval
+  /// Heals in a row that ended failed (reset by a successful heal or a handover).
+  public private(set) var consecutiveFailures = 0
 
   public init(coordinator: AgentCoordinator, clock: BridgeClock, logsDir: String, record: BundleOfRecord? = nil,
               selfAgent: BridgeAgent? = nil, handover: @escaping () -> Void = {}) {
@@ -51,9 +55,16 @@ public final class CoreHeal {
     let phase = coordinator.heal(restarting: off)
     let restarted = off.isEmpty ? "-" : off.map(\.rawValue).joined(separator: ".")
     if case .failed(let why) = phase {
+      consecutiveFailures += 1
       CoreLog.append("agent-heal", [("result", "failed"), ("agent", AgentCoordinator.failedAgent(why) ?? "-"),
                                     ("restarted", restarted)], logsDir: logsDir)
+      if consecutiveFailures >= BridgeLimits.healMaxFailures {
+        CoreLog.append("agent-heal", [("result", "handover"), ("failures", String(consecutiveFailures))], logsDir: logsDir)
+        consecutiveFailures = 0
+        handover()
+      }
     } else {
+      consecutiveFailures = 0
       CoreLog.append("agent-heal", [("result", "ok"), ("restarted", restarted)], logsDir: logsDir)
     }
   }
