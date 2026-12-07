@@ -26,6 +26,9 @@ after(() => { for (const d of dirs) fs.rmSync(d, { recursive: true, force: true 
 const INIT_OK = { type: 'system', subtype: 'init', claude_code_version: '2.1.0', tools: [...A.LAUNCH.allow.tools],
   mcp_servers: [{ name: 'hmx-assist', status: 'connected' }], plugins: [] };
 const quiet = { error() {}, log() {}, warn() {} };
+// The init shape a real claude 2.1.337 printed for the pinned argv (tier-2 run), example paths/ids.
+const REAL = JSON.parse(fs.readFileSync(path.join(__dirname, 'fixtures', 'p54', 'init-real-2.1.337.json'), 'utf8'));
+const REAL_PLUGINS = REAL.init.plugins.map((p) => p.name);
 
 function mk(over = {}) {
   let t = 1_000_000;
@@ -76,9 +79,12 @@ test('host ops: the literal objects the selecting server sends pass hostBody unc
   for (const b of [{ op: 'send', epoch: 1 }, { op: 'prepare' }, { op: 'prepare', epoch: -1 }, null]) assert.equal(A.hostBody(b), null);
 });
 
-test('pinned launch: no built-in tools, only hmx-assist, no hooks/plugins; argv carries no secret', () => {
+test('pinned launch: --bare, no built-in tools, only hmx-assist, no hooks; argv carries no secret', () => {
   const argv = A.launchArgv({ mcpConfig: '/x/mcp.json', settings: '/x/settings.json' });
   assert.equal(argv[0], 'claude');
+  assert.equal(argv[1], '--bare');
+  assert.ok(!argv.includes('-p'), 'print mode is the probe\'s only, never in the pinned argv');
+  assert.equal(A.LAUNCH.allow.plugins, undefined, 'plugins are recorded, not allow-listed');
   assert.equal(argv[argv.indexOf('--tools') + 1], '');
   assert.ok(argv.includes('--strict-mcp-config'));
   assert.equal(argv[argv.indexOf('--setting-sources') + 1], '');
@@ -91,7 +97,10 @@ test('pinned launch: no built-in tools, only hmx-assist, no hooks/plugins; argv 
 for (const [name, init, reason] of [
   ['extra tool', { ...INIT_OK, tools: [...INIT_OK.tools, 'Bash'] }, 'tools'],
   ['inherited hook', { ...INIT_OK, hooks: ['Stop'] }, 'hooks'],
-  ['inherited plugin', { ...INIT_OK, plugins: [{ name: 'p', path: '/p' }] }, 'plugins'],
+  ['a hook event in the probe', { ...INIT_OK, hook_events: ['SessionStart:startup'] }, 'hooks'],
+  ['real init shape + Bash', { ...REAL.init, tools: [...REAL.init.tools, 'Bash'] }, 'tools'],
+  ['real init shape + extra MCP server', { ...REAL.init, mcp_servers: [...REAL.init.mcp_servers, { name: 'extra', status: 'connected' }] }, 'mcp_servers'],
+  ['real init shape + hook event', { ...REAL.init, hook_events: ['SessionStart:startup'] }, 'hooks'],
   ['missing MCP config', { ...INIT_OK, mcp_servers: [] }, 'mcp_servers'],
   ['MCP failed to start', { ...INIT_OK, mcp_servers: [{ name: 'hmx-assist', status: 'failed' }] }, 'mcp_servers'],
   ['unsupported claude version', { ...INIT_OK, claude_code_version: '9.0.0' }, 'claude_version'],
@@ -106,6 +115,24 @@ for (const [name, init, reason] of [
     assert.ok(!fs.existsSync(m.hostOf('m1').keyFile));
   });
 }
+
+test('real init shape (6 built-in plugins, exact tools/MCP, no hook) passes; plugin names are returned', () => {
+  assert.deepEqual(A.checkEffectiveConfig(REAL.init), { ok: true, plugins: REAL_PLUGINS });
+  assert.deepEqual(A.checkEffectiveConfig({ ...REAL.init, hook_events: [] }), { ok: true, plugins: REAL_PLUGINS });
+  assert.deepEqual(A.checkEffectiveConfig({ ...REAL.init, plugins: REAL_PLUGINS }), { ok: true, plugins: REAL_PLUGINS }, 'plugins as bare names');
+});
+
+test('start with the real init shape: 200, plugins recorded on the start record and on GET status', async () => {
+  const m = autoReady({ init: REAL.init });
+  const r = await m.a.start({ machine: 'm1' });
+  assert.equal(r.status, 200);
+  assert.deepEqual(r.body.plugins, REAL_PLUGINS);
+  assert.equal(m.calls.launch.length, 1);
+  assert.ok(m.calls.launch[0].command.startsWith('claude --bare --tools'));
+  assert.deepEqual(JSON.parse(fs.readFileSync(m.a.selFile, 'utf8')).plugins, REAL_PLUGINS);
+  assert.deepEqual((await m.a.status()).body.plugins, REAL_PLUGINS);
+  assert.deepEqual((await m.a.stop()).body.plugins, [], 'stop clears the record');
+});
 
 test('the probe runs with the probe flag in its MCP env; the launch config has no probe flag', async () => {
   let probeEnv = null;
@@ -124,9 +151,23 @@ test('probeInitWith returns the first system/init line of the real child, print 
   const argsFile = path.join(d, 'args');
   fs.writeFileSync(bin, `#!/bin/sh\necho "$@" > '${argsFile}'\necho '{"type":"other"}'\necho '${JSON.stringify(INIT_OK)}'\nsleep 5\n`, { mode: 0o755 });
   const init = await A.probeInitWith(spawn)({ argv: [bin, '--tools', ''], cwd: d, timeoutMs: 3000 });
-  assert.deepEqual(init, INIT_OK);
-  assert.match(fs.readFileSync(argsFile, 'utf8'), /-p --output-format stream-json --verbose/);
+  assert.deepEqual(init, { ...INIT_OK, hook_events: [] });
+  assert.match(fs.readFileSync(argsFile, 'utf8'), /-p --output-format stream-json --verbose --include-hook-events/);
 });
+
+for (const [when, script] of [
+  ['before init', (hook, init) => `echo '${hook}'\necho '${init}'`],
+  ['just after init', (hook, init) => `echo '${init}'\necho '${hook}'`],
+]) {
+  test(`probeInitWith reports a hook event ${when}; the check refuses it`, async () => {
+    const d = tmp();
+    const bin = path.join(d, 'claude');
+    fs.writeFileSync(bin, `#!/bin/sh\n${script(JSON.stringify(REAL.hookEvent), JSON.stringify(REAL.init))}\nsleep 5\n`, { mode: 0o755 });
+    const init = await A.probeInitWith(spawn)({ argv: [bin], cwd: d, timeoutMs: 3000 });
+    assert.deepEqual(init.hook_events, ['SessionStart:startup']);
+    assert.deepEqual(A.checkEffectiveConfig(init), { ok: false, reason: 'hooks' });
+  });
+}
 
 test('start refuses in open mode with 409 assistant_needs_auth', async () => {
   const m = mk({ deps: { serverToken: () => '' } });
@@ -395,7 +436,7 @@ test('server: start requires auth, launches one workspace, read key gets only re
     assert.equal(br.log.filter((l) => l.url === '/cmux/new-workspace').length, 1);
     const launched = JSON.parse(br.log.find((l) => l.url === '/cmux/new-workspace').body);
     assert.ok(!launched.command.includes(TOKEN));
-    assert.ok(launched.command.startsWith('claude --tools'));
+    assert.ok(launched.command.startsWith('claude --bare --tools'));
     for (const p of ['/api/cmux/send', '/api/cmux/choose', '/api/cmux/new-workspace', '/api/cmux/focus-pane']) {
       const r = await req(s.base, 'POST', p, k.key, { machine: 'default' });
       assert.deepEqual([r.status, r.body && r.body.error], [403, 'read_only'], p);

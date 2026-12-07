@@ -25,6 +25,7 @@ const LIMITS = Object.freeze({
     keyTtlMs: 300000,             // assistantKeyTtlMs: read key lifetime; renewed only by a current-epoch heartbeat, so an orphaned key dies by itself
     threadPageSize: 20,           // assistantThreadPageSize: messages per hmx-assist thread page; older messages stay reachable with before=<cursor>
     apiTimeoutMs: 10000,          // assistantApiTimeoutMs: one hmx-assist read settles by then (Bun: a unix read can otherwise stay pending forever)
+    probeHookGraceMs: 500,        // assistantProbeHookGraceMs: after the probe's init event, hook events are still collected this long (any = refuse)
   }),
   sessionsProxy: Object.freeze({
     listStaleRaceMs: 4000,        // HMX21-04: with a last good list, a live list read slower than this answers that list (stale) and finishes behind it
