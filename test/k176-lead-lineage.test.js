@@ -40,6 +40,7 @@ test('lead/lane from a task file; line-file holder gets lead/lane only; guards',
     'x-remix-templates-16': { spawnedBy: 'x-chief-1125-5', lead: 'x-remix-lead' },
     'x-agents-lead-94': { lane: 'agents/lead', viaLine: true },   // from/continues of the line never apply
     'x-agents-lead': { lane: 'agents/lead' },                    // the line file under its own name: no from/continues
+    'x-plain-line-2': { viaLine: true },                          // p53: a line holder resolves with no lead/lane (row gets line)
     'x-bad-1': {},
     'x-self-lead-1': { lane: 'Agents/P14' },
   });

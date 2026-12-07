@@ -62,14 +62,17 @@ const pick = (s) => Object.fromEntries(['taskName', 'spawnedBy', 'continues', 'l
   .filter((k) => k in s).map((k) => [k, s[k]]));
 
 test('route: rows carry parent; line-resolved rows carry parent + line and no taskName', async () => {
-  const tabs = ['worker-1', 'worker-2', 'lead-a-7', 'lead-b-2', 'worker-self-1', 'worker-bad-2', 'other-9'];
-  const body = await routes(createTasks({ dir: fixture() }).lineage, tabs)();
+  const dir = fixture();
+  write(dir, 'lead-d', 'line: lead-d');                                             // line file, no fields
+  const tabs = ['worker-1', 'worker-2', 'lead-a-7', 'lead-b-2', 'lead-d-5', 'worker-self-1', 'worker-bad-2', 'other-9'];
+  const body = await routes(createTasks({ dir }).lineage, tabs)();
   const by = Object.fromEntries(body.sessions.map((s) => [s.title, pick(s)]));
   assert.deepEqual(by, {
     'worker-1': { taskName: 'worker-1', spawnedBy: 'chief-1', lane: 'team/w1', parent: 'lead-a' },
     'worker-2': { taskName: 'worker-2', spawnedBy: 'chief-1' },
     'lead-a-7': { lane: 'team/lead', parent: 'chief', line: 'lead-a' },
     'lead-b-2': { parent: 'chief', line: 'lead-b' },
+    'lead-d-5': { line: 'lead-d' },
     'worker-self-1': { taskName: 'worker-self-1', lead: 'lead-a' },
     'worker-bad-2': { taskName: 'worker-bad-2' },
     'other-9': {},
