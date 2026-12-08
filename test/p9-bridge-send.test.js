@@ -459,23 +459,30 @@ test('AC8 — no /cmux/send caller in the repo string-matches ' + GONE_CODE, () 
   assert.ok(end > start, 'cmuxSend body bounded');
   const handler = src.slice(start, end);
   assert.equal((handler.match(new RegExp(GONE_CODE, 'g')) || []).length, 0, GONE_CODE + ' is gone from cmuxSend');
-  for (const code of ['seq_changed', 'seq_unavailable', 'send_failed', 'text_command_unconfirmed', 'submit_failed_text_inserted']) {
-    assert.ok(handler.includes(code), 'cmuxSend answers ' + code);
+  // The write-phase codes come from sendIo (the self-checked send's I/O), which cmuxSend answers through.
+  const ioStart = src.indexOf('function sendIo(');
+  const io = src.slice(ioStart, src.indexOf('\nfunction sendCheckedTo(', ioStart));
+  assert.ok(ioStart > 0 && handler.includes('sendCheckedTo('), 'cmuxSend sends through sendIo');
+  for (const code of ['seq_changed', 'seq_unavailable', 'SEND_NOT_SUBMITTED']) assert.ok(handler.includes(code), 'cmuxSend answers ' + code);
+  for (const code of ['send_failed', 'text_command_unconfirmed', 'submit_failed_text_inserted']) {
+    assert.ok(io.includes(code), 'sendIo answers ' + code);
   }
 });
 
 // ---- send trace: one `send:` line per send, never the text or the surface --------------------------
 
-const TRACE_RE = /^send: target=cmux len=(\d+) pasted=(ok|err|skip) enter=(ok|err|skip) inputEmptyAfter=(yes|no|unknown) ms=\d+$/;
+const TRACE_RE = /^send: target=cmux len=(\d+) pasted=(ok|err|skip) enter=(ok|err|skip) enterTries=(\d+) inputEmptyAfter=(yes|no|unknown) ms=\d+$/;
 
-test('trace — text left on the prompt line after Enter logs inputEmptyAfter=no', async () => {
+test('trace — text that never leaves the prompt line: Enter retried, 409 send_not_submitted, inputEmptyAfter=no', async () => {
   plan({ ...OK_PLAN, 'read-screen': { screen: 'earlier output\n────────\n> ' + TEXT + '\n────────\n  ? for shortcuts\n' } });
   const r = await post({ surface: SURFACE, text: TEXT, submit: true });
-  assert.equal(r.status, 200);
+  assert.equal(r.status, 409);
+  assert.equal(r.json.error, 'send_not_submitted');
+  assert.deepEqual(sendCommands(), ['send-text', 'send-key', 'send-key', 'send-key'], 'one paste, 1 + enterRetries Enters');
   assert.equal(r.trace.length, 1, 'exactly one send line');
   const m = TRACE_RE.exec(r.trace[0]);
   assert.ok(m, r.trace[0]);
-  assert.deepEqual(m.slice(1), [String(TEXT.length), 'ok', 'ok', 'no']);
+  assert.deepEqual(m.slice(1), [String(TEXT.length), 'ok', 'ok', '3', 'no']);
   assert.ok(!r.trace[0].includes(TEXT) && !r.trace[0].includes(SURFACE), 'no text, no surface id in the line');
 });
 
@@ -483,12 +490,13 @@ test('trace — an empty prompt line after Enter logs inputEmptyAfter=yes', asyn
   plan({ ...OK_PLAN, 'read-screen': { screen: '> ' + TEXT + '\n\u23fa working\n────────\n> \n────────\n' } });
   const r = await post({ surface: SURFACE, text: TEXT, submit: true });
   assert.equal(r.status, 200);
-  assert.deepEqual(TRACE_RE.exec(r.trace[0]).slice(1), [String(TEXT.length), 'ok', 'ok', 'yes']);
+  assert.deepEqual(sendCommands(), ['send-text', 'send-key'], 'submitted first time: one Enter only');
+  assert.deepEqual(TRACE_RE.exec(r.trace[0]).slice(1), [String(TEXT.length), 'ok', 'ok', '1', 'yes']);
 });
 
 test('trace — a refused Enter logs enter=err and does not read the prompt', async () => {
   plan({ ...OK_PLAN, 'send-key': { mode: 'fail' }, 'read-screen': { screen: '> \n' } });
   const r = await post({ surface: SURFACE, text: TEXT, submit: true });
   assert.equal(r.status, 502);
-  assert.deepEqual(TRACE_RE.exec(r.trace[0]).slice(1), [String(TEXT.length), 'ok', 'err', 'unknown']);
+  assert.deepEqual(TRACE_RE.exec(r.trace[0]).slice(1), [String(TEXT.length), 'ok', 'err', '1', 'unknown']);
 });

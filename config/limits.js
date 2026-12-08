@@ -73,10 +73,12 @@ const LIMITS = Object.freeze({
   }),
   // Send trace (lib/send-trace.js): one bridge.log `send:` line per /cmux/send. Rows in LIMITS.md.
   sendTrace: Object.freeze({
-    checkDelayMs: 400,            // after Enter, wait this long before the one screen read for inputEmptyAfter
+    checkDelayMs: 400,            // after the first Enter, wait this long before reading the prompt line
     readTimeoutMs: 1500,          // that read gives up after this (inputEmptyAfter=unknown)
     tailRows: 12,                 // bottom screen rows searched for the input prompt line
     probeChars: 24,               // chars of the sent text's first line looked for on the prompt line
+    enterRetries: 2,              // extra Enters while the sent text is confirmed still on the prompt line
+    retryDelayMs: 400,            // wait after each extra Enter before re-reading the prompt line
   }),
   choice: {
     choiceScreenTailRows: 40,     // bottom grid rows the menu parser looks at
