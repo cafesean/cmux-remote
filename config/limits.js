@@ -55,6 +55,13 @@ const LIMITS = Object.freeze({
     // (the items forwarded to the screen helper since the last line: kinds and counts, never coordinates or key text).
     okLogEveryMs: 1000,
   }),
+  screenRate: Object.freeze({
+    // Remote Desktop size hysteresis (lib/screen-rate.js). After a congested resolution step down the controller
+    // holds the smaller size this long before a clean window may step it back up. Without it a link at the bitrate
+    // floor flipped the size every ~3.9 s (clean up, congested down) and input sent during each flip was refused.
+    // LIMITS.md row: congestedResHoldMs.
+    congestedResHoldMs: 15000,
+  }),
   heapSnapshot: Object.freeze({
     // HMX28-02: SIGUSR2 writes one heap snapshot (heap-<time>.heapsnapshot) into the Bridge logs dir. With this many
     // heap files already there the signal is refused (`heap-snapshot skipped reason=limit`): no disk fill. Delete

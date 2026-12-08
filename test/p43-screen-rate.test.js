@@ -3,6 +3,7 @@
 const test = require('node:test');
 const assert = require('node:assert');
 const { createRateController, RATE } = require('../lib/screen-rate');
+const HOLD_MS = require('../config/limits').LIMITS.screenRate.congestedResHoldMs;
 
 function ctl(o = {}) {
   let t = 0;
@@ -105,10 +106,11 @@ test('after congestion clears the controller returns to full resolution within N
   assert.strictEqual(rc.resSteps, 2, 'two resolution steps down');
   assert.strictEqual(rc.rate().w, 1080);
   const perStep = RATE.CLEAN_MS / RATE.TICK_MS;
+  const holdTicks = Math.ceil(HOLD_MS / RATE.TICK_MS);
   let ticks = 0;
-  while (rc.rate().w !== 1920 && ticks < perStep * 2) { clean(rc, adv, RATE.TICK_MS); ticks++; }
+  while (rc.rate().w !== 1920 && ticks < holdTicks + perStep * 2) { clean(rc, adv, RATE.TICK_MS); ticks++; }
   assert.strictEqual(rc.rate().w, 1920, 'full size back after ' + ticks + ' clean ticks');
-  assert.ok(ticks <= perStep * 2, 'within one clean window per resolution step');
+  assert.ok(ticks <= holdTicks + perStep * 2, 'after the size hold, within one clean window per resolution step');
   assert.strictEqual(rc.rate().h, 1200);
 });
 
@@ -181,4 +183,39 @@ test('k220-P0: a congested step names the signal that fired (kind, median, min, 
   b.rc.noteAckRtt(100); b.adv(RATE.TICK_MS);
   assert.deepStrictEqual(b.rc.tick().signal, { kind: 'ack+server', median: 100, min: 20, cFrac: 0, sFrac: 0.2 });
   const c = ctl(); assert.strictEqual(clean(c.rc, c.adv, 3000)[0].signal, undefined, 'a clean step carries no signal');
+});
+
+// Size flip-flop (Bridge 0.6.27 field log): at the bitrate floor the size went 1040x676 <-> 780x506 about every 3.9 s,
+// clean up then congested down, each flip an IDR, and input sent during a flip was refused. A congested resolution
+// step down now holds the smaller size for screenRate.congestedResHoldMs (config/limits.js).
+const toFloor = (rc, adv) => { for (let i = 0; i < 200 && rc.resSteps < 1; i++) congest(rc, adv); };
+
+test('size hold: the hold comes from config/limits.js and is longer than one clean window', () => {
+  assert.strictEqual(typeof HOLD_MS, 'number');
+  assert.ok(HOLD_MS > RATE.CLEAN_MS + RATE.DOWN_MIN_MS, 'longer than one clean-up + congested-down cycle');
+});
+
+test('size hold: a clean/congested alternation after a congested size step makes no size up-step within the hold', () => {
+  const { rc, adv, at } = ctl();
+  toFloor(rc, adv);
+  assert.strictEqual(rc.resSteps, 1, 'one congested size step down');
+  const small = rc.rate().w, t0 = at();
+  const ups = [];
+  while (at() - t0 < HOLD_MS - RATE.CLEAN_MS - RATE.TICK_MS) {
+    for (const s of clean(rc, adv, RATE.CLEAN_MS)) if (s.w > small) ups.push(s);
+    congest(rc, adv);
+  }
+  assert.deepStrictEqual(ups, [], 'no size up-step (no IDR flip) inside the hold');
+  assert.strictEqual(rc.rate().w, small, 'still the smaller size');
+});
+
+test('size hold: sustained clean steps the size back up once the hold ends', () => {
+  const { rc, adv } = ctl();
+  toFloor(rc, adv);
+  const small = rc.rate().w;
+  assert.ok(!clean(rc, adv, HOLD_MS - RATE.TICK_MS).some((s) => s.w > small), 'clean inside the hold: bitrate/fps may rise, size does not');
+  const up = clean(rc, adv, RATE.CLEAN_MS + RATE.TICK_MS).find((s) => s.w > small);
+  assert.ok(up, 'size restored on the first clean window after the hold');
+  assert.strictEqual(up.idr, true); assert.strictEqual(up.reason, 'clean');
+  assert.strictEqual(rc.rate().w, 1920);
 });

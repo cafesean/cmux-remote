@@ -583,3 +583,37 @@ test('k215: SILENT_MS default is 6 s (3 s stall < 6 s < the app 10 s control_bus
   assert.strictEqual(LIMITS.SILENT_MS, 6000);
   assert.ok(LIMITS.SILENT_MS > LIMITS.STALL_MS && LIMITS.SILENT_MS < 10000);
 });
+
+// Size flip-flop (Bridge 0.6.27 field log): at the bitrate floor the size flipped about every 3.9 s (clean up,
+// congested down) and input sent during a flip was refused (control=pending). After a congested size step the
+// smaller size is held for screenRate.congestedResHoldMs (config/limits.js): no size IDR, input stays on one gen.
+test('size hold: clean/congested alternation during the hold sends no size up-step; input keeps one gen', async () => {
+  const HOLD_MS = require('../config/limits').LIMITS.screenRate.congestedResHoldMs;
+  const { RATE } = require('../lib/screen-rate');
+  let t = 0;
+  const b = stubBridge();
+  const sw = createScreenWs({ serverToken: () => 'tok', authed: () => true, findMachine: () => ({ id: 'm1' }), accept: () => null, refuse: () => {}, policy: null, bridge: b.api, now: () => t, kbps: () => 1e6 });
+  const { ws, s } = await open(sw);
+  const bad = () => { t += RATE.TICK_MS; ws.msg({ t: 'stats', fps: 10, dropped: 10, decodeMsP50: 3, decodeMsP95: 5, rxKbps: 300, g2gMsP50: 80 }); return s.rateTick(); };
+  const good = () => { t += RATE.TICK_MS; ws.msg({ t: 'stats', fps: 30, dropped: 0, decodeMsP50: 3, decodeMsP95: 5, rxKbps: 300, g2gMsP50: 80 }); return s.rateTick(); };
+  for (let i = 0; i < 200 && s.state().rate.w === 1280; i++) bad();
+  const small = s.state().rate.w;
+  assert.ok(small < 1280, 'one congested size step down');
+  const resets0 = ws.texts('reset').length, t0 = t, rates0 = ws.texts('rate').length;
+  let seq = 0;
+  while (t - t0 < HOLD_MS - RATE.CLEAN_MS - RATE.TICK_MS) {
+    for (let i = 0; i < RATE.CLEAN_MS / RATE.TICK_MS; i++) good();
+    ws.msg({ t: 'mouse', seq: ++seq, type: 'move', fx: 0.5, fy: 0.5 });
+    bad();
+  }
+  await wait(20);
+  const ups = ws.texts('rate').slice(rates0).filter((r) => r.w > small);
+  assert.deepStrictEqual(ups, [], 'no size up-step inside the hold');
+  assert.strictEqual(ws.texts('reset').length, resets0, 'no new gen');
+  assert.ok(b.ops.filter((o) => o.op === 'rate').every((o) => o.gen === 1), 'every rate op on gen 1');
+  assert.ok(b.inputs.length > 0, 'input forwarded during the hold');
+  assert.ok(b.inputs.every((x) => x.gen === 1), 'every input posted on gen 1');
+  assert.strictEqual(s.state().rate.w, small);
+  s.cleanup && s.cleanup();
+  ws.close(1000);
+});
