@@ -1294,6 +1294,8 @@ function runSendCommand(args, cb, dispatched, tries) {
 }
 const runSendCommandP = (args) => new Promise((resolve) => runSendCommand(args, resolve, false, 0));
 
+const sendTrace = require('./lib/send-trace');
+const sendTraceCfg = require('./config/limits');
 const SUBMIT_SETTLE_MS = Number(process.env.CMUX_SUBMIT_SETTLE_MS ?? 150);
 // p41 D133: optional sendId (the app's D121 uuid, passed through by the server on EVERY attempt,
 // including the server's D133 queue retries). The case it closes: attempt 1 typed the text but its
@@ -1343,8 +1345,10 @@ function cmuxSend(req, res) {
       SEND_INFLIGHT.set(sidKey, new Promise((r) => { settle = r; }));
     }
     let replied = false;
+    let answeredError = null;   // send trace: the answer's error code (never its detail)
     const answer = (code, body) => {
       if (replied) return; replied = true;
+      answeredError = code >= 400 ? String((body && body.error) || 'error') : null;
       if (sidKey) {
         SEND_INFLIGHT.delete(sidKey);
         if (!(code >= 400 && code < 500) && !(body && SEND_FORGET.has(body.error))) {
@@ -1355,9 +1359,13 @@ function cmuxSend(req, res) {
       }
       send(res, code, body);
     };
-    serializeSend(surface, async () => {
+    // Send trace: one `send:` line per request (lib/send-trace.js), written after the answer and
+    // inside this surface's queue, so the next send cannot type before the prompt check reads.
+    let traceKind = 'cmux', tracePane = null;
+    const deliver = async () => {
       // A tmux-only session (p41: a detached tmux worker no cmux pane shows) is typed into with tmux.
       const tgt = tmuxCli ? null : await sessionRoutes.tmuxTarget(surface);
+      if (tgt) { traceKind = 'tmux'; tracePane = tgt; }
       if (tgt) {
         if (wants) return answer(409, { error: 'seq_unavailable' });   // no grid seq for a tmux-only pane
         const r = await require('./sessions/procs').tmuxSend(tgt, { text, submit: !!b.submit });
@@ -1375,6 +1383,7 @@ function cmuxSend(req, res) {
       // and Claude Code splits a long message into typing + a "[Pasted text]" paste (two inputs).
       const att = text && !tmuxCli ? await sessionRoutes.tmuxKeyTarget(surface) : null;
       if (att) {
+        traceKind = 'tmux-attached'; tracePane = att;
         const r = await require('./sessions/procs').tmuxSend(att, { text, submit: !!b.submit });
         return r.ok ? answer(200, { ok: true }) : answer(502, { error: r.error, detail: r.detail });
       }
@@ -1392,11 +1401,21 @@ function cmuxSend(req, res) {
         if (e) return answer(502, { error: 'submit_failed_text_inserted', detail: e.detail });
       }
       answer(200, { ok: true });
-    }).catch((e) => {
-      // An unexpected throw cannot prove where it landed, so it takes the unproved answer — the
-      // conservative direction, since the caller treats it as "check the tab", never as a retry.
-      answer(502, { error: 'text_command_unconfirmed', detail: String((e && e.message) || e).slice(0, 200) });
-    });
+    };
+    serializeSend(surface, async () => {
+      const t0 = Date.now();
+      try { await deliver(); } catch (e) {
+        // An unexpected throw cannot prove where it landed, so it takes the unproved answer — the
+        // conservative direction, since the caller treats it as "check the tab", never as a retry.
+        answer(502, { error: 'text_command_unconfirmed', detail: String((e && e.message) || e).slice(0, 200) });
+      }
+      const ms = Date.now() - t0;
+      const pane = tracePane;
+      const readScreen = pane
+        ? () => require('./sessions/procs').tmuxScreenText(pane)
+        : () => cmuxP(['read-screen', '--surface', surface], sendTraceCfg.get('sendTrace', 'readTimeoutMs'));
+      await sendTrace.traceSend({ target: traceKind, text, submit: !!b.submit, error: answeredError, ms, readScreen });
+    }).catch(() => {});
   });
 }
 

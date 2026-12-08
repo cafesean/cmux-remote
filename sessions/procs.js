@@ -700,6 +700,14 @@ async function tmuxSend(target, opts, deps) {
   return { ok: true };
 }
 
+// Send trace (lib/send-trace.js): the target pane's visible screen as plain text, one capture-pane
+// (read-only). null on any failure.
+async function tmuxScreenText(target, deps) {
+  if (!target || !target.socket || !/^%\d+$/.test(String(target.pane || ''))) return null;
+  const exec = (deps && deps.run) || ((args) => run(tmuxCli.resolveTmuxBin(process.env.TMUX_BIN || ''), args, LIMITS.tmuxTimeoutMs));
+  try { return String(await exec(['-S', target.socket, 'capture-pane', '-p', '-t', target.pane]) || ''); } catch (_) { return null; }
+}
+
 // p41 D179 (option menus did not show in the app): a tmux-only session (a cos worker no cmux pane shows)
 // had NO screen for the live-menu parser, so its permission prompt / selector never became answer buttons.
 // Its current screen as a cmux render_grid: one `display` + `capture-pane -e` (visible rows only, read-only),
@@ -725,4 +733,4 @@ async function tmuxGrid(target, deps) {
   return { seq, grid: redactGrid(grid) };
 }
 
-module.exports = { attachedSession, envOwner, surfaceOwner, screenOwner, matchScreen, gridLines, resetScreenCache, clientOwners, directAgents, underCmuxApp, tmuxNameFor, agentFor, orphanTmuxTabs, tmuxTargetFor, tmuxKeyTargetFor, tmuxSend, tmuxGrid, snapshot, findAgent, findHarness, parsePs, claudeTranscriptOf, codexTranscriptOf, defaultSockets, ownerOf, LIMITS };
+module.exports = { attachedSession, envOwner, surfaceOwner, screenOwner, matchScreen, gridLines, resetScreenCache, clientOwners, directAgents, underCmuxApp, tmuxNameFor, agentFor, orphanTmuxTabs, tmuxTargetFor, tmuxKeyTargetFor, tmuxSend, tmuxScreenText, tmuxGrid, snapshot, findAgent, findHarness, parsePs, claudeTranscriptOf, codexTranscriptOf, defaultSockets, ownerOf, LIMITS };
