@@ -1294,7 +1294,43 @@ function runSendCommand(args, cb, dispatched, tries) {
 }
 const runSendCommandP = (args) => new Promise((resolve) => runSendCommand(args, resolve, false, 0));
 
+const sendTrace = require('./lib/send-trace');
+const sendTraceCfg = require('./config/limits');
 const SUBMIT_SETTLE_MS = Number(process.env.CMUX_SUBMIT_SETTLE_MS ?? 150);
+// The I/O for one self-checked send (lib/send-trace.js sendChecked): a tmux target (tmux-only or a
+// cmux pane attached to tmux) types with paste-buffer + send-keys and reads with capture-pane; a plain
+// cmux pane with `cmux send` + `cmux send-key enter` and reads with `cmux read-screen`. Long text keeps
+// paste + a SEPARATE Enter on both.
+function sendIo(surface, tmuxTarget) {
+  if (tmuxTarget) {
+    const procs = require('./sessions/procs');
+    return {
+      typeText: (text) => procs.tmuxSend(tmuxTarget, { text, submit: false }),
+      pressEnter: () => procs.tmuxSend(tmuxTarget, { submit: true }),
+      settleMs: procs.LIMITS.tmuxSubmitSettleMs,
+      readScreen: () => procs.tmuxScreenText(tmuxTarget),
+    };
+  }
+  return {
+    typeText: async (text) => {
+      const e = await runSendCommandP(['send', '--surface', surface, '--', text]);   // argv (no shell) → no injection
+      return e ? { error: e.dispatched ? 'text_command_unconfirmed' : 'send_failed', detail: e.detail } : { ok: true };
+    },
+    pressEnter: async () => {
+      const e = await runSendCommandP(['send-key', '--surface', surface, '--', 'enter']);
+      return e ? { error: 'submit_failed_text_inserted', detail: e.detail } : { ok: true };
+    },
+    settleMs: SUBMIT_SETTLE_MS,
+    readScreen: () => cmuxP(['read-screen', '--surface', surface], sendTraceCfg.get('sendTrace', 'readTimeoutMs')),
+  };
+}
+function sendCheckedTo(surface, tmuxTarget, text, submit) {
+  const io = sendIo(surface, tmuxTarget);
+  return sendTrace.sendChecked({ text, submit, typeText: () => io.typeText(text), pressEnter: io.pressEnter, settleMs: io.settleMs, readScreen: io.readScreen });
+}
+// send_not_submitted (409): the text sat in the input box through every Enter. Remembered by sendId
+// like the unproved 502s, so a retry of the same id never pastes the text a second time.
+const SEND_NOT_SUBMITTED = 'send_not_submitted';
 // p41 D133: optional sendId (the app's D121 uuid, passed through by the server on EVERY attempt,
 // including the server's D133 queue retries). The case it closes: attempt 1 typed the text but its
 // reply was slow (load spike, 15 s relay timeout), the server retries -> without this it types twice.
@@ -1343,11 +1379,13 @@ function cmuxSend(req, res) {
       SEND_INFLIGHT.set(sidKey, new Promise((r) => { settle = r; }));
     }
     let replied = false;
+    let answeredError = null;   // send trace: the answer's error code (never its detail)
     const answer = (code, body) => {
       if (replied) return; replied = true;
+      answeredError = code >= 400 ? String((body && body.error) || 'error') : null;
       if (sidKey) {
         SEND_INFLIGHT.delete(sidKey);
-        if (!(code >= 400 && code < 500) && !(body && SEND_FORGET.has(body.error))) {
+        if ((!(code >= 400 && code < 500) || (body && body.error === SEND_NOT_SUBMITTED)) && !(body && SEND_FORGET.has(body.error))) {
           SEND_SEEN.set(sidKey, { at: Date.now(), code, body });
           pruneSendSeen();
         }
@@ -1355,13 +1393,24 @@ function cmuxSend(req, res) {
       }
       send(res, code, body);
     };
-    serializeSend(surface, async () => {
+    // Send trace: one `send:` line per request (lib/send-trace.js), written after the answer and
+    // inside this surface's queue, so the next send cannot type before the prompt check reads.
+    let traceKind = 'cmux';
+    let check = { enterTries: 0, inputEmptyAfter: 'unknown' };
+    // One self-checked send: 200, 409 send_not_submitted (text still in the box), or the 502 write errors.
+    const finish = (r) => {
+      check = { enterTries: r.enterTries, inputEmptyAfter: r.inputEmptyAfter };
+      if (r.ok) return answer(200, { ok: true });
+      if (r.error === SEND_NOT_SUBMITTED) return answer(409, { error: SEND_NOT_SUBMITTED });
+      return answer(502, { error: r.error, detail: r.detail });
+    };
+    const deliver = async () => {
       // A tmux-only session (p41: a detached tmux worker no cmux pane shows) is typed into with tmux.
       const tgt = tmuxCli ? null : await sessionRoutes.tmuxTarget(surface);
       if (tgt) {
+        traceKind = 'tmux';
         if (wants) return answer(409, { error: 'seq_unavailable' });   // no grid seq for a tmux-only pane
-        const r = await require('./sessions/procs').tmuxSend(tgt, { text, submit: !!b.submit });
-        return r.ok ? answer(200, { ok: true }) : answer(502, { error: r.error, detail: r.detail });
+        return finish(await sendCheckedTo(surface, tgt, text, !!b.submit));
       }
       if (wants) {
         const cur = await new Promise((resolve) => gridPayload(surface, resolve));
@@ -1375,28 +1424,23 @@ function cmuxSend(req, res) {
       // and Claude Code splits a long message into typing + a "[Pasted text]" paste (two inputs).
       const att = text && !tmuxCli ? await sessionRoutes.tmuxKeyTarget(surface) : null;
       if (att) {
-        const r = await require('./sessions/procs').tmuxSend(att, { text, submit: !!b.submit });
-        return r.ok ? answer(200, { ok: true }) : answer(502, { error: r.error, detail: r.detail });
+        traceKind = 'tmux-attached';
+        return finish(await sendCheckedTo(surface, att, text, !!b.submit));
       }
-      if (text) {
-        const e = await runSendCommandP(['send', '--surface', surface, '--', text]);   // argv (no shell) → no injection
-        // The one provable case, and everything else. Enter is never attempted after either.
-        if (e) return answer(502, { error: e.dispatched ? 'text_command_unconfirmed' : 'send_failed', detail: e.detail });
+      // Plain cmux pane. A failed paste (send_failed, or the unproved text_command_unconfirmed) never
+      // gets an Enter; the Enter waits out the paste-burst settle and is then self-checked.
+      return finish(await sendCheckedTo(surface, null, text, !!b.submit));
+    };
+    serializeSend(surface, async () => {
+      const t0 = Date.now();
+      try { await deliver(); } catch (e) {
+        // An unexpected throw cannot prove where it landed, so it takes the unproved answer — the
+        // conservative direction, since the caller treats it as "check the tab", never as a retry.
+        answer(502, { error: 'text_command_unconfirmed', detail: String((e && e.message) || e).slice(0, 200) });
       }
-      if (b.submit) {
-        // Enter fired right on the heels of the text lands inside the TUI's paste-burst window and
-        // is read as a newline, not a submit (a separate soft-key Enter, seconds later, works).
-        // Let the text settle first — only when there was text to settle.
-        if (text) await new Promise((r) => setTimeout(r, SUBMIT_SETTLE_MS));
-        const e = await runSendCommandP(['send-key', '--surface', surface, '--', 'enter']);
-        if (e) return answer(502, { error: 'submit_failed_text_inserted', detail: e.detail });
-      }
-      answer(200, { ok: true });
-    }).catch((e) => {
-      // An unexpected throw cannot prove where it landed, so it takes the unproved answer — the
-      // conservative direction, since the caller treats it as "check the tab", never as a retry.
-      answer(502, { error: 'text_command_unconfirmed', detail: String((e && e.message) || e).slice(0, 200) });
-    });
+      const ms = Date.now() - t0;
+      sendTrace.traceSend({ target: traceKind, text, submit: !!b.submit, error: answeredError, ms, ...check });
+    }).catch(() => {});
   });
 }
 
@@ -1418,20 +1462,11 @@ function pressKeyP(surface, key) {
 function sendTextP(surface, text, submit) {
   return new Promise((resolve) => {
     serializeSend(surface, async () => {
+      // Same self-checked send as /cmux/send (choose's free-text answers); send_not_submitted -> 502 there.
       const tgt = tmuxCli ? null : await sessionRoutes.tmuxTarget(surface);
-      if (tgt) return resolve(await require('./sessions/procs').tmuxSend(tgt, { text, submit }));
-      const att = text && !tmuxCli ? await sessionRoutes.tmuxKeyTarget(surface) : null;   // D163
-      if (att) return resolve(await require('./sessions/procs').tmuxSend(att, { text, submit }));
-      if (text) {
-        const e = await runSendCommandP(['send', '--surface', surface, '--', text]);
-        if (e) return resolve({ ok: false, error: e.dispatched ? 'text_command_unconfirmed' : 'send_failed' });
-      }
-      if (submit) {
-        if (text) await new Promise((r) => setTimeout(r, SUBMIT_SETTLE_MS));
-        const e = await runSendCommandP(['send-key', '--surface', surface, '--', 'enter']);
-        if (e) return resolve({ ok: false, error: 'submit_failed_text_inserted' });
-      }
-      resolve({ ok: true });
+      const att = !tgt && text && !tmuxCli ? await sessionRoutes.tmuxKeyTarget(surface) : null;   // D163
+      const r = await sendCheckedTo(surface, tgt || att, text, !!submit);
+      resolve(r.ok ? { ok: true } : { ok: false, error: r.error });
     }).catch(() => resolve({ ok: false, error: 'text_command_unconfirmed' }));
   });
 }

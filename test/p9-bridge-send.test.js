@@ -65,7 +65,7 @@ function finish() {
     process.stdout.write(JSON.stringify(body));
     return process.exit(0);
   }
-  if (op === 'read-screen') { process.stdout.write('a plain screen line\n'); return process.exit(0); }
+  if (op === 'read-screen') { process.stdout.write(typeof step.screen === 'string' ? step.screen : 'a plain screen line\n'); return process.exit(0); }
   // p41 S2p: the private-surface gate reads the tree; both surfaces sit in an ordinary workspace.
   if (op === 'tree') {
     const sf = (id, n) => ({ id: id, ref: 'surface:' + n, title: 't' + n, type: 'terminal', selected: n === 1, selected_in_pane: true });
@@ -139,7 +139,11 @@ function log() {
   // The bridge's boot-time `cmux --version` probe (lib/cmux-version.js) is not a surface command and
   // lands in the log at a time of its own choosing — it is no part of any send's sequence.
   // p41 S2p: nor is the private-surface gate's read-only `tree` probe, which runs before the route.
-  return raw.split('\n').filter(Boolean).map((l) => JSON.parse(l)).filter((e) => e.op !== '--version' && e.op !== 'tree');
+  // Nor is the background unread poll (`list-notifications`, the session list's own timer).
+  // Nor is the send trace's one prompt read after Enter (lib/send-trace.js: `read-screen --surface S`,
+  // no --scrollback); gridPayload's fallback read always carries --scrollback.
+  return raw.split('\n').filter(Boolean).map((l) => JSON.parse(l)).filter((e) => e.op !== '--version' && e.op !== 'tree' && e.op !== 'list-notifications')
+    .filter((e) => !(e.op === 'read-screen' && e.args.length === 3 && e.args[1] === '--surface'));
 }
 const started = () => log().filter((e) => e.phase === 'start').map((e) => e.op);
 const sendCommands = () => started().filter((o) => o === 'send-text' || o === 'send-key');
@@ -156,6 +160,9 @@ function assertNoOverlap(msg) {
   }
 }
 
+// bridge.log lines carry an ISO time prefix; the trace line is everything from `send: `.
+const sendLines = () => bridge.stdout().split('\n').map((l) => l.replace(/^\S+Z /, '')).filter((l) => l.startsWith('send: '));
+let traceSeen = null;   // send lines every answered post so far has produced (concurrent posts add up)
 async function post(body, raw) {
   const r = await fetch(bridge.base + '/cmux/send', {
     method: 'POST',
@@ -165,7 +172,17 @@ async function post(body, raw) {
   const text = await r.text();
   let json = null;
   try { json = JSON.parse(text); } catch (_) { /* keep the text */ }
-  return { status: r.status, json, text };
+  // The send trace line is written after the answer (inside the surface queue): wait for it, so its
+  // prompt read never lands in the next scenario's call log. Answers given before the queue (400, 423,
+  // 503) write no line.
+  if (traceSeen === null) traceSeen = sendLines().length;
+  let mine = null;
+  if (r.status === 200 || r.status === 409 || r.status === 502) {
+    mine = traceSeen++;
+    const until = Date.now() + 5000;
+    while (sendLines().length <= mine && Date.now() < until) await new Promise((res) => setTimeout(res, 20));
+  }
+  return { status: r.status, json, text, trace: mine === null ? [] : sendLines().slice(mine) };
 }
 
 const OK_PLAN = { grid: { mode: 'ok', seq: 7 }, 'send-text': {}, 'send-key': {} };
@@ -442,7 +459,44 @@ test('AC8 — no /cmux/send caller in the repo string-matches ' + GONE_CODE, () 
   assert.ok(end > start, 'cmuxSend body bounded');
   const handler = src.slice(start, end);
   assert.equal((handler.match(new RegExp(GONE_CODE, 'g')) || []).length, 0, GONE_CODE + ' is gone from cmuxSend');
-  for (const code of ['seq_changed', 'seq_unavailable', 'send_failed', 'text_command_unconfirmed', 'submit_failed_text_inserted']) {
-    assert.ok(handler.includes(code), 'cmuxSend answers ' + code);
+  // The write-phase codes come from sendIo (the self-checked send's I/O), which cmuxSend answers through.
+  const ioStart = src.indexOf('function sendIo(');
+  const io = src.slice(ioStart, src.indexOf('\nfunction sendCheckedTo(', ioStart));
+  assert.ok(ioStart > 0 && handler.includes('sendCheckedTo('), 'cmuxSend sends through sendIo');
+  for (const code of ['seq_changed', 'seq_unavailable', 'SEND_NOT_SUBMITTED']) assert.ok(handler.includes(code), 'cmuxSend answers ' + code);
+  for (const code of ['send_failed', 'text_command_unconfirmed', 'submit_failed_text_inserted']) {
+    assert.ok(io.includes(code), 'sendIo answers ' + code);
   }
+});
+
+// ---- send trace: one `send:` line per send, never the text or the surface --------------------------
+
+const TRACE_RE = /^send: target=cmux len=(\d+) pasted=(ok|err|skip) enter=(ok|err|skip) enterTries=(\d+) inputEmptyAfter=(yes|no|unknown) ms=\d+$/;
+
+test('trace — text that never leaves the prompt line: Enter retried, 409 send_not_submitted, inputEmptyAfter=no', async () => {
+  plan({ ...OK_PLAN, 'read-screen': { screen: 'earlier output\n────────\n> ' + TEXT + '\n────────\n  ? for shortcuts\n' } });
+  const r = await post({ surface: SURFACE, text: TEXT, submit: true });
+  assert.equal(r.status, 409);
+  assert.equal(r.json.error, 'send_not_submitted');
+  assert.deepEqual(sendCommands(), ['send-text', 'send-key', 'send-key', 'send-key'], 'one paste, 1 + enterRetries Enters');
+  assert.equal(r.trace.length, 1, 'exactly one send line');
+  const m = TRACE_RE.exec(r.trace[0]);
+  assert.ok(m, r.trace[0]);
+  assert.deepEqual(m.slice(1), [String(TEXT.length), 'ok', 'ok', '3', 'no']);
+  assert.ok(!r.trace[0].includes(TEXT) && !r.trace[0].includes(SURFACE), 'no text, no surface id in the line');
+});
+
+test('trace — an empty prompt line after Enter logs inputEmptyAfter=yes', async () => {
+  plan({ ...OK_PLAN, 'read-screen': { screen: '> ' + TEXT + '\n\u23fa working\n────────\n> \n────────\n' } });
+  const r = await post({ surface: SURFACE, text: TEXT, submit: true });
+  assert.equal(r.status, 200);
+  assert.deepEqual(sendCommands(), ['send-text', 'send-key'], 'submitted first time: one Enter only');
+  assert.deepEqual(TRACE_RE.exec(r.trace[0]).slice(1), [String(TEXT.length), 'ok', 'ok', '1', 'yes']);
+});
+
+test('trace — a refused Enter logs enter=err and does not read the prompt', async () => {
+  plan({ ...OK_PLAN, 'send-key': { mode: 'fail' }, 'read-screen': { screen: '> \n' } });
+  const r = await post({ surface: SURFACE, text: TEXT, submit: true });
+  assert.equal(r.status, 502);
+  assert.deepEqual(TRACE_RE.exec(r.trace[0]).slice(1), [String(TEXT.length), 'ok', 'err', '1', 'unknown']);
 });
