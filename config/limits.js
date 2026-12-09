@@ -36,6 +36,10 @@ const LIMITS = Object.freeze({
     layoutActiveMs: 700,
     layoutIdleMs: 10000,
     layoutIdleTicks: 4,
+    // HMX216 r2: `ps -o lstart= -p <pid>` per claude pid (sessions/procs.js defaultProcStartMs). A pid's start time
+    // never changes while it lives, so the 30 s cache re-ran ps for every claude pane twice a minute (70/min on a
+    // 35-pane fake). A reused pid within this window would keep the old start time; 10 min keeps that window small.
+    procStartCacheMs: 600000,
   }),
   // p54 V-4: the read-only Assistant session (lib/assistant.js, assistant/hmx-assist.js). Rows in _context/LIMITS.md.
   assistant: Object.freeze({

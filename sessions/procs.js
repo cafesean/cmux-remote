@@ -37,7 +37,8 @@ const LIMITS = {
   tmuxTimeoutMs: 3000,
   sessionFileMaxBytes: 64 * 1024,
   clientAncestorDepth: 32,   // ppid hops from a tmux client up to the cmux app
-  procStartCacheMs: 30 * 1000,   // `ps lstart` per pid is cached this long (one spawn per claude pid, not per request)
+  // `ps lstart` per pid is cached this long (one spawn per claude pid, not per request). HMX216 r2: config/limits.js poll.
+  procStartCacheMs: require('../config/limits').get('poll', 'procStartCacheMs'),
   pidFileSkewMs: 30 * 1000,  // a pid file may predate its process start by this much (clock/rounding) before it is called stale
   tmuxSubmitSettleMs: 150,   // pause between pasted text and Enter (same paste-burst rule as cmuxSend)
   directAgentsMax: 64,       // D238: agents started straight in a cmux pane whose surface id is read per snapshot

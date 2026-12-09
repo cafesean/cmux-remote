@@ -1,0 +1,8 @@
+#!/bin/bash
+# HMX216 load fake ps: N zsh panes (pid 40000+i) each with a claude child (50000+i) carrying CMUX_SURFACE_ID.
+n=${FAKE_TMUX_SESSIONS:-35}
+case "$*" in
+  *-E*) for i in $(seq 1 "$n"); do printf '%d claude CMUX_SURFACE_ID=%s\n' $((50000+i)) "$(printf '00000000-0000-0000-0000-%012d' $i)"; done ;;
+  *lstart*) echo "Wed Dec  9 07:00:00 2026" ;;
+  *) for i in $(seq 1 "$n"); do echo "$((40000+i)) 1 -zsh"; echo "$((50000+i)) $((40000+i)) claude"; done ;;
+esac

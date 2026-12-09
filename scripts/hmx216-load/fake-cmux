@@ -1,0 +1,31 @@
+#!/bin/bash
+# HMX216 load fake cmux: FAKE_TMUX_SESSIONS terminal surfaces over 12 workspaces, one surface per pane.
+n=${FAKE_TMUX_SESSIONS:-35}
+sid() { printf '00000000-0000-0000-0000-%012d' "$1"; }
+case "$1" in
+  --version|version) echo "cmux 0.65.3" ;;
+  tree)
+    out='{"windows":[{"ref":"window:1","workspaces":['
+    for w in $(seq 1 12); do
+      [ $w -gt 1 ] && out+=','
+      out+="{\"ref\":\"workspace:$w\",\"id\":\"$(printf 'BBBBBBBB-0000-0000-0000-%012d' $w)\",\"title\":\"W$w\",\"panes\":["
+      first=1
+      for i in $(seq $w 12 "$n"); do
+        [ $first = 0 ] && out+=','; first=0
+        out+="{\"ref\":\"pane:$i\",\"id\":\"$(printf 'CCCCCCCC-0000-0000-0000-%012d' $i)\",\"index\":0,\"surfaces\":[{\"ref\":\"surface:$i\",\"id\":\"$(sid $i)\",\"title\":\"s$i\",\"type\":\"terminal\",\"selected\":true}]}"
+      done
+      out+=']}'
+    done
+    echo "$out]}]}" ;;
+  list-notifications) echo '[{"id":"N1","title":"Claude","body":"Completed","is_read":false,"surface_id":"'"$(sid 1)"'"}]' ;;
+  list-windows) echo '[{"ref":"window:1"}]' ;;
+  list-status) echo '' ;;
+  read-screen) printf '╭───╮\n│ > │\n╰───╯\n  ? for shortcuts\n' ;;
+  rpc)
+    case "$2" in
+      pane.list) echo '{"panes":[{"ref":"pane:1","pixel_frame":{"x":0,"y":0,"width":800,"height":600}}],"container_frame":{"width":800,"height":600}}' ;;
+      terminal.replay) echo '{"seq":1,"render_grid":{"active_screen":"primary","columns":80,"rows":3,"scrollback_rows":0,"styles":[],"scrollback_spans":[],"row_spans":[],"cursor":{"row":0,"column":0,"visible":true}}}' ;;
+      *) echo '{}' ;;
+    esac ;;
+  *) echo '{}' ;;
+esac

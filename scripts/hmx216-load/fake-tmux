@@ -1,0 +1,26 @@
+#!/bin/bash
+# Fake tmux for the HMX216 poll-count proof: FAKE_TMUX_SESSIONS sessions on the socket named by FAKE_TMUX_SOCKET
+# (any other socket has no server). Supports list-panes -a, list-clients, show-environment and `;` chains.
+sock=""; if [ "$1" = "-S" ]; then sock="$2"; shift 2; fi
+[ "$sock" = "$FAKE_TMUX_SOCKET" ] || { echo "no server running on $sock" >&2; exit 1; }
+n=${FAKE_TMUX_SESSIONS:-35}
+S='|^|'
+run() {
+  case "$1" in
+    list-panes) for i in $(seq 1 "$n"); do echo "s$i$S%$i$S$((40000+i))${S}1${S}1${S}0${S}1700000000$S/w${S}1700000000$S@$i${S}zsh${S}0"; done ;;
+    list-clients) : ;;
+    display-message) echo "$5" | sed 's/#{session_name}/'"${4#=}"'/' ;;
+    show-environment)
+      t=""; [ "$2" = "-t" ] && t="${3#=}"
+      i="${t#s}"; [ "$i" -ge 1 ] 2>/dev/null && [ "$i" -le "$n" ] || { echo "can't find session: $t" >&2; return 1; }
+      if [ -n "$4" ]; then [ "$4" = CMUX_SURFACE_ID ] && echo "CMUX_SURFACE_ID=$(printf "00000000-0000-0000-0000-%012d" $i)"; else echo "PATH=/x"; echo "CMUX_SURFACE_ID=$(printf "00000000-0000-0000-0000-%012d" $i)"; fi ;;
+    capture-pane) printf "╭───╮\n│ > │\n╰───╯\n  ? for shortcuts\n" ;;
+    *) return 0 ;;
+  esac
+}
+cmd=()
+for a in "$@"; do
+  if [ "$a" = ";" ]; then run "${cmd[@]}" || exit 1; cmd=(); else cmd+=("$a"); fi
+done
+[ ${#cmd[@]} -gt 0 ] && { run "${cmd[@]}" || exit 1; }
+exit 0
