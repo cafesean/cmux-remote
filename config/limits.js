@@ -128,6 +128,13 @@ const LIMITS = Object.freeze({
     // p49 spec sec 6: bounded 30 min run. Guard name: RELEASE_GATE_DEFAULT_MINUTES.
     defaultMinutes: 30,
   }),
+  // HMX28-03 (lib/held-requests.js): a daemon request with no answer started after this long gets 504 deadline;
+  // a non-stream body started and never ended is destroyed. Above the longest server.js relay timeout
+  // (askFormRelayTimeoutMs 90000), so no request a relay still waits on is cut. Streams are exempt (they end
+  // when their client leaves). Guard name: HELD_REQUEST_MAX_MS.
+  heldRequests: Object.freeze({
+    maxMs: 120000,
+  }),
   // Send trace (lib/send-trace.js): one bridge.log `send:` line per /cmux/send. Rows in LIMITS.md.
   sendTrace: Object.freeze({
     checkDelayMs: 400,            // after the first Enter, wait this long before reading the prompt line

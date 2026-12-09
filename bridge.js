@@ -3430,6 +3430,8 @@ graceful.install(() => screenStream.stopAll());
 require('./lib/heap-snapshot').install();
 // HMX-205: one `mem rss=... streams=... spawns=... routes=... outbound=...` line a minute (lib/mem-attribution.js).
 require('./lib/mem-attribution').install(server);
+// HMX28-03: every request ends by its deadline and sees 'close' when its client leaves (Bun) (lib/held-requests.js).
+require('./lib/held-requests').install(server);
 // What both listen paths print and do once the bridge is reachable.
 function afterListen() {
   graceful.markReady();
