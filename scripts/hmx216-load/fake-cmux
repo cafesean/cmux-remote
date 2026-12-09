@@ -24,7 +24,10 @@ case "$1" in
   rpc)
     case "$2" in
       pane.list) echo '{"panes":[{"ref":"pane:1","pixel_frame":{"x":0,"y":0,"width":800,"height":600}}],"container_frame":{"width":800,"height":600}}' ;;
-      terminal.replay) echo '{"seq":1,"render_grid":{"active_screen":"primary","columns":80,"rows":3,"scrollback_rows":0,"styles":[],"scrollback_spans":[],"row_spans":[],"cursor":{"row":0,"column":0,"visible":true}}}' ;;
+      terminal.replay)   # surfaces 1-8 show a numbered choice prompt
+        if echo "$3" | grep -qE '0000-00000000000[1-8]"'; then
+          echo '{"seq":1,"render_grid":{"active_screen":"primary","columns":80,"rows":5,"scrollback_rows":0,"styles":[],"scrollback_spans":[],"row_spans":[{"row":0,"column":0,"text":" Do you want to proceed?"},{"row":1,"column":0,"text":" ❯ 1. Yes"},{"row":2,"column":0,"text":"   2. No"},{"row":4,"column":0,"text":" Esc to cancel"}],"cursor":{"row":0,"column":0,"visible":true}}}'
+        else echo '{"seq":1,"render_grid":{"active_screen":"primary","columns":80,"rows":3,"scrollback_rows":0,"styles":[],"scrollback_spans":[],"row_spans":[],"cursor":{"row":0,"column":0,"visible":true}}}'; fi ;;
       *) echo '{}' ;;
     esac ;;
   *) echo '{}' ;;

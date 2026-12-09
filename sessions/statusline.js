@@ -72,10 +72,19 @@ function createGitInfo({ git, now } = {}) {
   const run = git || defaultGit;
   const clock = now || Date.now;
   const cache = new Map();
+  // HMX216 r3: one git read per cwd at a time. A list build asks for 35 rows in one cwd at once; before the
+  // first read landed every row missed the cache and ran its own git (~36 git spawns/min on a 35-pane fake).
+  const inflight = new Map();
   return async function gitInfo(cwd) {
     if (typeof cwd !== 'string' || !path.isAbsolute(cwd)) return { branch: null, repo: null };
     const hit = cache.get(cwd);
     if (hit && clock() - hit.at < LIMITS.gitCacheTtlMs) return hit.v;
+    if (inflight.has(cwd)) return inflight.get(cwd);
+    const p = readGit(cwd).finally(() => inflight.delete(cwd));
+    inflight.set(cwd, p);
+    return p;
+  };
+  async function readGit(cwd) {
     let branch = await run(['rev-parse', '--abbrev-ref', 'HEAD'], cwd);
     let repo = null;
     if (branch) {
@@ -87,7 +96,7 @@ function createGitInfo({ git, now } = {}) {
     cache.delete(cwd); cache.set(cwd, { at: clock(), v });
     while (cache.size > LIMITS.gitCacheMax) cache.delete(cache.keys().next().value);
     return v;
-  };
+  }
 }
 
 // Session.statusLine: the sidecar when present, else what the bridge knows. The fallback has no account.

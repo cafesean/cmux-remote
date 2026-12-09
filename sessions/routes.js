@@ -491,11 +491,17 @@ function createSessionRoutes(deps) {
     else if (rec.statusLine) s.statusLine = { ...rec.statusLine };
     if (choice.WAITING.has(s.status)) {
       try {
-        const c = await timed(d, 'rows.choice', () => choices.choiceFor({ status: s.status, lastMsgs: rec.lastMsgs, surface: tab.id, screen: d.choicePeek ? 'peek' : true, fresh: !!d.freshChoice }));
+        const c = await timed(d, 'rows.choice', () => choices.choiceFor({ status: s.status, lastMsgs: rec.lastMsgs, surface: tab.id, screen: d.choicePeek ? 'peek' : true, fresh: !!d.freshChoice, stamp: rowStamp(s.status, rec) }));
         if (c) s.choice = c;
       } catch (_) { /* optional */ }
     }
     return s;
+  }
+  // HMX216 r3: what a waiting row's screen read depends on: status + newest hook event + newest message.
+  function rowStamp(status, rec) {
+    let ev = 0; for (const e of rec.events || []) if (Number(e.ts) > ev) ev = Number(e.ts);
+    const msgs = rec.lastMsgs || []; const last = msgs[msgs.length - 1];
+    return `${status}|${ev}|${msgs.length}|${last ? Number(last.ts) || 0 : 0}`;
   }
   // k263b: run fn over items, at most `limit` at once; a free slot takes the next item at once, so a slow
   // item holds only its own slot (batches of Promise.all held the whole batch). Results keep item order.

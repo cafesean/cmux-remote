@@ -46,8 +46,8 @@ function createChoiceReader({ readGrid, now = Date.now } = {}) {
 
   // A read's grid parses into e.menu once it lands (parse cached by screen hash). e.last = the menu of
   // the last COMPLETED read of this surface (null: no menu), carried to the next entry until its read lands.
-  function startRead(surface, prev) {
-    const e = { at: now(), hash: prev && prev.hash, menu: prev && prev.menu, last: prev ? prev.last : null, done: false };
+  function startRead(surface, prev, stamp) {
+    const e = { at: now(), stamp, hash: prev && prev.hash, menu: prev && prev.menu, last: prev ? prev.last : null, done: false };
     e.read = withTimeout(readGrid(surface), LIMITS.choiceScreenTimeoutMs);
     e.parsed = e.read.then((r) => {
       const sc = screenOf(r);
@@ -80,21 +80,25 @@ function createChoiceReader({ readGrid, now = Date.now } = {}) {
 
   // k254c: the list build never waits on a screen. Answers the last completed read's menu at once and
   // starts a refresh read when none is in flight for this surface (at most one per surface).
-  function menuPeek(surface) {
+  // HMX216 r3: `stamp` = the row's state (status + newest event/message). A row whose stamp is unchanged since the
+  // last completed read reuses it for choicePeekUnchangedMs instead of re-reading the screen on every list build
+  // (35 waiting rows x 6 builds/min was ~210 screen reads/min). A new event or message changes the stamp.
+  function menuPeek(surface, stamp) {
     if (!readGrid || !surface) return null;
     let e = cache.get(surface);
-    if (!e || e.done) e = startRead(surface, e);
+    const unchanged = e && e.done && stamp != null && e.stamp === stamp && now() - e.at < LIMITS.choicePeekUnchangedMs;
+    if (!unchanged && (!e || e.done)) e = startRead(surface, e, stamp);
     return e.last || null;
   }
 
   // input: {status, lastMsgs, surface, screen: true | false | 'peek'}. Returns a Choice or null.
   // 'peek' (list build only): the live menu from the last completed read, never awaiting one (k254c).
   async function choiceFor(input) { return withId(await rawChoice(input)); }
-  async function rawChoice({ status, lastMsgs = [], surface, screen = true, fresh = false }) {
+  async function rawChoice({ status, lastMsgs = [], surface, screen = true, fresh = false, stamp = null }) {
     if (!WAITING.has(status)) return null;
     const form = askFormOf(lastMsgs);
     if (form) return form;
-    const m = screen === 'peek' ? menuPeek(surface) : screen ? await menuFor(surface, fresh) : null;
+    const m = screen === 'peek' ? menuPeek(surface, stamp) : screen ? await menuFor(surface, fresh) : null;
     if (m && m.options.length) {
       return { source: 'menu', question: clip(m.question),
         options: m.options.slice(0, LIMITS.choiceOptionsMax).map((o) => ({ label: clip(o.label), send: { keys: o.send.keys } })) };

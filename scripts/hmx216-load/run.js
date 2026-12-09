@@ -3,6 +3,9 @@
 // Usage: node scripts/hmx216-load/run.js [seconds] [runtime=node|bun]
 // Mix per minute (a busy Mac, measured): sessions list 35, screen 24, notifications 12,
 // chrome-prompt 8, 2 layout streams, 4 thread streams (4 clients). 35 tmux sessions, a claude in each pane.
+// Round 3: every claude row has a Stop event (your-turn, so the list reads its screen for a live menu), rows
+// 1-8 show a numbered choice prompt, the tmux socket exists (hosted-tmux reads run for every surface read),
+// and 4 panes have live output (a transcript line + a Stop event every 3 s).
 const { spawn } = require('child_process');
 const fs = require('fs'); const os = require('os'); const path = require('path');
 const here = __dirname; const root = path.join(here, '..', '..');
@@ -12,7 +15,13 @@ const tmp = fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), 'hmx216l-')));
 const proj = path.join(tmp, '.claude', 'projects', '-w'); fs.mkdirSync(proj, { recursive: true });
 for (let i = 1; i <= N; i++) fs.writeFileSync(path.join(proj, `${String(i).padStart(8, '0')}-1111-1111-1111-111111111111.jsonl`),
   JSON.stringify({ type: 'user', cwd: '/w', sessionId: 'x', timestamp: new Date().toISOString(), message: { role: 'user', content: 'hi' } }) + '\n');
-const sock = path.join(tmp, 'tmux-sock'); const out = path.join(tmp, 'callers.json');
+const sock = path.join(tmp, 'tmux-sock'); fs.writeFileSync(sock, '');
+const evDir = path.join(tmp, '.radar', 'events'); fs.mkdirSync(evDir, { recursive: true });
+const tfile = (i) => path.join(proj, `${String(i).padStart(8, '0')}-1111-1111-1111-111111111111.jsonl`);
+const tsid = (i) => `${String(i).padStart(8, '0')}-1111-1111-1111-111111111111`;
+const evFile = () => path.join(evDir, `${new Date().toISOString().slice(0, 10)}.ndjson`);
+const stopEv = (i, ts) => JSON.stringify({ ts, sessionId: tsid(i), event: 'Stop', transcriptPath: tfile(i), surfaceId: `00000000-0000-0000-0000-${String(i).padStart(12, '0')}`, cwd: '/w' }) + '\n';
+{ const t0 = Date.now() - 60000; let ev = ''; for (let i = 1; i <= N; i++) ev += stopEv(i, t0 + i); fs.writeFileSync(evFile(), ev); } const out = path.join(tmp, 'callers.json');
 const sid = (i) => `00000000-0000-0000-0000-${String(i).padStart(12, '0')}`;
 const pre = path.join(here, 'preload.js');
 const argv = rt === 'bun' ? ['--preload', pre, path.join(root, 'bridge.js')] : ['-r', pre, path.join(root, 'bridge.js')];
@@ -42,6 +51,10 @@ const snap = async () => { try { fs.unlinkSync(out); } catch (_) {} child.kill('
   every(24, () => get(`/cmux/screen?surface=${sid((k++ % N) + 1)}`));
   every(12, () => get('/cmux/notifications'));
   every(8, () => get('/cmux/chrome-prompt'));
+  every(20, () => { for (let i = 1; i <= 4; i++) {   // live output on 4 panes
+    fs.appendFileSync(tfile(i), JSON.stringify({ type: 'assistant', cwd: '/w', sessionId: tsid(i), timestamp: new Date().toISOString(), message: { role: 'assistant', content: [{ type: 'text', text: 'step' }] } }) + '\n');
+    fs.appendFileSync(evFile(), stopEv(i, Date.now()));
+  } });
   await new Promise((r) => setTimeout(r, seconds * 1000));
   const end = await snap(); const mins = (Date.now() - t0) / 60000;
   for (const t of timers) clearInterval(t); for (const a of aborts) a.abort();

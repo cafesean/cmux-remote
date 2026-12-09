@@ -125,6 +125,9 @@ const LIMITS = Object.freeze({
     choiceScreenTailRows: 40,     // bottom grid rows the menu parser looks at
     choiceScreenTimeoutMs: 1500,  // a screen read slower than this is "no live menu"
     choiceScreenTtlMs: 1500,      // one screen read per surface is shared this long (list + streams)
+    // HMX216 r3: the list build's peek re-reads a waiting row's screen only when the row changed (new event or
+    // message) or its last read is older than this. Was every build (~210 screen reads/min, 35 waiting rows).
+    choicePeekUnchangedMs: 60000,
     choiceCacheMax: 64,           // surfaces whose last read/parse is cached
     choiceOptionsMax: 9,          // buttons per choice
     choiceLabelMax: 200,          // chars per label / question

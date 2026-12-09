@@ -8,7 +8,7 @@ test('config/limits.js holds every moved key with its old value', () => {
   assert.equal(COPY.defaultMachineLabel, 'My Mac');
   assert.equal(LIMITS.listBuild.choicePeek, true);
   assert.deepEqual({ ...LIMITS.choice }, {
-    choiceScreenTailRows: 40, choiceScreenTimeoutMs: 1500, choiceScreenTtlMs: 1500, choiceCacheMax: 64,
+    choiceScreenTailRows: 40, choiceScreenTimeoutMs: 1500, choiceScreenTtlMs: 1500, choicePeekUnchangedMs: 60000, choiceCacheMax: 64,
     choiceOptionsMax: 9, choiceLabelMax: 200, choiceReadbackTimeoutMs: 4000, choiceReadbackPollMs: 150,
     askFormQuestionsMax: 8, askFormOtherMax: 500, askFormLookbackRows: 16, askFormStepTimeoutMs: 4000,
     askFormRelayTimeoutMs: 90000,

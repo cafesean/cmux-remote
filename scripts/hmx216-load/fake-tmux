@@ -9,12 +9,16 @@ run() {
   case "$1" in
     list-panes) for i in $(seq 1 "$n"); do echo "s$i$S%$i$S$((40000+i))${S}1${S}1${S}0${S}1700000000$S/w${S}1700000000$S@$i${S}zsh${S}0"; done ;;
     list-clients) : ;;
+    list-sessions) for i in $(seq 1 "$n"); do echo "s$i"; done ;;
     display-message) echo "$5" | sed 's/#{session_name}/'"${4#=}"'/' ;;
     show-environment)
       t=""; [ "$2" = "-t" ] && t="${3#=}"
       i="${t#s}"; [ "$i" -ge 1 ] 2>/dev/null && [ "$i" -le "$n" ] || { echo "can't find session: $t" >&2; return 1; }
       if [ -n "$4" ]; then [ "$4" = CMUX_SURFACE_ID ] && echo "CMUX_SURFACE_ID=$(printf "00000000-0000-0000-0000-%012d" $i)"; else echo "PATH=/x"; echo "CMUX_SURFACE_ID=$(printf "00000000-0000-0000-0000-%012d" $i)"; fi ;;
-    capture-pane) printf "╭───╮\n│ > │\n╰───╯\n  ? for shortcuts\n" ;;
+    capture-pane)   # sessions s1-s8 wait on a numbered choice
+      t=""; prev=""; for a in "$@"; do [ "$prev" = "-t" ] && t="$a"; prev="$a"; done; t="${t#=}"; t="${t%:}"; i="${t#s}"
+      if [ "$i" -ge 1 ] 2>/dev/null && [ "$i" -le 8 ]; then printf " Do you want to proceed?\n ❯ 1. Yes\n   2. No\n\n Esc to cancel\n"
+      else printf "╭───╮\n│ > │\n╰───╯\n  ? for shortcuts\n"; fi ;;
     *) return 0 ;;
   esac
 }
