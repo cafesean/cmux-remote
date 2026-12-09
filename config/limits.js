@@ -104,6 +104,19 @@ const LIMITS = Object.freeze({
     // Guard name: MEM_ATTRIBUTION_SPAWNS_BY_TOP.
     spawnsByTop: 8,
   }),
+  // HMXL-009 release gate (scripts/mini-sampler.js): a release fails the Mini before/after check when the idle
+  // window of bridge.log exceeds these. Reads the log only; nothing in the Bridge uses them at runtime.
+  releaseGate: Object.freeze({
+    // p49 spec sec 6 A2 target: idle <= 1 list build per 15 s = 4 per minute. Guard name: RELEASE_GATE_LIST_BUILDS_PER_MIN.
+    listBuildsPerMin: 4,
+    // Mini baseline 2026-12-09 showed ~450 child spawns/min with polling clients; this is the post-fix ceiling
+    // (a lead may tighten it). Guard name: RELEASE_GATE_SPAWNS_PER_MIN.
+    spawnsPerMin: 120,
+    // p49 spec sec 6 D23: the first 2 minutes of a run are warm-up and are excluded. Guard name: RELEASE_GATE_WARMUP_MIN.
+    warmupMin: 2,
+    // p49 spec sec 6: bounded 30 min run. Guard name: RELEASE_GATE_DEFAULT_MINUTES.
+    defaultMinutes: 30,
+  }),
   // Send trace (lib/send-trace.js): one bridge.log `send:` line per /cmux/send. Rows in LIMITS.md.
   sendTrace: Object.freeze({
     checkDelayMs: 400,            // after the first Enter, wait this long before reading the prompt line
