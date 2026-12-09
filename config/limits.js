@@ -12,11 +12,30 @@ const LIMITS = Object.freeze({
     // HMX24-07 single-flight: one list build at a time; every GET (and the loop) shares the one in flight
     // (sessions/routes.js rebuildList), and a GET within freshMs of the last build answers that result
     // without starting a build. Was routes.js LIMITS.listSnapshotMs (D272), same value.
-    freshMs: 2000,
+    // HMX216 (was 2000): the mini rebuilt every ~3.5 s while any client was live, ~20 tmux spawns per pane
+    // mix, 540-740 tmux spawns/min. The list only changes on events (hook append, rename, new/closed
+    // surface), which rebuild at once through invalidateList; this is the catch-up for changes no event reports.
+    freshMs: 10000,
     // HMX24-07: per-transcript parse results (status tail, context usage) kept across builds, keyed by
     // path + mtime + size (sessions/rowcache.js). One tail entry per claude pane plus one usage entry per transcript; LRU past this,
     // and entries of transcripts no pane joined in the last build are dropped. 0 = off.
     rowCacheMax: 256,
+  }),
+  // HMX216: periodic spawners (tmux, ps, cmux). One shared read per kind per window for every consumer.
+  poll: Object.freeze({
+    // One ps + tmux snapshot (procs.snapshot) shared by the list build, describe, findTab and every stream
+    // tick for this long (was routes.js procSnapshotTtlMs 2000). A write that adds or removes a tab drops it
+    // at once (invalidateList), so only changes made outside the Bridge wait up to this long.
+    procSnapshotTtlMs: 10000,
+    // GET /cmux/layout-stream: tick while the geometry is moving, and once it sat still for layoutIdleTicks
+    // ticks. Splits made on the Mac are rare events; the idle tick was 2500 ms (24 cmux reads/min per stream).
+    // No client for listIdleStopMs: the sessions list is still rebuilt this often so a new client gets a
+    // recent list at once (a GET answers it and starts a rebuild behind it). Was 15000 = ~24 spawns/min
+    // with nobody connected; a hook event still marks the list due.
+    listIdleRefreshMs: 60000,
+    layoutActiveMs: 700,
+    layoutIdleMs: 10000,
+    layoutIdleTicks: 4,
   }),
   // p54 V-4: the read-only Assistant session (lib/assistant.js, assistant/hmx-assist.js). Rows in _context/LIMITS.md.
   assistant: Object.freeze({

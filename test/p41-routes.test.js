@@ -246,7 +246,7 @@ test('stream on a pane that closes: `gone` then the response ends', async () => 
     const ended = new Promise((r) => res.on('end', r));
     await new Promise((r) => setTimeout(r, 400));
     fs.writeFileSync(hideFile, '1');
-    await s.waitFor((f) => f.type === 'gone');
+    await s.waitFor((f) => f.type === 'gone', 15000);   // HMX216: a close with no event shows at the next list build (freshMs 10 s)
     await ended;
   } finally { s.close(); await b.stop(); }
 });

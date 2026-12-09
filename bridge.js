@@ -237,6 +237,7 @@ const cmuxErr = (args, timeout = 8000) => new Promise((resolve) =>
 // calling cmux() directly. tmux backend: pass-through (no cmux main thread to protect).
 const { createCmuxGate, isTimeout } = require('./lib/cmux-gate');
 const cmuxGate = createCmuxGate({ log: (m) => console.log(m) });
+const cfgLimits = require('./config/limits');   // HMX216: poll intervals
 const CMUX_GRID_SLOW_ROWS = 300;   // read-screen fallback rows while the gate is backed off (was always 2000)
 function pollCmux(args, cb, timeout = 8000) {
   if (tmuxCli) return cmux(args, cb, timeout);
@@ -820,7 +821,7 @@ function cmuxLayout(res, workspace, ifHash) {
 function cmuxLayoutStream(req, res, workspace, ifHash) {
   sseHead(res);
   let lastHash = ifHash || null, alive = true, timer = null, idle = 0;
-  const delay = () => (idle > 4 ? 2500 : 700) + cmuxGate.extraDelay();   // D249: slow cmux → slower polls
+  const delay = () => (idle > cfgLimits.get('poll', 'layoutIdleTicks') ? cfgLimits.get('poll', 'layoutIdleMs') : cfgLimits.get('poll', 'layoutActiveMs')) + cmuxGate.extraDelay();   // D249 + HMX216 (config/limits.js poll)
   const schedule = () => { if (alive) timer = setTimeout(tick, delay()); };
   const tick = () => {
     if (!alive) return;

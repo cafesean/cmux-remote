@@ -53,13 +53,13 @@ const LIMITS = {
   eventWindowMs: 6 * 60 * 60 * 1000,  // hook events read for a session's status (= detect.js EVENT_LIVE_MS)
   eventMaxPages: 20,                  // event-log pages followed per read (= detect.js MAX_EVENT_PAGES)
   markerIdMax: 128,
-  procSnapshotTtlMs: 2000,           // one ps+tmux snapshot is shared for this long (list, describe, streams)
+  procSnapshotTtlMs: cfgLimits.get('poll', 'procSnapshotTtlMs'),   // HMX216: one ps+tmux snapshot is shared for this long (list, describe, streams)
   lineageMs: 1500,                   // p45 D16: a build waits at most this long for task-file lineage, then publishes without outline fields
   listSnapshotMs: cfgLimits.get('listBuild', 'freshMs'),   // D272/HMX24-07: the list is rebuilt at most this often, however many clients poll
   listSnapshotMaxAgeMs: 300000,      // D296: an older snapshot still answers at once, flagged stale: true (a rebuild runs behind it)
   listBuildStuckMs: 120000,          // D296: a build in flight longer than this no longer blocks a new one
   listIdleStopMs: 30000,             // D272/D278: no client asked for this long = idle; the loop slows to listIdleRefreshMs
-  listIdleRefreshMs: 15000,          // D278: while idle the list is still rebuilt this often, so a new client gets it at once
+  listIdleRefreshMs: cfgLimits.get('poll', 'listIdleRefreshMs'),   // D278/HMX216: while idle the list is still rebuilt this often, so a new client gets it at once
   listWarmStartMs: 3000,             // D278: the first build runs this long after the bridge starts (not on the first GET)
   kindStickyMs: 120000,              // D279: an inconclusive probe keeps a pane's last agent kind (and transcript) this long
   claimsWaitMs: 4000,                // D299: a single-row read with a cwd-guessed join and no list build yet waits this long for one
@@ -587,6 +587,7 @@ function createSessionRoutes(deps) {
   // reader is live; with no reader the idle refresh picks it up. Coalesces into the one build in flight.
   const listReaderLive = () => threadStreams > 0 || listNow() - listAskedAt <= LIMITS.listIdleStopMs;
   function invalidateList(opts) {
+    if (!(opts && opts.ifRead)) snapCache = null;   // HMX216: a write that adds or removes a tab needs a fresh ps+tmux read
     if (!listSnapshotMs) { listSnap = null; return; }
     if (listSnap) listSnap.stale = true;   // still answers; a rebuild is due at once
     if (listBuild) listDirty = true;
@@ -609,7 +610,10 @@ function createSessionRoutes(deps) {
     listTimerMs = ms;
     listTimer = setTimeout(() => {
       listTimer = null;
-      if (listDue(listReaderLive() ? listSnapshotMs : LIMITS.listIdleRefreshMs)) rebuildList().catch(() => {});
+      // HMX216: due at half the period. The snapshot is stamped when its build ENDS, so a full-period check
+      // missed every other tick (a 2 s loop built every ~3.5 s, a 10 s loop would build every ~20 s). The
+      // timer still bounds builds to one per period.
+      if (listDue((listReaderLive() ? listSnapshotMs : LIMITS.listIdleRefreshMs) / 2)) rebuildList().catch(() => {});
       armListLoop();
     }, ms);
     if (listTimer.unref) listTimer.unref();

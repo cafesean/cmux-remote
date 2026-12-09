@@ -125,6 +125,6 @@ test('HMX24-07 rowcache: (mtime, size) validates, LRU bound, null never stored, 
   const off = createRowCache({ max: 0 });
   off.set('a', '/p/a', st, 1);
   assert.equal(off.get('a', st), undefined);
-  assert.equal(LIMITS.listBuild.freshMs, 2000);
+  assert.equal(LIMITS.listBuild.freshMs, 10000);   // HMX216
   assert.equal(LIMITS.listBuild.rowCacheMax, 256);
 });

@@ -43,14 +43,14 @@ test('D272: many clients in one window share ONE build; answer carries snapshotA
 test('D272: an aged snapshot answers at once; one rebuild runs behind it', async () => {
   const { get, clock, builds } = routes({ slow: true });
   await get();
-  clock.t += 5000;   // older than listSnapshotMs, younger than listSnapshotMaxAgeMs
+  clock.t += 15000;   // HMX216: older than listSnapshotMs (10 s), younger than listSnapshotMaxAgeMs
   const started = Date.now();
   const a = await get();
   assert.ok(Date.now() - started < 25, 'did not wait for the slow build');
   assert.equal(a.body.snapshotAt, 1000);
   await new Promise((res) => setTimeout(res, 60));
   assert.equal(builds.n, 2);
-  assert.equal((await get()).body.snapshotAt, 6000);
+  assert.equal((await get()).body.snapshotAt, 16000);
 });
 
 test('D272/D278 -> D296: a snapshot older than listSnapshotMaxAgeMs (5 min) answers at once, stale, while a rebuild runs', async () => {
