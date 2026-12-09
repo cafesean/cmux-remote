@@ -216,6 +216,7 @@ passes requests through to the right bridge. The session `id` goes in the path, 
 | What | Bridge path | Server path |
 |---|---|---|
 | List sessions | `GET /cmux/sessions` | `GET /api/sessions` |
+| List stream (HMXL-004) | `GET /cmux/sessions-stream` | `GET /api/sessions-stream?machine=<id>` |
 | Read a thread page | `GET /cmux/sessions/:id/thread?before=<cursor>&limit=<n>` | `GET /api/sessions/:id/thread?before=<cursor>&limit=<n>` |
 | Live stream | `GET /cmux/sessions/:id/thread-stream` | `GET /api/sessions/:id/thread-stream` |
 | Attachment bytes | `GET /cmux/sessions/:id/attachment/:n` | `GET /api/sessions/:id/attachment/:n` |
@@ -226,6 +227,15 @@ passes requests through to the right bridge. The session `id` goes in the path, 
 | List sub-agents (A10) | `GET /cmux/sessions/:id/subagents` | `GET /api/sessions/:id/subagents` |
 | Sub-agent thread page (A10) | `GET /cmux/sessions/:id/subagents/:agentId/thread?before=&limit=` | `GET /api/sessions/:id/subagents/:agentId/thread?before=&limit=` |
 | Sub-agent live stream (A10) | `GET /cmux/sessions/:id/subagents/:agentId/thread-stream` | `GET /api/sessions/:id/subagents/:agentId/thread-stream` |
+
+The list stream (HMXL-004) is server-sent events for one machine. Each `data:` line is one JSON object
+`{type: 'snapshot', seq, machineId, sessions: Session[], snapshotAt, screen?}`: the same body as the list
+route, sent once on open (as soon as the bridge has a good list) and again only when the list changed.
+`seq` is the bridge's build number and only goes up; `snapshotAt` alone changing sends nothing. A `: hb`
+comment comes every 25 s. The bridge holds at most `listStreamsMax` list streams (config/limits.js
+`listStream.max`); one more answers 429 `{error: 'too_many_list_streams'}`. The server path needs
+`?machine=` when it has more than one machine (400 `machine_required`). A bridge without the route answers
+404: keep polling `GET /api/sessions`.
 
 The list returns a Session list, `{machineId, sessions: Session[]}`, where `machineId` is the bridge's own
 machine and every session in it has that `machine`. The thread read returns a Thread; `limit` is the page

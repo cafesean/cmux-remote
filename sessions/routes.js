@@ -4,6 +4,7 @@
 //   GET  /cmux/sessions                          -> {machineId, sessions: Session[], screen?}  (D189 screen: Remote Desktop setup)
 //   GET  /cmux/sessions/:id/thread?before=&limit= -> {title, messages, cursor}
 //   GET  /cmux/sessions/:id/thread-stream        -> SSE of Stream events (msg | status | reset)
+//   GET  /cmux/sessions-stream                   -> SSE: snapshot {seq, machineId, sessions, ...} on open + on change (HMXL-004)
 //   GET  /cmux/sessions/:id/attachment/:n        -> image bytes
 //   GET  /cmux/sessions/:id/upload/:rel          -> an uploaded image's bytes (D57, sessions/uploads.js)
 //   GET  /cmux/sessions/:id/subagents            -> {subagents: Subagent[], total}       (A10)
@@ -50,6 +51,8 @@ const LIMITS = {
   maxStreams: 32,                     // open thread-streams per bridge; more -> 429
   streamStatusMs: WATCH_POLL_MS,      // how often a stream re-derives status
   streamHeartbeatMs: 25000,           // SSE comment keep-alive
+  listStreamsMax: cfgLimits.get('listStream', 'max'),            // HMXL-004: open list streams per bridge (inside maxStreams); more -> 429
+  listStreamGoneMs: cfgLimits.get('listStream', 'goneCheckMs'),  // HMXL-004: how often a list stream checks its client is still there
   attachmentMaxBytes: 20 * 1024 * 1024,
   eventWindowMs: 6 * 60 * 60 * 1000,  // hook events read for a session's status (= detect.js EVENT_LIVE_MS)
   eventMaxPages: 20,                  // event-log pages followed per read (= detect.js MAX_EVENT_PAGES)
@@ -147,6 +150,7 @@ function createSessionRoutes(deps) {
   };
   let streams = 0;
   let threadStreams = 0;   // HMXL-001 (D38): open THREAD streams only (subagentStream is not counted)
+  const listClients = new Set();   // HMXL-004: open GET /cmux/sessions-stream responses
   // D264: a cmux surface's screen as text rows, for matching it to a tmux client that lost its
   // CMUX_SURFACE_ID (procs.screenOwner). Only read for a surface nothing else claims.
   const surfaceLines = backend === 'cmux' && readGridCmux
@@ -603,7 +607,7 @@ function createSessionRoutes(deps) {
   // the old snapshot still answers until it lands, so no client waits a full build after a write.
   // HMXL-003: opts.ifRead (hook-append trigger) marks the snapshot due but starts a build only while a list
   // reader is live; with no reader the idle refresh picks it up. Coalesces into the one build in flight.
-  const listReaderLive = () => threadStreams > 0 || listNow() - listAskedAt <= LIMITS.listIdleStopMs;
+  const listReaderLive = () => threadStreams > 0 || listClients.size > 0 || listNow() - listAskedAt <= LIMITS.listIdleStopMs;
   function invalidateList(opts) {
     if (!(opts && opts.ifRead)) snapCache = null;   // HMX216: a write that adds or removes a tab needs a fresh ps+tmux read
     if (!listSnapshotMs) { listSnap = null; return; }
@@ -657,6 +661,65 @@ function createSessionRoutes(deps) {
     if (snap.code !== 200) return send(res, snap.code, snap.body);
     const age = Math.max(0, listNow() - snap.at);
     send(res, 200, { ...snap.body, snapshotAt: snap.at, snapshotAge: age, ...(age > LIMITS.listSnapshotMaxAgeMs ? { stale: true } : {}) });
+  }
+
+  // HMXL-004 (p49 A2.4) GET /cmux/sessions-stream: SSE of the list. One `snapshot` frame
+  // {type:'snapshot', seq, machineId, sessions, snapshotAt, screen?} on open (once a good list exists) and again
+  // only when an accepted build changed what the list shows (snapshotAt alone is not a change). seq = the build
+  // generation (listGen), increasing. The frame is serialised once per publication and written to every client;
+  // ': hb' every streamHeartbeatMs. Builds stay on the one shared loop: an open list stream counts as a live
+  // reader (listReaderLive) and never starts a build per client. GET /cmux/sessions is unchanged for old apps.
+  let listFrame = null;   // { gen, sig, text } of the newest accepted snapshot
+  function frameFor(snap, gen) {
+    if (listFrame && listFrame.gen >= gen) return listFrame;
+    const { snapshotAt: _a, snapshotAge: _b, stale: _c, ...body } = snap.body || {};
+    const sig = JSON.stringify(body);
+    listFrame = { gen, sig, text: `data: ${JSON.stringify({ type: 'snapshot', seq: gen, ...body, snapshotAt: snap.at })}\n\n`, prev: listFrame ? listFrame.sig : null };
+    return listFrame;
+  }
+  function onListSnap(snap, gen) {
+    const f = frameFor(snap, gen);
+    if (f.gen !== gen || f.prev === f.sig) return;   // older publication, or the same rows: no frame
+    for (const c of [...listClients]) c.send(f.text);
+  }
+  function listStream(req, res) {
+    if (listClients.size >= LIMITS.listStreamsMax) return send(res, 429, { error: 'too_many_list_streams' });
+    if (streams >= LIMITS.maxStreams) return send(res, 429, { error: 'too_many_streams' });
+    streams++;
+    let closed = false;
+    let hb = null;
+    let gone = null;
+    const done = () => {
+      if (closed) return;
+      closed = true;
+      streams--;
+      listClients.delete(c);
+      if (!listClients.size) snapSubs.delete(onListSnap);
+      clearInterval(hb);
+      clearInterval(gone);
+    };
+    const c = {
+      send(text) {
+        if (closed) return;
+        try { res.write(text); } catch (_) { done(); }
+      },
+    };
+    req.on('close', done);
+    res.on('close', done);
+    // Bun trap (lib/front-door.js D303): 'close' may never fire for a client that left; check the sockets too.
+    gone = setInterval(() => {
+      if ((req.destroyed && req.complete === false) || res.destroyed || (res.socket && res.socket.destroyed)) done();
+    }, LIMITS.listStreamGoneMs);
+    if (gone.unref) gone.unref();
+    sseHead(res);
+    hb = setInterval(() => c.send(': hb\n\n'), LIMITS.streamHeartbeatMs);
+    if (hb.unref) hb.unref();
+    listClients.add(c);
+    snapSubs.add(onListSnap);
+    const snap = goodSnap();
+    if (snap) c.send(frameFor(snap, listSnapGen).text);
+    if (!snap || listDue(listSnapshotMs)) rebuildList().catch(() => {});
+    armListLoop();
   }
 
   // p45 S2 / D16 (+k176 lead / lane, +p53 parent / line): stamp taskName / spawnedBy / continues from deps.lineage (lib/tasks.js lineage). At most one
@@ -1146,6 +1209,11 @@ function createSessionRoutes(deps) {
   // true when answered. `u` is the parsed URL.
   function handle(req, res, u) {
     const p = u.pathname;
+    if (p === '/cmux/sessions-stream') {
+      if (req.method !== 'GET') return false;
+      listStream(req, res);
+      return true;
+    }
     if (p === '/cmux/sessions') {
       if (req.method !== 'GET') return false;
       list(res).catch(() => send(res, 500, { error: 'sessions_failed' }));
@@ -1242,7 +1310,7 @@ function createSessionRoutes(deps) {
   }
 
   // HMX24-07: sizes of the maps kept across builds, for tests and the memory check.
-  const cacheSizes = () => ({ kindMemo: kindMemo.size, rowCache: rowCache.size, rowRecs: rowRecs.size, calls: { ...lastCalls } });
+  const cacheSizes = () => ({ listStreams: listClients.size, kindMemo: kindMemo.size, rowCache: rowCache.size, rowRecs: rowRecs.size, calls: { ...lastCalls } });
   return { handle, tmuxTarget, tmuxKeyTarget, choose, rename, invalidateList, cacheSizes };
 }
 

@@ -713,7 +713,7 @@ async function handleApi(req, res, u) {
   req.cmuxRes = res;   // lib/read-body.js answers 500 through it if a body handler throws
   // BUG2: GET/query routes carry ?machine=; same bridge-machineId learning as readBody does for bodies.
   // p42 R9: /api/sessions?machine=<alias> too, so a cold alias of a disallowed machine resolves (402, not 404).
-  if ((p.startsWith('/api/cmux/') && !p.startsWith('/api/cmux/fs/download')) || p === '/api/sessions' || p.startsWith('/api/sessions/')) {
+  if ((p.startsWith('/api/cmux/') && !p.startsWith('/api/cmux/fs/download')) || p === '/api/sessions' || p === '/api/sessions-stream' || p.startsWith('/api/sessions/')) {
     const qm = u.searchParams.get('machine');
     if (qm) await ensureMachine(qm).catch(() => {});
   }

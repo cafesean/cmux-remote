@@ -3223,7 +3223,7 @@ function dispatchCmux(req, res, u) {
   if (p.startsWith('/cmux/gitread/')) return cmuxGitRead(req, res, u, p.slice('/cmux/gitread/'.length));
   if (req.method === 'GET' && p === '/cmux/session-events') return cmuxSessionEvents(res, u);
   if (req.method === 'GET' && p === '/cmux/notifications') return cmuxNotifications(res);
-  if ((p === '/cmux/sessions' || p.startsWith('/cmux/sessions/')) && sessionRoutes.handle(req, res, u)) return;
+  if ((p === '/cmux/sessions' || p === '/cmux/sessions-stream' || p.startsWith('/cmux/sessions/')) && sessionRoutes.handle(req, res, u)) return;
 
   // ----- pane layout (multi-pane mirror) -----
   if (req.method === 'GET' && (p === '/cmux/layout' || p === '/cmux/layout-stream')) {

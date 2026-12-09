@@ -49,6 +49,17 @@ const LIMITS = Object.freeze({
     threadPageSize: 20,           // assistantThreadPageSize: messages per hmx-assist thread page; older messages stay reachable with before=<cursor>
     apiTimeoutMs: 10000,          // assistantApiTimeoutMs: one hmx-assist read settles by then (Bun: a unix read can otherwise stay pending forever)
   }),
+  // HMXL-004 (p49 A2.4): GET /cmux/sessions-stream pushes the list snapshot when it changes, so clients stop
+  // polling GET /cmux/sessions. Each stream also counts against the thread-stream cap (sessions/routes.js maxStreams 32).
+  listStream: Object.freeze({
+    // One stream per app process per Mac (the app shares it across windows). Two Macs, a phone and an iPad
+    // are 4 apps; doubled so a reconnect fits while the old stream waits for its gone check (goneCheckMs).
+    // The next one gets 429 too_many_list_streams and that client keeps its 5 s poll.
+    max: 8,
+    // A client that left is noticed this fast even when the runtime never emits 'close' (Bun, see
+    // lib/front-door.js watchGone); same period as front-door GONE_POLL_MS.
+    goneCheckMs: 1000,
+  }),
   sessionsProxy: Object.freeze({
     listStaleRaceMs: 4000,        // HMX21-04: with a last good list, a live list read slower than this answers that list (stale) and finishes behind it
   }),
