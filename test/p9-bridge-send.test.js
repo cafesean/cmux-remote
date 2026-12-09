@@ -471,32 +471,34 @@ test('AC8 — no /cmux/send caller in the repo string-matches ' + GONE_CODE, () 
 
 // ---- send trace: one `send:` line per send, never the text or the surface --------------------------
 
-const TRACE_RE = /^send: target=cmux len=(\d+) pasted=(ok|err|skip) enter=(ok|err|skip) enterTries=(\d+) inputEmptyAfter=(yes|no|unknown) ms=\d+$/;
+const TRACE_RE = /^send: target=cmux len=(\d+) pasted=(ok|reused|err|skip) enter=(ok|err|skip) enterTries=(\d+) inputEmptyAfter=(yes|no|unknown) pasteSeen=(yes|no|unknown|reused) ms=\d+$/;
 
-test('trace — text that never leaves the prompt line: Enter retried, 409 send_not_submitted, inputEmptyAfter=no', async () => {
+test('trace — text that never leaves the prompt line: not pasted on top of itself (k115), Enter retried, 409 send_not_submitted, inputEmptyAfter=no', { timeout: 20000 }, async () => {   // k115: real Enter back-off / paste wait
   plan({ ...OK_PLAN, 'read-screen': { screen: 'earlier output\n────────\n> ' + TEXT + '\n────────\n  ? for shortcuts\n' } });
   const r = await post({ surface: SURFACE, text: TEXT, submit: true });
   assert.equal(r.status, 409);
   assert.equal(r.json.error, 'send_not_submitted');
-  assert.deepEqual(sendCommands(), ['send-text', 'send-key', 'send-key', 'send-key'], 'one paste, 1 + enterRetries Enters');
+  // The box already holds this text when the send starts (pane read before pasting): k115 reuses it.
+  assert.deepEqual(sendCommands(), ['send-key', 'send-key', 'send-key', 'send-key', 'send-key'], 'no second paste, 1 + enterRetries Enters');
   assert.equal(r.trace.length, 1, 'exactly one send line');
   const m = TRACE_RE.exec(r.trace[0]);
   assert.ok(m, r.trace[0]);
-  assert.deepEqual(m.slice(1), [String(TEXT.length), 'ok', 'ok', '3', 'no']);
+  assert.deepEqual(m.slice(1), [String(TEXT.length), 'reused', 'ok', '5', 'no', 'reused']);
   assert.ok(!r.trace[0].includes(TEXT) && !r.trace[0].includes(SURFACE), 'no text, no surface id in the line');
 });
 
-test('trace — an empty prompt line after Enter logs inputEmptyAfter=yes', async () => {
+test('trace — an empty prompt line after Enter logs inputEmptyAfter=yes', { timeout: 20000 }, async () => {   // k115: real Enter back-off / paste wait
   plan({ ...OK_PLAN, 'read-screen': { screen: '> ' + TEXT + '\n\u23fa working\n────────\n> \n────────\n' } });
   const r = await post({ surface: SURFACE, text: TEXT, submit: true });
   assert.equal(r.status, 200);
   assert.deepEqual(sendCommands(), ['send-text', 'send-key'], 'submitted first time: one Enter only');
-  assert.deepEqual(TRACE_RE.exec(r.trace[0]).slice(1), [String(TEXT.length), 'ok', 'ok', '1', 'yes']);
+  // The fake screen never shows the paste on the prompt line: Enter goes after pasteSeenMaxMs (pasteSeen=no).
+  assert.deepEqual(TRACE_RE.exec(r.trace[0]).slice(1), [String(TEXT.length), 'ok', 'ok', '1', 'yes', 'no']);
 });
 
-test('trace — a refused Enter logs enter=err and does not read the prompt', async () => {
+test('trace — a refused Enter logs enter=err and does not read the prompt', { timeout: 20000 }, async () => {   // k115: real Enter back-off / paste wait
   plan({ ...OK_PLAN, 'send-key': { mode: 'fail' }, 'read-screen': { screen: '> \n' } });
   const r = await post({ surface: SURFACE, text: TEXT, submit: true });
   assert.equal(r.status, 502);
-  assert.deepEqual(TRACE_RE.exec(r.trace[0]).slice(1), [String(TEXT.length), 'ok', 'err', '1', 'unknown']);
+  assert.deepEqual(TRACE_RE.exec(r.trace[0]).slice(1), [String(TEXT.length), 'ok', 'err', '1', 'unknown', 'no']);
 });

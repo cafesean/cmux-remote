@@ -1324,9 +1324,9 @@ function sendIo(surface, tmuxTarget) {
     readScreen: () => cmuxP(['read-screen', '--surface', surface], sendTraceCfg.get('sendTrace', 'readTimeoutMs')),
   };
 }
-function sendCheckedTo(surface, tmuxTarget, text, submit) {
+function sendCheckedTo(surface, tmuxTarget, text, submit, enterOnly) {
   const io = sendIo(surface, tmuxTarget);
-  return sendTrace.sendChecked({ text, submit, typeText: () => io.typeText(text), pressEnter: io.pressEnter, settleMs: io.settleMs, readScreen: io.readScreen });
+  return sendTrace.sendChecked({ text, submit, typeText: () => io.typeText(text), pressEnter: io.pressEnter, settleMs: io.settleMs, readScreen: io.readScreen, enterOnly: !!enterOnly });
 }
 // send_not_submitted (409): the text sat in the input box through every Enter. Remembered by sendId
 // like the unproved 502s, so a retry of the same id never pastes the text a second time.
@@ -1368,12 +1368,16 @@ function cmuxSend(req, res) {
     // D133: dedupe by sendId BEFORE the queue, so a retry never queues a second typing.
     let sidKey = null;
     let settle = null;
+    let enterOnly = false;
     if (b.sendId != null) {
       if (typeof b.sendId !== 'string' || !SEND_ID_RE.test(b.sendId)) return send(res, 400, { error: 'bad_send_id' });
       sidKey = surface.toLowerCase() + '\u0000' + b.sendId;
       pruneSendSeen();
       const hit = SEND_SEEN.get(sidKey);
-      if (hit) return send(res, hit.code, dupBody(hit.body));
+      // k115: a retry of a send that ended send_not_submitted (its text still in the box) presses Enter
+      // again when the box still holds that text; it never pastes the text a second time.
+      if (hit && hit.body && hit.body.error === SEND_NOT_SUBMITTED) { SEND_SEEN.delete(sidKey); enterOnly = true; }
+      else if (hit) return send(res, hit.code, dupBody(hit.body));
       const pending = SEND_INFLIGHT.get(sidKey);
       if (pending) return pending.then((r) => send(res, r.code, dupBody(r.body)));
       SEND_INFLIGHT.set(sidKey, new Promise((r) => { settle = r; }));
@@ -1399,7 +1403,7 @@ function cmuxSend(req, res) {
     let check = { enterTries: 0, inputEmptyAfter: 'unknown' };
     // One self-checked send: 200, 409 send_not_submitted (text still in the box), or the 502 write errors.
     const finish = (r) => {
-      check = { enterTries: r.enterTries, inputEmptyAfter: r.inputEmptyAfter };
+      check = { enterTries: r.enterTries, inputEmptyAfter: r.inputEmptyAfter, pasteSeen: r.pasteSeen };
       if (r.ok) return answer(200, { ok: true });
       if (r.error === SEND_NOT_SUBMITTED) return answer(409, { error: SEND_NOT_SUBMITTED });
       return answer(502, { error: r.error, detail: r.detail });
@@ -1410,7 +1414,7 @@ function cmuxSend(req, res) {
       if (tgt) {
         traceKind = 'tmux';
         if (wants) return answer(409, { error: 'seq_unavailable' });   // no grid seq for a tmux-only pane
-        return finish(await sendCheckedTo(surface, tgt, text, !!b.submit));
+        return finish(await sendCheckedTo(surface, tgt, text, !!b.submit, enterOnly));
       }
       if (wants) {
         const cur = await new Promise((resolve) => gridPayload(surface, resolve));
@@ -1425,11 +1429,11 @@ function cmuxSend(req, res) {
       const att = text && !tmuxCli ? await sessionRoutes.tmuxKeyTarget(surface) : null;
       if (att) {
         traceKind = 'tmux-attached';
-        return finish(await sendCheckedTo(surface, att, text, !!b.submit));
+        return finish(await sendCheckedTo(surface, att, text, !!b.submit, enterOnly));
       }
       // Plain cmux pane. A failed paste (send_failed, or the unproved text_command_unconfirmed) never
       // gets an Enter; the Enter waits out the paste-burst settle and is then self-checked.
-      return finish(await sendCheckedTo(surface, null, text, !!b.submit));
+      return finish(await sendCheckedTo(surface, null, text, !!b.submit, enterOnly));
     };
     serializeSend(surface, async () => {
       const t0 = Date.now();
@@ -2342,7 +2346,11 @@ function cmuxUpload(req, res) {
       try { name = decodeURIComponent(name); } catch (_) { /* keep the raw form; safeName still runs */ }
       const target = await writeUpload(name, Buffer.concat(chunks));
       send(res, 200, { ok: true, path: target, name: target.split('/').pop(), bytes: size });
+      // k115: one positive line per upload (bytes + extension only, never the name or path), so a
+      // "send with an image" can be traced to the Mac that received the file.
+      console.log(`upload: ok bytes=${size} ext=${(target.match(/\.([A-Za-z0-9]{1,8})$/) || [, '-'])[1].toLowerCase()}`);
     } catch (e) {
+      console.log(`upload: err bytes=${size} code=${(e && e.code) || 'error'}`);
       send(res, 500, { error: 'write_failed', detail: String((e && e.message) || e).slice(0, 200) });
     }
   });

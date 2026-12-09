@@ -84,8 +84,16 @@ const LIMITS = Object.freeze({
     readTimeoutMs: 1500,          // that read gives up after this (inputEmptyAfter=unknown)
     tailRows: 12,                 // bottom screen rows searched for the input prompt line
     probeChars: 24,               // chars of the sent text's first line looked for on the prompt line
-    enterRetries: 2,              // extra Enters while the sent text is confirmed still on the prompt line
-    retryDelayMs: 400,            // wait after each extra Enter before re-reading the prompt line
+    // k115: 2 -> 4. A text + image send to a tmux-attached Claude pane sat unsent through 3 Enters
+    // (mini bridge.log enterTries=3 inputEmptyAfter=no); more tries with the back-off below give a slow
+    // image conversion up to ~4 s more. Each extra Enter only fires while the text is confirmed in the box.
+    enterRetries: 4,              // extra Enters while the sent text is confirmed still on the prompt line
+    retryDelayMs: 400,            // wait after extra Enter n is retryDelayMs x n before re-reading (k115 back-off)
+    // k115: Claude Code takes a paste in asynchronously (an image path becomes "[Image #N]"); an Enter
+    // before the paste shows on the prompt line is swallowed. Poll the prompt line until it shows the
+    // paste, at most pasteSeenMaxMs, then Enter anyway (pasteSeen=no in the send: line).
+    pasteSeenMaxMs: 2000,         // longest wait for the paste to show on the prompt line
+    pasteSeenPollMs: 150,         // prompt-line re-read cadence during that wait
   }),
   choice: {
     choiceScreenTailRows: 40,     // bottom grid rows the menu parser looks at
