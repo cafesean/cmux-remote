@@ -30,11 +30,12 @@ test('stop marker is read once by the next start, none when absent', () => {
 
 test('every self-stop in the tunnel supervisor logs before it signals', () => {
   const src = fs.readFileSync(RUNTIME_SRC, 'utf8');
-  const tick = src.slice(src.indexOf('setInterval(() => {\n    const why = portCheck(port);'));
+  const tick = src.slice(src.indexOf("require('./lib/tunnel-owner').ownerCheck({"));
   assert.ok(tick.length > 0, 'owner check found');
   const stopAt = tick.indexOf("stop('port_not_ours'");
   const killAt = tick.indexOf("process.kill(process.pid, 'SIGTERM')");
   assert.ok(stopAt > 0 && killAt > stopAt, 'port_not_ours line is written before the SIGTERM');
+  assert.match(src, /setInterval\(ownerTick, TUNNEL_OWNER_CHECK_MS\)/);
   assert.match(src, /stop\('signal', \[\['sig', sig\], \['caller', 'external'\]\]\)/);
   assert.match(src, /log\('tunnel-agent-start', \[\['prev', reason\.takeLastStop\(marker\)\]/);
 });

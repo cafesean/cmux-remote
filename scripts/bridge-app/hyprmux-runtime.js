@@ -85,29 +85,19 @@ function readEnvPort() {
 /** True when the TCP listener on 127.0.0.1:port belongs to this user AND its executable is this bundle's runtime. */
 function portIsOurs(port) { return portCheck(port) === 'ok'; }
 
-/** k37: 'ok', or why the check failed (logged with the tunnel stop): lsof_timeout, no_listener, runtime_missing,
- *  listener_not_runtime (another binary holds the port, or lsof printed no txt path). */
+/** k37: 'ok', a positive foreign read (no_listener, listener_not_runtime) or UNKNOWN (lsof_timeout, lsof_error,
+ *  runtime_missing). Classification lives in lib/tunnel-owner.js; an unknown read never stops a running tunnel. */
 function portCheck(port) {
   const { execFileSync } = require('child_process');
-  let timedOut = false;
   const run = (bin, args) => {
-    try { return execFileSync(bin, args, { encoding: 'utf8', timeout: 3000, stdio: ['ignore', 'pipe', 'ignore'] }); } catch (e) {
-      if (e && (e.code === 'ETIMEDOUT' || e.signal === 'SIGTERM')) timedOut = true;
-      return (e && e.stdout) || '';
+    try { return { status: 'ok', out: execFileSync(bin, args, { encoding: 'utf8', timeout: 3000, stdio: ['ignore', 'pipe', 'pipe'] }) }; } catch (e) {
+      if (e && (e.code === 'ETIMEDOUT' || e.signal === 'SIGTERM')) return { status: 'timeout', out: '' };
+      // lsof exits 1 with nothing on stderr when it ran and matched nothing; anything else is a failed read.
+      if (e && e.status === 1 && !String(e.stderr || '').trim()) return { status: 'nomatch', out: String(e.stdout || '') };
+      return { status: 'error', out: '' };
     }
   };
-  const pids = run('/usr/sbin/lsof', ['-nP', '-a', '-u', String(process.getuid()), `-iTCP@127.0.0.1:${port}`, '-sTCP:LISTEN', '-Fp'])
-    .split('\n').filter((l) => l.startsWith('p')).map((l) => l.slice(1));
-  if (!pids.length) return timedOut ? 'lsof_timeout' : 'no_listener';
-  let mine;
-  try { mine = fs.realpathSync(RUNTIME); } catch (_) { return 'runtime_missing'; }
-  const ours = pids.some((pid) => {
-    const txt = run('/usr/sbin/lsof', ['-nP', '-a', '-p', pid, '-d', 'txt', '-Fn']).split('\n').find((l) => l.startsWith('n'));
-    if (!txt) return false;
-    try { return fs.realpathSync(txt.slice(1)) === mine; } catch (_) { return false; }
-  });
-  if (ours) return 'ok';
-  return timedOut ? 'lsof_timeout' : 'listener_not_runtime';
+  return require('./lib/tunnel-owner').classify(port, { run, realpath: fs.realpathSync, runtime: RUNTIME, uid: process.getuid() });
 }
 
 if (mode === 'tunnel') {
@@ -119,7 +109,8 @@ if (mode === 'tunnel') {
   // Security review 2026-11-06 (P1): 127.0.0.1 ports are shared by every user on the Mac. If another user
   // takes our port while our server is down, phones (through this tunnel) would hand it their device keys.
   // So cloudflared only runs while the listener on PORT is this bundle's own runtime, checked at start and
-  // every TUNNEL_OWNER_CHECK_MS (LIMITS.md "HyprMux tunnel listener check").
+  // every TUNNEL_OWNER_CHECK_MS (LIMITS.md "HyprMux tunnel listener check"); a running tunnel stops only after
+  // OWNER_MISS_LIMIT consecutive foreign reads (lib/tunnel-owner.js).
   const TUNNEL_OWNER_CHECK_MS = 10 * 1000;
   // k37: every start and stop of this agent writes one core.log line (reason + caller) before it acts. launchd
   // discards this supervisor's stderr, so console.error alone left cloudflared's stops without a sender.
@@ -147,14 +138,19 @@ if (mode === 'tunnel') {
   supervise(cloudflared, ['tunnel', '--no-autoupdate', '--protocol', 'http2', 'run'], env, fd === null ? 'inherit' : ['ignore', fd, fd],
     (sig) => { if (!selfStop) stop('signal', [['sig', sig], ['caller', 'external']]); },
     (code, sig) => { if (!selfStop) log('tunnel-agent-exit', [['code', code === null ? '-' : code], ['sig', sig || '-']]); });
-  setInterval(() => {
-    const why = portCheck(port);
-    if (why === 'ok') return;
-    console.error(`hyprmux-runtime: port ${port} no longer served by this HyprMux (${why}); stopping the tunnel`);
-    selfStop = true;
-    stop('port_not_ours', [['detail', why], ['caller', 'owner_check']]);
-    process.kill(process.pid, 'SIGTERM');   // supervise() forwards it to cloudflared, then exits
-  }, TUNNEL_OWNER_CHECK_MS).unref();
+  // k37: a timed-out or failed read is unknown and never stops the tunnel; only OWNER_MISS_LIMIT consecutive
+  // positive foreign reads do (lib/tunnel-owner.js). Every miss and unknown read writes a core.log line with the count.
+  const ownerTick = require('./lib/tunnel-owner').ownerCheck({
+    check: () => portCheck(port),
+    log,
+    stop: (why, misses) => {
+      console.error(`hyprmux-runtime: port ${port} no longer served by this HyprMux (${why}, ${misses} checks); stopping the tunnel`);
+      selfStop = true;
+      stop('port_not_ours', [['detail', why], ['count', misses], ['caller', 'owner_check']]);
+      process.kill(process.pid, 'SIGTERM');   // supervise() forwards it to cloudflared, then exits
+    },
+  });
+  setInterval(ownerTick, TUNNEL_OWNER_CHECK_MS).unref();
 } else if (!logged) {
   const fd = openLog();
   supervise(process.execPath, [mode], Object.assign({}, process.env, { HYPRMUX_LOGGED: '1' }), ['ignore', fd, fd]);
