@@ -1,7 +1,7 @@
 'use strict';
 // HMX216 round 2: the mini's client mix against a real bridge.js child on fake cmux/tmux/ps, spawns per minute by caller.
 // Usage: node scripts/hmx216-load/run.js [seconds] [runtime=node|bun]
-// Mix per minute (mini routes, m-release-captain-189): sessions list 35, screen 24, notifications 12,
+// Mix per minute (a busy Mac, measured): sessions list 35, screen 24, notifications 12,
 // chrome-prompt 8, 2 layout streams, 4 thread streams (4 clients). 35 tmux sessions, a claude in each pane.
 const { spawn } = require('child_process');
 const fs = require('fs'); const os = require('os'); const path = require('path');
