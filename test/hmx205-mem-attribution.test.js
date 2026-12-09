@@ -93,10 +93,10 @@ test('line format: MB fields, jscObjects only when bun:jsc is present, routes so
   ma._reset();
   for (const u of ['/cmux/list', '/cmux/list?x=1', '/cmux/send']) ma.onRequest({ method: 'GET', url: u }, fakeRes());
   const line = ma.tick({ memoryUsage: fakeMem, jsc: () => ({ heapStats: () => ({ objectCount: 1234 }) }) });
-  assert.equal(line, 'mem rss=548.0 heapUsed=20.3 external=3.0 arrayBuffers=1.5 jscObjects=1234 streams=0 streamBuffered=0 inflight=3 inflightOld=- spawns=- routes=GET/cmux/list:2,GET/cmux/send:1 outbound=0');
+  assert.equal(line, 'mem rss=548.0 heapUsed=20.3 external=3.0 arrayBuffers=1.5 jscObjects=1234 streams=0 streamBuffered=0 inflight=3 inflightOld=- spawns=- spawnsBy=- routes=GET/cmux/list:2,GET/cmux/send:1 outbound=0');
   const noBun = ma.tick({ memoryUsage: fakeMem, jsc: noJsc });
   assert.ok(!noBun.includes('jscObjects'));
-  assert.match(noBun, /^mem rss=\S+ heapUsed=\S+ external=\S+ arrayBuffers=\S+ streams=\d+ streamBuffered=\d+ inflight=\d+ inflightOld=\S+ spawns=\S+ routes=\S+ outbound=\d+$/);
+  assert.match(noBun, /^mem rss=\S+ heapUsed=\S+ external=\S+ arrayBuffers=\S+ streams=\d+ streamBuffered=\d+ inflight=\d+ inflightOld=\S+ spawns=\S+ spawnsBy=\S+ routes=\S+ outbound=\d+$/);
 });
 
 test('counters reset after a tick', () => {
@@ -104,7 +104,7 @@ test('counters reset after a tick', () => {
   ma.onRequest({ method: 'POST', url: '/cmux/send' }, fakeRes());
   ma._state.counters.outbound = 3;
   assert.match(ma.tick({ memoryUsage: fakeMem, jsc: noJsc }), /routes=POST\/cmux\/send:1 outbound=3$/);
-  assert.match(ma.tick({ memoryUsage: fakeMem, jsc: noJsc }), /spawns=- routes=- outbound=0$/);
+  assert.match(ma.tick({ memoryUsage: fakeMem, jsc: noJsc }), /spawns=- spawnsBy=- routes=- outbound=0$/);
 });
 
 test('install: hooks server requests, timer is unref\'d, a throwing tick never throws', () => {
@@ -182,4 +182,43 @@ test('inflightOld: distinct routes capped by maxKeys, the rest under other', () 
   const old = / inflightOld=(\S+) /.exec(ma.tick({ memoryUsage: fakeMem, jsc: noJsc }))[1].split(',');
   assert.equal(old.length, ma.MEM_ATTRIBUTION_MAX_KEYS + 1);
   assert.ok(old.includes('other:3:60'));
+});
+
+// HMX216 r3: spawnsBy names the spawn site (file:line above the shared wrappers), top N, never args.
+test('spawnsBy: cmd@file:line of the caller above the wrappers, top spawnsByTop, no args or names', () => {
+  ma._reset();
+  const cp = { execFile: () => 'f', spawn: () => 's' };
+  ma.patchModules({ childProcess: cp, nets: [], global: {}, force: true });
+  // No `return f()` here: JSC (Bun) drops strict-mode tail-call frames, so the site would vanish from the stack.
+  function cli(args) { const r = cp.execFile('/Applications/x/cmux', args); return r; }   // a shared wrapper: skipped
+  function readLayout() { const r = cli(['tree', '--json', 'session-secret']); return r; }
+  const here = Number(new Error().stack.split('\n')[1].match(/:(\d+):\d+\)?$/)[1]);
+  const cliLine = here - 2;   // the wrapper's own line: never the label
+  for (let i = 0; i < 3; i++) readLayout();
+  cp.spawn('/usr/bin/tmux', ['capture-pane', '-t', '=worker-name']);
+  const line = ma.tick({ memoryUsage: fakeMem, jsc: noJsc });
+  const by = / spawnsBy=(\S+) /.exec(line)[1];
+  // node names readLayout's line; Bun (JSC) may report the loop that called it. Either way a caller, never cli.
+  const m = /^cmux@hmx205-mem-attribution\.test\.js:(\d+):3$/.exec(by.split(',')[0]);
+  assert.ok(m && Number(m[1]) !== cliLine && [here - 1, here + 2].includes(Number(m[1])), by);
+  assert.match(by, /,tmux@hmx205-mem-attribution\.test\.js:\d+:1$/);
+  for (const bad of ['session-secret', 'worker-name', 'capture-pane', '/usr/', '/Applications']) assert.ok(!line.includes(bad), bad);
+});
+
+test('spawnsBy: capped at memAttribution.spawnsByTop (8) sites; spawnSite parses node and bun frames', () => {
+  assert.equal(ma.MEM_ATTRIBUTION_SPAWNS_BY_TOP, require('../config/limits').get('memAttribution', 'spawnsByTop'));
+  assert.equal(ma.MEM_ATTRIBUTION_SPAWNS_BY_TOP, 8);
+  ma._reset();
+  const cp = { execFile: () => 'f' };
+  ma.patchModules({ childProcess: cp, nets: [], global: {}, force: true });
+  const sites = Array.from({ length: 10 }, (_, i) => new Function('cp', `return function site${i}() { cp.execFile('ps', []); };`)(cp));
+  for (const f of sites) f();
+  const by = / spawnsBy=(\S+) /.exec(ma.tick({ memoryUsage: fakeMem, jsc: noJsc }))[1];
+  assert.ok(by.split(',').length <= 8, by);
+  const root = require('path').join(__dirname, '..');
+  const st = `Error\n    at cli (${root}/bridge.js:116:10)\n    at cmux (${root}/bridge.js:219:3)\n    at async readTree (${root}/bridge.js:244:5)`;
+  assert.equal(ma.spawnSite(st), 'bridge.js:244');
+  assert.equal(ma.spawnSite(`Error\n    at <anonymous> (${root}/sessions/procs.js:60:5)\n    at run (${root}/sessions/procs.js:59:10)\n    at tmuxSocketState (${root}/sessions/procs.js:75:9)`), 'procs.js:75');
+  assert.equal(ma.spawnSite(`Error\n    at <anonymous> (${root}/bridge.js:12:1)`), 'bridge.js:12', 'only wrappers: first Bridge frame');
+  assert.equal(ma.spawnSite('Error\n    at x (/elsewhere/y.js:1:1)'), '?');
 });

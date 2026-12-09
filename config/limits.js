@@ -100,6 +100,9 @@ const LIMITS = Object.freeze({
     maxKeys: 64,
     // diagnostic: a request older than this is listed in the mem line, HMX-205. Guard name: MEM_ATTRIBUTION_INFLIGHT_OLD_MS.
     inflightOldMs: 30000,
+    // HMX216 r3: the mem line's spawnsBy field lists this many spawn sites (cmd@file:line), highest count first.
+    // Guard name: MEM_ATTRIBUTION_SPAWNS_BY_TOP.
+    spawnsByTop: 8,
   }),
   // Send trace (lib/send-trace.js): one bridge.log `send:` line per /cmux/send. Rows in LIMITS.md.
   sendTrace: Object.freeze({
