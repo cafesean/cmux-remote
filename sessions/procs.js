@@ -50,6 +50,7 @@ const LIMITS = {
   screenCacheMax: 256,       // D264: remembered surface -> session matches
   codexOpenCacheMs: 2000,    // p46: `lsof -p <codex pid>` is cached this long (one spawn per Codex pid, not per request); lsof output cut at codexOpenMaxBytes
   codexOpenMaxBytes: 256 * 1024,
+  envBatchRounds: 3,         // CMUX_SURFACE_ID chains per socket per snapshot when sessions vanish mid-chain; the rest are read alone
 };
 
 // The cmux app's own process (args of the main executable, not its bundled CLI helpers).
@@ -126,39 +127,91 @@ function findAgent(table, rootPid) {
 // Printable: tmux escapes control characters (\x1f) in format output when the locale is not UTF-8,
 // which a launchd-started bridge's is not.
 const SEP = '|^|';
-// HMX216: one tmux call for all sessions' CMUX_SURFACE_ID. Returns the Set of sessions whose env section
-// came back (surfaceId set on each, null when unset). A failed or cut-short chain returns what it reached.
+// HMX216: one tmux call for all sessions' CMUX_SURFACE_ID. Returns { done, failed }: the Set of sessions whose
+// env section came back (surfaceId set on each, null when unset) and the session the chain stopped at (or null).
+// Each section sits between markers carrying the session's index in `list`, never `#{session_name}`: a
+// `display-message -t =NAME` (no colon) resolves no session on tmux 3.x, so the name expanded empty and the
+// batch matched nothing (every session then took its own read). The target is `=NAME:` (session NAME's
+// current window), so a session gone since list-panes stops the chain right at its own marker.
 const ENV_MARK = `${SEP}S${SEP}`;
+const ENV_END = `${SEP}E${SEP}`;
 async function batchSurfaceIds(tmux, socket, list) {
   const done = new Set();
-  if (!list.length) return done;
+  if (!list.length) return { done, failed: null };
   const args = [];
-  for (const s of list) {
+  list.forEach((s, i) => {
     if (args.length) args.push(';');
-    args.push('display-message', '-p', '-t', `=${s.name}`, `${ENV_MARK}#{session_name}`, ';', 'show-environment', '-t', `=${s.name}`);
-  }
+    const t = `=${s.name}:`;
+    args.push('display-message', '-p', '-t', t, `${ENV_MARK}${i}`, ';', 'show-environment', '-t', `=${s.name}`,
+      ';', 'display-message', '-p', '-t', t, `${ENV_END}${i}`);
+  });
   let out = '';
-  try { out = String(await site('procs.snapshot.env', () => tmux(socket, args)) || ''); } catch (e) { out = String((e && e.stdout) || ''); }
-  const byName = new Map(list.map((s) => [s.name, s]));
+  let ok = true;
+  try { out = String(await site('procs.snapshot.env', () => tmux(socket, args)) || ''); } catch (e) { ok = false; out = String((e && e.stdout) || ''); }
+  // A section counts only once its end marker printed: a chain cut short inside it proves nothing about it.
   let cur = null;
+  let id = null;
+  let next = 0;
   for (const line of out.split('\n')) {
     if (line.startsWith(ENV_MARK)) {
-      cur = byName.get(line.slice(ENV_MARK.length)) || null;
-      if (cur) { cur.surfaceId = null; done.add(cur); }
+      const i = Number(line.slice(ENV_MARK.length));
+      cur = i === next ? list[i] : null;
+      id = null;
+      continue;
+    }
+    if (line.startsWith(ENV_END)) {
+      if (cur && Number(line.slice(ENV_END.length)) === next) { cur.surfaceId = id; done.add(cur); next++; }
+      cur = null;
       continue;
     }
     const m = cur && /^CMUX_SURFACE_ID=(\S+)/.exec(line);
-    if (m) cur.surfaceId = m[1];
+    if (m) id = m[1];
   }
-  // A session's marker can print before its show-environment fails; only trust sections that were followed
-  // by the next marker or by the end of a successful run. Simplest safe rule: the last section is trusted
-  // only when the chain reached every session.
-  if (done.size && done.size < list.length && cur) { done.delete(cur); }
-  return done;
+  return { done, failed: ok ? null : (list[next] || null) };
+}
+
+// Per socket: name -> { created, surfaceId, at }. A session keeps its CMUX_SURFACE_ID for life in practice; it is
+// re-read when the session is new or recreated (session_created changed) or the entry is older than the refresh.
+const surfaceIdCache = new Map();
+const resetSurfaceIdCache = () => surfaceIdCache.clear();
+
+// Fill s.surfaceId for every session on one socket. Steady state: 0 tmux calls between refreshes. A due set is
+// read in one chain; a chain cut short goes on from the session after the failing one (bounded rounds); the
+// failing session is read alone once and its result (null on failure) is kept until the next refresh.
+async function tmuxSurfaceIds(tmux, socket, all, now) {
+  const refreshMs = require('../config/limits').get('poll', 'tmuxSurfaceIdRefreshMs');
+  let cache = surfaceIdCache.get(socket);
+  if (!cache) { cache = new Map(); surfaceIdCache.set(socket, cache); }
+  const live = new Set(all.map((s) => s.name));
+  for (const k of cache.keys()) if (!live.has(k)) cache.delete(k);
+  let due = [];
+  for (const s of all) {
+    const c = cache.get(s.name);
+    if (c && c.created === s.created && now - c.at < refreshMs) s.surfaceId = c.surfaceId;
+    else due.push(s);
+  }
+  const keep = (s) => cache.set(s.name, { created: s.created, surfaceId: s.surfaceId || null, at: now });
+  const alone = [];
+  for (let round = 0; due.length && round < LIMITS.envBatchRounds; round++) {
+    const { done, failed } = await batchSurfaceIds(tmux, socket, due);
+    for (const s of done) keep(s);
+    if (!failed) { due = due.filter((s) => !done.has(s)); break; }
+    alone.push(failed);
+    due = due.slice(due.indexOf(failed) + 1).filter((s) => !done.has(s));
+  }
+  for (const s of due) alone.push(s);   // rounds used up: these are read alone too (bounded by tmuxSessionsMax)
+  await Promise.all(alone.map(async (s) => {
+    try {
+      const env = await site('procs.snapshot.env1', () => tmux(socket, ['show-environment', '-t', `=${s.name}`, 'CMUX_SURFACE_ID']));
+      const m = /^CMUX_SURFACE_ID=(\S+)/m.exec(String(env || ''));
+      s.surfaceId = m ? m[1] : null;
+    } catch (_) { s.surfaceId = null; }
+    keep(s);
+  }));
 }
 
 // Every pane of every session on one socket, plus each session's CMUX_SURFACE_ID and attach count.
-async function tmuxSocketState(tmux, socket) {
+async function tmuxSocketState(tmux, socket, now) {
   let out;
   try {
     out = await site('procs.snapshot.panes', () => tmux(socket, ['list-panes', '-a', '-F',
@@ -190,19 +243,10 @@ async function tmuxSocketState(tmux, socket) {
       if (s && pid > 0) s.clientPids.push(pid);
     }
   } catch (_) { /* no clients / old tmux: attached count still stands */ }
-  // HMX216: every session's CMUX_SURFACE_ID in ONE tmux call (was one show-environment per session, ~35
-  // spawns per snapshot on the mini). A `;` chain of `display-message <marker>` + `show-environment -t =NAME`
-  // per session; tmux stops the chain at the first error (a session gone since list-panes), so any session
-  // the chain did not reach falls back to its own read. The env text is parsed here only, never logged.
+  // HMX216: every session's CMUX_SURFACE_ID from a per-session cache, read in one `;` chain when due (was one
+  // show-environment per session per snapshot). The env text is parsed here only, never logged.
   const all = [...sessions.values()];
-  const seen = await batchSurfaceIds(tmux, socket, all);
-  await Promise.all(all.filter((s) => !seen.has(s)).map(async (s) => {
-    try {
-      const env = await site('procs.snapshot.env1', () => tmux(socket, ['show-environment', '-t', `=${s.name}`, 'CMUX_SURFACE_ID']));
-      const m = /^CMUX_SURFACE_ID=(\S+)/m.exec(String(env || ''));
-      s.surfaceId = m ? m[1] : null;
-    } catch (_) { s.surfaceId = null; }
-  }));
+  await tmuxSurfaceIds(tmux, socket, all, now);
   return all;
 }
 
@@ -214,7 +258,7 @@ function snapshot(deps) {
   const sockets = d.tmuxSockets || defaultSockets();
   return Promise.all([
     psAll().then(parsePs, () => null),
-    Promise.all(sockets.map((s) => tmuxSocketState(tmux, s))).then((all) => all.flat().filter(Boolean)),
+    Promise.all(sockets.map((s) => tmuxSocketState(tmux, s, (d.now || Date.now)()))).then((all) => all.flat().filter(Boolean)),
   ]).then(([table, sessions]) => ({ table, sessions }));
 }
 
@@ -776,4 +820,4 @@ async function tmuxGrid(target, deps) {
   return { seq, grid: redactGrid(grid) };
 }
 
-module.exports = { attachedSession, envOwner, surfaceOwner, screenOwner, matchScreen, gridLines, resetScreenCache, clientOwners, directAgents, underCmuxApp, tmuxNameFor, agentFor, orphanTmuxTabs, tmuxTargetFor, tmuxKeyTargetFor, tmuxSend, tmuxScreenText, tmuxGrid, snapshot, findAgent, findHarness, parsePs, claudeTranscriptOf, codexTranscriptOf, defaultSockets, ownerOf, LIMITS };
+module.exports = { resetSurfaceIdCache, attachedSession, envOwner, surfaceOwner, screenOwner, matchScreen, gridLines, resetScreenCache, clientOwners, directAgents, underCmuxApp, tmuxNameFor, agentFor, orphanTmuxTabs, tmuxTargetFor, tmuxKeyTargetFor, tmuxSend, tmuxScreenText, tmuxGrid, snapshot, findAgent, findHarness, parsePs, claudeTranscriptOf, codexTranscriptOf, defaultSockets, ownerOf, LIMITS };

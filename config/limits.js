@@ -40,6 +40,11 @@ const LIMITS = Object.freeze({
     // never changes while it lives, so the 30 s cache re-ran ps for every claude pane twice a minute (70/min on a
     // 35-pane fake). A reused pid within this window would keep the old start time; 10 min keeps that window small.
     procStartCacheMs: 600000,
+    // Each tmux session's CMUX_SURFACE_ID is cached per (socket, name, session_created) and re-read only for a new
+    // or recreated session, or once this window has passed (sessions/procs.js tmuxSurfaceIds). The batch read was
+    // reaching no session on the mini, so every 10 s snapshot ran one show-environment per session (~180/min on 35
+    // sessions). A surface id changed by hand outside the Bridge (a pane moved to another surface) shows within this window.
+    tmuxSurfaceIdRefreshMs: 60000,
   }),
   // p54 V-4: the read-only Assistant session (lib/assistant.js, assistant/hmx-assist.js). Rows in _context/LIMITS.md.
   assistant: Object.freeze({
