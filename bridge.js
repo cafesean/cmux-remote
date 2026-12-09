@@ -32,7 +32,8 @@ if (secretsIn.pending()) secretsIn.loadSecrets({ require: ['BRIDGE_SECRET'] }).t
 else main();
 function main() {
 // HMX-205: count child_process / http(s) / fetch calls by patching the modules before anything destructures them.
-require('./lib/mem-attribution').patchModules();
+const mem = require('./lib/mem-attribution');
+mem.patchModules();
 const http = require('http');
 const fs = require('fs');
 const os = require('os');
@@ -1114,13 +1115,24 @@ const hostedTmux = !tmuxCli ? require('./lib/tmux-cli').createTmuxCli({
   tmuxBin: process.env.TMUX_BIN || '', socket: HOSTED_TMUX_SOCKET, log: () => {},
 }) : null;
 // surface uuid -> tmux session name, or null when no session on the hosted socket shows it.
+// HMX216 Story G: read from the shared ps+tmux snapshot (sessions/routes.js procSnapshot, which already holds every
+// session's CMUX_SURFACE_ID on this socket). The live read below was 1 list-sessions + 1 show-environment PER
+// session on every /cmux/history call (~36 tmux spawns each with 35 sessions; the mini's ~240 tmux/min). The live
+// read stays only for when no snapshot is available. First session in tmux order wins, as before.
 async function hostedTmuxSession(surface) {
   if (!hostedTmux || !new RegExp(`^${UUID}$`).test(surface) || !fs.existsSync(HOSTED_TMUX_SOCKET)) return null;
-  const ls = await hostedTmux._run(['list-sessions', '-F', '#{session_name}']);
+  let snap = null;
+  try { snap = await sessionRoutes.procSnapshot(); } catch (_) { snap = null; }
+  if (snap && Array.isArray(snap.sessions)) {
+    const want = surface.toLowerCase();
+    const hit = snap.sessions.find((s) => s.socket === HOSTED_TMUX_SOCKET && String(s.surfaceId || '').toLowerCase() === want);
+    return hit ? hit.name : null;
+  }
+  const ls = await mem.withSpawnSite('bridge.hostedTmuxSession', () => hostedTmux._run(['list-sessions', '-F', '#{session_name}']));
   if (ls.code !== 0) return null;
   const want = surface.toLowerCase();
   for (const name of ls.stdout.split('\n').filter(Boolean)) {
-    const env = await hostedTmux._run(['show-environment', '-t', `=${name}`, 'CMUX_SURFACE_ID']);
+    const env = await mem.withSpawnSite('bridge.hostedTmuxSession', () => hostedTmux._run(['show-environment', '-t', `=${name}`, 'CMUX_SURFACE_ID']));
     const id = env.code === 0 ? env.stdout.trim().replace(/^CMUX_SURFACE_ID=/, '') : '';
     if (id.toLowerCase() === want) return name;
   }
@@ -1129,7 +1141,7 @@ async function hostedTmuxSession(surface) {
 // The last `want` rows of the session's history plus its visible screen, as read-screen would print
 // them: plain text, trailing blank rows trimmed (read-screen trims them; spliceByCount relies on it).
 async function hostedTmuxText(name, want) {
-  const r = await hostedTmux._run(['capture-pane', '-p', '-t', `=${name}:`, '-S', `-${want}`]);
+  const r = await mem.withSpawnSite('bridge.hostedTmuxText', () => hostedTmux._run(['capture-pane', '-p', '-t', `=${name}:`, '-S', `-${want}`]));
   if (r.code !== 0) return null;
   const lines = r.stdout.replace(/\n$/, '').split('\n');
   while (lines.length && !lines[lines.length - 1].trim()) lines.pop();

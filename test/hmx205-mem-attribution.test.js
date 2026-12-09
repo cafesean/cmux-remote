@@ -222,3 +222,21 @@ test('spawnsBy: capped at memAttribution.spawnsByTop (8) sites; spawnSite parses
   assert.equal(ma.spawnSite(`Error\n    at <anonymous> (${root}/bridge.js:12:1)`), 'bridge.js:12', 'only wrappers: first Bridge frame');
   assert.equal(ma.spawnSite('Error\n    at x (/elsewhere/y.js:1:1)'), '?');
 });
+
+// HMX216 Story G: in the compiled app every frame is the one bundle file, so file:line read `tmux@?` on the mini.
+test('spawnsBy: withSpawnSite static label wins and survives a bundle; bundled stack falls back to fn()', () => {
+  ma._reset();
+  const cp = { execFile: () => 'f' };
+  ma.patchModules({ childProcess: cp, nets: [], global: {}, force: true });
+  const r = ma.withSpawnSite('procs.snapshot.panes', () => cp.execFile('/opt/homebrew/bin/tmux', ['list-panes', '-a']));
+  assert.equal(r, 'f', 'fn result passes through');
+  ma.withSpawnSite('bad label/with spaces', () => cp.execFile('/usr/bin/tmux', []));   // not a code word: ignored
+  const by = / spawnsBy=(\S+) /.exec(ma.tick({ memoryUsage: fakeMem, jsc: noJsc }))[1];
+  assert.match(by, /(^|,)tmux@procs\.snapshot\.panes:1(,|$)/, by);
+  assert.ok(!by.includes('bad label'), by);
+  assert.equal(ma._state.site, null, 'label cleared after fn');
+  const bundle = 'Error\n    at <anonymous> (/$bunfs/root/hyprmux-runtime:900:5)\n    at run (/$bunfs/root/hyprmux-runtime:880:10)'
+    + '\n    at async hostedTmuxSession (/$bunfs/root/hyprmux-runtime:1200:9)';
+  assert.equal(ma.fnSite(bundle), 'hostedTmuxSession()');
+  assert.equal(ma.fnSite('Error\n    at <anonymous> (/$bunfs/root/hyprmux-runtime:1:1)'), '?');
+});

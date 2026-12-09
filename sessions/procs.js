@@ -26,6 +26,8 @@ const tmuxIds = require('../lib/tmux-ids');
 const { ansiToGrid } = require('../lib/tmux-grid');
 const { redactGrid } = require('../lib/redact-tokens');
 const { SWAP } = require('./join');
+// HMX216 Story G: static spawnsBy labels (survive the bundled app; see lib/mem-attribution.js withSpawnSite).
+const { withSpawnSite: site } = require('../lib/mem-attribution');
 const { tmuxAttachTarget } = require('./titles');
 
 // Every limit this module adds (LIMITS.md rows).
@@ -63,7 +65,7 @@ function run(bin, args, timeout) {
     });
   });
 }
-const defaultPsAll = () => run('/bin/ps', ['-axo', 'pid=,ppid=,args='], LIMITS.psTimeoutMs);
+const defaultPsAll = () => site('procs.snapshot.ps', () => run('/bin/ps', ['-axo', 'pid=,ppid=,args='], LIMITS.psTimeoutMs));
 // The sockets a cmux-hosted bridge looks on: an explicit TMUX_SOCKET, tmux's default, and the
 // cmux-remote state dir the chief-of-staff workers use.
 function defaultSockets() {
@@ -136,7 +138,7 @@ async function batchSurfaceIds(tmux, socket, list) {
     args.push('display-message', '-p', '-t', `=${s.name}`, `${ENV_MARK}#{session_name}`, ';', 'show-environment', '-t', `=${s.name}`);
   }
   let out = '';
-  try { out = String(await tmux(socket, args) || ''); } catch (e) { out = String((e && e.stdout) || ''); }
+  try { out = String(await site('procs.snapshot.env', () => tmux(socket, args)) || ''); } catch (e) { out = String((e && e.stdout) || ''); }
   const byName = new Map(list.map((s) => [s.name, s]));
   let cur = null;
   for (const line of out.split('\n')) {
@@ -159,10 +161,10 @@ async function batchSurfaceIds(tmux, socket, list) {
 async function tmuxSocketState(tmux, socket) {
   let out;
   try {
-    out = await tmux(socket, ['list-panes', '-a', '-F',
+    out = await site('procs.snapshot.panes', () => tmux(socket, ['list-panes', '-a', '-F',
       ['#{session_name}', '#{pane_id}', '#{pane_pid}', '#{pane_active}', '#{window_active}', '#{session_attached}', '#{start_time}', '#{pane_current_path}', '#{session_created}',
         // D188 (appended, so older fixtures still parse): window, foreground command, dead flag
-        '#{window_id}', '#{pane_current_command}', '#{pane_dead}'].join(SEP)]);
+        '#{window_id}', '#{pane_current_command}', '#{pane_dead}'].join(SEP)]));
   } catch (_) { return null; }
   const sessions = new Map();
   for (const line of String(out || '').split('\n')) {
@@ -180,7 +182,7 @@ async function tmuxSocketState(tmux, socket) {
   // Client pids per session (`tmux attach` processes): a session whose client descends from the cmux
   // app is shown by that cmux surface (cmux reports no tty, so the process tree is the signal).
   try {
-    const cl = await tmux(socket, ['list-clients', '-F', ['#{client_pid}', '#{session_name}'].join(SEP)]);
+    const cl = await site('procs.snapshot.clients', () => tmux(socket, ['list-clients', '-F', ['#{client_pid}', '#{session_name}'].join(SEP)]));
     for (const line of String(cl || '').split('\n')) {
       const f = line.split(SEP);
       const s = f.length >= 2 && sessions.get(f.slice(1).join(SEP));
@@ -196,7 +198,7 @@ async function tmuxSocketState(tmux, socket) {
   const seen = await batchSurfaceIds(tmux, socket, all);
   await Promise.all(all.filter((s) => !seen.has(s)).map(async (s) => {
     try {
-      const env = await tmux(socket, ['show-environment', '-t', `=${s.name}`, 'CMUX_SURFACE_ID']);
+      const env = await site('procs.snapshot.env1', () => tmux(socket, ['show-environment', '-t', `=${s.name}`, 'CMUX_SURFACE_ID']));
       const m = /^CMUX_SURFACE_ID=(\S+)/m.exec(String(env || ''));
       s.surfaceId = m ? m[1] : null;
     } catch (_) { s.surfaceId = null; }
@@ -421,7 +423,7 @@ function gridLines(grid) {
 async function paneText(tmux, s) {
   const p = activePane(s);
   if (!p) return [];
-  try { return String(await tmux(s.socket, ['capture-pane', '-p', '-t', p.id]) || '').split('\n'); } catch (_) { return []; }
+  try { return String(await site('procs.paneText', () => tmux(s.socket, ['capture-pane', '-p', '-t', p.id])) || '').split('\n'); } catch (_) { return []; }
 }
 // The cached match for a surface when its client is still attached to that session (sync: snapshot only).
 function cachedScreenOwner(snap, id) {
@@ -746,7 +748,7 @@ async function tmuxSend(target, opts, deps) {
 async function tmuxScreenText(target, deps) {
   if (!target || !target.socket || !/^%\d+$/.test(String(target.pane || ''))) return null;
   const exec = (deps && deps.run) || ((args) => run(tmuxCli.resolveTmuxBin(process.env.TMUX_BIN || ''), args, LIMITS.tmuxTimeoutMs));
-  try { return String(await exec(['-S', target.socket, 'capture-pane', '-p', '-t', target.pane]) || ''); } catch (_) { return null; }
+  try { return String(await site('procs.tmuxScreenText', () => exec(['-S', target.socket, 'capture-pane', '-p', '-t', target.pane])) || ''); } catch (_) { return null; }
 }
 
 // p41 D179 (option menus did not show in the app): a tmux-only session (a cos worker no cmux pane shows)
@@ -759,8 +761,8 @@ async function tmuxGrid(target, deps) {
   const exec = (deps && deps.run) || ((args) => run(tmuxCli.resolveTmuxBin(process.env.TMUX_BIN || ''), args, LIMITS.tmuxTimeoutMs));
   let out;
   try {
-    out = await exec(['-S', target.socket, 'display', '-p', '-t', target.pane, tmuxCli.HDR_FMT, ';',
-      'capture-pane', '-p', '-e', '-N', '-t', target.pane]);
+    out = await site('procs.tmuxGrid', () => exec(['-S', target.socket, 'display', '-p', '-t', target.pane, tmuxCli.HDR_FMT, ';',
+      'capture-pane', '-p', '-e', '-N', '-t', target.pane]));
   } catch (_) { return null; }
   out = String(out || '');
   const nl = out.indexOf('\n');

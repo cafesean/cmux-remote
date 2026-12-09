@@ -151,11 +151,11 @@ const defaultFs = {
 };
 
 function tmuxDisplay(paneId, format) {
-  return new Promise((resolve) => {
+  return require('../lib/mem-attribution').withSpawnSite('join.tmuxDisplay', () => new Promise((resolve) => {   // HMX216 G: static spawnsBy label
     execFile(tmuxCli.resolveTmuxBin(process.env.TMUX_BIN || ''),
       ['-S', process.env.TMUX_SOCKET || tmuxCli.defaultSocket(), 'display-message', '-p', '-t', paneId, format],
       { timeout: TMUX_TIMEOUT, env: require('../lib/secrets-stdin').childEnv() }, (err, stdout) => resolve(err ? null : String(stdout).trim() || null));
-  });
+  }));
 }
 const isPane = (id) => /^%\d+$/.test(String(id));
 const defaultCwdFor = async (id) => (isPane(id) ? tmuxDisplay(id, '#{pane_current_path}') : null);

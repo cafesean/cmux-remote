@@ -141,8 +141,8 @@ function run(bin, args, timeout) {
   });
 }
 const defaultPs = (args) => run('/bin/ps', args, PS_TIMEOUT);
-const defaultTmux = (args) => run(tmuxCli.resolveTmuxBin(process.env.TMUX_BIN || ''),
-  ['-S', process.env.TMUX_SOCKET || tmuxCli.defaultSocket(), ...args], TMUX_TIMEOUT);
+const defaultTmux = (args) => require('../lib/mem-attribution').withSpawnSite('detect.foreground', () => run(tmuxCli.resolveTmuxBin(process.env.TMUX_BIN || ''),
+  ['-S', process.env.TMUX_SOCKET || tmuxCli.defaultSocket(), ...args], TMUX_TIMEOUT));   // HMX216 G: static spawnsBy label
 
 // `ps -t <tty> -o stat=,args=`: the foreground process group is the rows whose stat carries '+'.
 // Claude Code shares that group with its MCP children (uv, python...), so no row position is safe:

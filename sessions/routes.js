@@ -1311,7 +1311,9 @@ function createSessionRoutes(deps) {
 
   // HMX24-07: sizes of the maps kept across builds, for tests and the memory check.
   const cacheSizes = () => ({ listStreams: listClients.size, kindMemo: kindMemo.size, rowCache: rowCache.size, rowRecs: rowRecs.size, calls: { ...lastCalls } });
-  return { handle, tmuxTarget, tmuxKeyTarget, choose, rename, invalidateList, cacheSizes };
+  // HMX216 G: procSnapshot = the shared ps+tmux snapshot (LIMITS.procSnapshotTtlMs), so bridge.js reads tmux
+  // session <-> surface from it instead of its own list-sessions + show-environment per session.
+  return { handle, tmuxTarget, tmuxKeyTarget, choose, rename, invalidateList, cacheSizes, procSnapshot: sharedSnapshot };
 }
 
 module.exports = { createSessionRoutes, LIMITS, accountErrorOf };

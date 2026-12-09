@@ -6,6 +6,7 @@
 // Round 3: every claude row has a Stop event (your-turn, so the list reads its screen for a live menu), rows
 // 1-8 show a numbered choice prompt, the tmux socket exists (hosted-tmux reads run for every surface read),
 // and 4 panes have live output (a transcript line + a Stop event every 3 s).
+// Story G: + /cmux/history on tmux-attached panes (6/min), the mini's tmux ~240/min driver.
 const { spawn } = require('child_process');
 const fs = require('fs'); const os = require('os'); const path = require('path');
 const here = __dirname; const root = path.join(here, '..', '..');
@@ -50,6 +51,9 @@ const snap = async () => { try { fs.unlinkSync(out); } catch (_) {} child.kill('
   every(35, () => get('/cmux/sessions'));
   every(24, () => get(`/cmux/screen?surface=${sid((k++ % N) + 1)}`));
   every(12, () => get('/cmux/notifications'));
+  // Story G (mini shape): Claude runs in tmux sessions attached by cmux panes (each session's CMUX_SURFACE_ID names its
+  // surface), so an opened/scrolled pane reads its history through the hosted tmux socket. 6/min with 3-4 clients.
+  every(6, () => get(`/cmux/history?surface=${sid((k++ % N) + 1)}&rows=200`));
   every(8, () => get('/cmux/chrome-prompt'));
   every(20, () => { for (let i = 1; i <= 4; i++) {   // live output on 4 panes
     fs.appendFileSync(tfile(i), JSON.stringify({ type: 'assistant', cwd: '/w', sessionId: tsid(i), timestamp: new Date().toISOString(), message: { role: 'assistant', content: [{ type: 'text', text: 'step' }] } }) + '\n');
