@@ -61,12 +61,15 @@ function openLog() {
   return fd;
 }
 
-function supervise(cmd, args, env, stdio) {
+function supervise(cmd, args, env, stdio, onSignal, onExit) {
   const child = spawn(cmd, args, { env, stdio });
-  for (const sig of ['SIGTERM', 'SIGINT', 'SIGHUP']) process.on(sig, () => child.kill(sig));
+  for (const sig of ['SIGTERM', 'SIGINT', 'SIGHUP']) process.on(sig, () => { if (onSignal) onSignal(sig); child.kill(sig); });
   // HMX28-02: SIGUSR2 (heap snapshot) reaches the bridge child; unhandled here it would end the supervisor.
   if (mode === 'bridge') process.on('SIGUSR2', () => child.kill('SIGUSR2'));
-  child.on('exit', (code, signal) => process.exit(code === null ? (signal === 'SIGTERM' ? 0 : 1) : code));
+  child.on('exit', (code, signal) => {
+    if (onExit) onExit(code, signal);
+    process.exit(code === null ? (signal === 'SIGTERM' ? 0 : 1) : code);
+  });
   child.on('error', (e) => fail('spawn_failed', e.code));
 }
 
@@ -80,19 +83,31 @@ function readEnvPort() {
 }
 
 /** True when the TCP listener on 127.0.0.1:port belongs to this user AND its executable is this bundle's runtime. */
-function portIsOurs(port) {
+function portIsOurs(port) { return portCheck(port) === 'ok'; }
+
+/** k37: 'ok', or why the check failed (logged with the tunnel stop): lsof_timeout, no_listener, runtime_missing,
+ *  listener_not_runtime (another binary holds the port, or lsof printed no txt path). */
+function portCheck(port) {
   const { execFileSync } = require('child_process');
-  const run = (bin, args) => { try { return execFileSync(bin, args, { encoding: 'utf8', timeout: 3000, stdio: ['ignore', 'pipe', 'ignore'] }); } catch (e) { return (e && e.stdout) || ''; } };
+  let timedOut = false;
+  const run = (bin, args) => {
+    try { return execFileSync(bin, args, { encoding: 'utf8', timeout: 3000, stdio: ['ignore', 'pipe', 'ignore'] }); } catch (e) {
+      if (e && (e.code === 'ETIMEDOUT' || e.signal === 'SIGTERM')) timedOut = true;
+      return (e && e.stdout) || '';
+    }
+  };
   const pids = run('/usr/sbin/lsof', ['-nP', '-a', '-u', String(process.getuid()), `-iTCP@127.0.0.1:${port}`, '-sTCP:LISTEN', '-Fp'])
     .split('\n').filter((l) => l.startsWith('p')).map((l) => l.slice(1));
-  if (!pids.length) return false;
+  if (!pids.length) return timedOut ? 'lsof_timeout' : 'no_listener';
   let mine;
-  try { mine = fs.realpathSync(RUNTIME); } catch (_) { return false; }
-  return pids.some((pid) => {
+  try { mine = fs.realpathSync(RUNTIME); } catch (_) { return 'runtime_missing'; }
+  const ours = pids.some((pid) => {
     const txt = run('/usr/sbin/lsof', ['-nP', '-a', '-p', pid, '-d', 'txt', '-Fn']).split('\n').find((l) => l.startsWith('n'));
     if (!txt) return false;
     try { return fs.realpathSync(txt.slice(1)) === mine; } catch (_) { return false; }
   });
+  if (ours) return 'ok';
+  return timedOut ? 'lsof_timeout' : 'listener_not_runtime';
 }
 
 if (mode === 'tunnel') {
@@ -106,16 +121,38 @@ if (mode === 'tunnel') {
   // So cloudflared only runs while the listener on PORT is this bundle's own runtime, checked at start and
   // every TUNNEL_OWNER_CHECK_MS (LIMITS.md "HyprMux tunnel listener check").
   const TUNNEL_OWNER_CHECK_MS = 10 * 1000;
+  // k37: every start and stop of this agent writes one core.log line (reason + caller) before it acts. launchd
+  // discards this supervisor's stderr, so console.error alone left cloudflared's stops without a sender.
+  const reason = require('./lib/tunnel-reason');
+  const logsDir = path.join(STATE_DIR, 'logs');
+  const marker = path.join(logsDir, 'tunnel-last-stop');
+  const log = (event, fields) => reason.append(logsDir, event, fields.concat([['pid', process.pid], ['ppid', process.ppid]]));
+  const stop = (why, fields) => { log('tunnel-agent-stop', [['reason', why]].concat(fields)); reason.recordStop(marker, why); };
   const port = readEnvPort();
   if (!port) fail('no_port');
-  if (!portIsOurs(port)) { console.error(`hyprmux-runtime: port ${port} not served by this HyprMux; tunnel waits`); process.exit(75); }
+  const atStart = portCheck(port);
+  if (atStart !== 'ok') {
+    console.error(`hyprmux-runtime: port ${port} not served by this HyprMux (${atStart}); tunnel waits`);
+    // A waiting agent relaunches every ThrottleInterval: log the first wait of a run of waits only.
+    const prev = reason.takeLastStop(marker);
+    if (prev !== 'port_wait') log('tunnel-agent-wait', [['reason', 'port_not_ours'], ['detail', atStart], ['prev', prev], ['caller', 'start_check']]);
+    reason.recordStop(marker, 'port_wait');
+    process.exit(75);
+  }
+  log('tunnel-agent-start', [['prev', reason.takeLastStop(marker)], ['caller', 'launchd']]);
   const fd = logged ? null : openLog();
+  let selfStop = false;
   // k252: http2, not QUIC: on networks that block UDP (the mini) QUIC made the tunnel drop and re-register every few
   // minutes; http2 held. LIMITS-free (a transport choice, not a cap).
-  supervise(cloudflared, ['tunnel', '--no-autoupdate', '--protocol', 'http2', 'run'], env, fd === null ? 'inherit' : ['ignore', fd, fd]);
+  supervise(cloudflared, ['tunnel', '--no-autoupdate', '--protocol', 'http2', 'run'], env, fd === null ? 'inherit' : ['ignore', fd, fd],
+    (sig) => { if (!selfStop) stop('signal', [['sig', sig], ['caller', 'external']]); },
+    (code, sig) => { if (!selfStop) log('tunnel-agent-exit', [['code', code === null ? '-' : code], ['sig', sig || '-']]); });
   setInterval(() => {
-    if (portIsOurs(port)) return;
-    console.error(`hyprmux-runtime: port ${port} no longer served by this HyprMux; stopping the tunnel`);
+    const why = portCheck(port);
+    if (why === 'ok') return;
+    console.error(`hyprmux-runtime: port ${port} no longer served by this HyprMux (${why}); stopping the tunnel`);
+    selfStop = true;
+    stop('port_not_ours', [['detail', why], ['caller', 'owner_check']]);
     process.kill(process.pid, 'SIGTERM');   // supervise() forwards it to cloudflared, then exits
   }, TUNNEL_OWNER_CHECK_MS).unref();
 } else if (!logged) {
