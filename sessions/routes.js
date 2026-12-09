@@ -40,6 +40,7 @@ const statusline = require('./statusline');
 const choice = require('./choice');
 const names = require('./names');
 const { createRowCache } = require('./rowcache');
+const codexActivity = require('./codex-activity');
 
 // Every limit this module adds (LIMITS.md rows).
 const LIMITS = {
@@ -67,6 +68,7 @@ const LIMITS = {
   ...statusline.LIMITS,               // A12 status-line limits (sessions/statusline.js)
   ...choice.LIMITS,                   // A14 answer-choice limits (sessions/choice.js)
   ...names.LIMITS,                    // A16 session-name limits (sessions/names.js)
+  ...codexActivity.LIMITS,            // HMXL-010 Codex row activity limits (sessions/codex-activity.js)
   ...subagents.LIMITS,                // A10 sub-agent limits (sessions/subagents.js)
   ...uploads.LIMITS,                  // D57 inline upload images (sessions/uploads.js)
   ...thumbs.LIMITS,                   // D65 upload thumbnails (sessions/thumbs.js)
@@ -397,7 +399,17 @@ function createSessionRoutes(deps) {
     keys.userName = userName;
     if (userName) s.userNamed = true;
     s.title = titleOf('', s.kind === 'terminal');
-    if (s.kind !== 'claude' || !join) { rowRecs.delete(id); return { session: s, join: s.kind === 'codex' ? join : null }; }
+    if (s.kind === 'codex' && join) {
+      // HMXL-010: activity from the joined rollout (file reads only); a failed open leaves the 0/idle defaults.
+      rowRecs.delete(id);
+      const co = await timed(d, 'rows.open', () => safeOpen(join.path));
+      if (co) {
+        try { Object.assign(s, await codexActivity.codexActivity(co, d.now(), LIMITS)); } catch (_) { /* keep defaults */ }
+        await co.fh.close().catch(() => {});
+      }
+      return { session: s, join };
+    }
+    if (s.kind !== 'claude' || !join) { rowRecs.delete(id); return { session: s, join: null }; }
     const o = await timed(d, 'rows.open', () => safeOpen(join.path));
     if (!o) { rowRecs.delete(id); return { session: s, join: null }; }   // D17: a failed read leaves the row dirty until a successful describe
     s.lastActivity = Math.floor(o.st.mtimeMs);
