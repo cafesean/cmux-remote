@@ -376,9 +376,10 @@ public final class BridgeSession {
     }
     // OFF only stops the tunnel agent: tunnel-token, last-tunnel and the hostname stay, so ON gets the same tunnel
     // back. The hub tunnel is deleted only on Sign Out or an owner change (OwnerChange).
+    CoreLog.append("agent-stop", [("agent", "tunnel"), ("reason", "phone_access_off"), ("caller", "set_phone_access")],
+                   logsDir: state.paths.logsDir)
     try? agents.unregister(.tunnel)
     try? state.setPhoneAccess(false)
-    CoreLog.append("agent-stop", [("agent", "tunnel"), ("reason", "phone_access_off")], logsDir: state.paths.logsDir)
     tunnelState = nil
     return nil
   }

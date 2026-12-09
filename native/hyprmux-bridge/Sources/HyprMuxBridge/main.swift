@@ -247,7 +247,7 @@ final class MenuController: NSObject, NSApplicationDelegate, NSMenuDelegate, NSW
                                                   ("ax", now.accessibility ? "1" : "0")], logsDir: paths.logsDir)
     DispatchQueue.global().async { [weak self] in
       guard legacy.loadedLabels().isEmpty else { return }
-      _ = coordinator.reregisterRequired(skipping: RemoteDesktopPermissions.restartSkipping)
+      _ = coordinator.reregisterRequired(skipping: RemoteDesktopPermissions.restartSkipping, caller: "permission_granted")
       DispatchQueue.main.async { self?.poll() }
     }
   }
@@ -906,7 +906,7 @@ final class MenuController: NSObject, NSApplicationDelegate, NSMenuDelegate, NSW
   }
 
   @objc func openCoreNotice() { if let u = coreNoticeURL { NSWorkspace.shared.open(u) } }
-  @objc func restart() { _ = coordinator.reregisterRequired(); poll() }
+  @objc func restart() { _ = coordinator.reregisterRequired(caller: "menu_restart"); poll() }
   @objc func openLogs() { NSWorkspace.shared.open(URL(fileURLWithPath: paths.logsDir)) }
   @objc func quit() { NSApp.terminate(nil) }
 

@@ -109,9 +109,12 @@ public struct Launchctl: Sendable {
   public func isLoaded(_ label: String) -> Bool { print(label).status == 0 }
 
   /// B1: true only when launchctl ran and said the job is not loaded; a spawn failure (127) is unknown.
-  public func isKnownNotLoaded(_ label: String) -> Bool {
+  public func isKnownNotLoaded(_ label: String) -> Bool { knownNotLoadedStatus(label) != nil }
+
+  /// k37: the launchctl exit status when it ran and said not loaded (logged with the restart it causes), else nil.
+  public func knownNotLoadedStatus(_ label: String) -> Int32? {
     let s = print(label).status
-    return s != 0 && s != Self.spawnFailedStatus
+    return s != 0 && s != Self.spawnFailedStatus ? s : nil
   }
 
   /// ProcessRunner's status when /bin/launchctl could not be spawned.

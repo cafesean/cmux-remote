@@ -245,7 +245,7 @@ public final class PhoneAccess {
       let logs = state.paths.logsDir
       if state.ensureGeneration() != gen, state.hasOwnTunnelToken(), let last = state.readLastTunnel() {
         CoreLog.append("tunnel-ensure", [("status", "joined"), ("host", last.hostname), ("id", CoreLog.idPrefix(last.id))], logsDir: logs)
-        _ = coordinator.registerRequired()
+        _ = coordinator.registerRequired(caller: "tunnel_ensure")
         publishURL(last.hostname)
         return .ready(id: last.id, hostname: last.hostname)
       }
@@ -259,8 +259,9 @@ public final class PhoneAccess {
       try state.writeTunnelToken(t.tunnelToken)
       try state.writeLastTunnel(LastTunnel(id: t.id, hostname: t.hostname))
       try state.bumpEnsureGeneration()
-      _ = coordinator.registerRequired()
+      _ = coordinator.registerRequired(caller: "tunnel_ensure")
       if let old, old != t.tunnelToken, coordinator.wantsTunnel {
+        coordinator.logAgent("agent-restart", .tunnel, reason: "token_changed", caller: "tunnel_ensure", [("result", "pending")])
         let r = (try? coordinator.agents.restart(.tunnel)) != nil
         CoreLog.append("agent-restart", [("agent", "tunnel"), ("reason", "token_changed"), ("result", r ? "ok" : "failed")], logsDir: logs)
       }

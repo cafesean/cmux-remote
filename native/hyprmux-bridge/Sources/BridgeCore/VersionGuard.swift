@@ -76,7 +76,7 @@ public final class VersionGuard {
     let last = state.readLastRunVersion()
     let versionChanged = last != bundleVersion
     if !versionChanged && waitHealthy(Self.launchCheckSeconds) { return .healthy }
-    if case .failed(let why) = coordinator.reregisterRequired(skipping: selfAgent.map { [$0] } ?? []) { return .failed(why) }
+    if case .failed(let why) = coordinator.reregisterRequired(skipping: selfAgent.map { [$0] } ?? [], caller: "version_guard") { return .failed(why) }
     guard waitHealthy(Self.healthGateSeconds) else { return .updateDidNotStart }
     if versionChanged {
       do { try state.writeLastRunVersion(bundleVersion) } catch { return .failed("\(error)") }

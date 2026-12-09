@@ -225,6 +225,8 @@ public final class OwnerChange {
     } else {
       try? FileManager.default.removeItem(atPath: state.paths.phoneAccessRestorePath)
     }
+    CoreLog.append("agent-stop", [("agent", "tunnel"), ("reason", newOwner == nil ? "sign_out" : "owner_change"),
+                                  ("caller", "owner_change")], logsDir: state.paths.logsDir)
     try? agents.unregister(.tunnel)
     try state.setPhoneAccess(false)
     try owner.writeOwner(OwnerRecord(ownerSub: newOwner, ownerEpoch: old.ownerEpoch + 1))

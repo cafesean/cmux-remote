@@ -74,8 +74,9 @@ extension AgentCoordinator {
   /// bundle, or not running at all). B1: one failure never stops the others; the first failure is the phase.
   @discardableResult
   public func heal(restarting off: [BridgeAgent]) -> Phase {
-    var phase = registerRequired()
+    var phase = registerRequired(caller: "core_heal")
     for a in off where required.contains(a) {
+      logAgent("agent-restart", a, reason: "not_running_from_installed", caller: "core_heal")
       do { try agents.restart(a) } catch {
         if case .registered = phase { phase = .failed(Self.failure(a, error)) }
       }
@@ -91,9 +92,10 @@ extension AgentCoordinator {
     let want = required
     var firstFailure: String?
     for a in want.filter({ $0 != .core }) + (want.contains(.core) ? [.core] : []) {
+      logAgent("agent-restart", a, reason: "reconcile", caller: "reconcile")
       do { try agents.restart(a) } catch { if firstFailure == nil { firstFailure = Self.failure(a, error) } }
     }
-    for a in BridgeAgent.allCases where !want.contains(a) && agents.isRegistered(a) { try? agents.unregister(a) }
+    unregisterUnwanted(want, caller: "reconcile")
     let phase: Phase = firstFailure.map { .failed($0) } ?? .registered(want)
     recordPhase(phase)
     return phase

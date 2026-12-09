@@ -23,7 +23,7 @@ public enum UpgradeRestart {
   public static func runAtMenuLaunch(probe: ServerProbe, coordinator: AgentCoordinator, bundleVersion: String) -> Decision {
     guard coordinator.legacy.loadedLabels().isEmpty else { return .none }
     let d = decide(bundleVersion: bundleVersion, runningVersion: probe.bridgeVersion())
-    if case .restart = d { _ = coordinator.reregisterRequired() }
+    if case .restart = d { _ = coordinator.reregisterRequired(caller: "upgrade_restart") }
     return d
   }
 }
