@@ -98,20 +98,9 @@ extension MenuController {
     }
   }
 
-  static func accessLog(_ d: CmuxAccessDecision) -> String {
-    switch d {
-    case .ok: return "ok"
-    case .setAutomation: return "set_automation"
-    case .leave(let why): return "leave: \(why)"
-    }
-  }
+  static func accessLog(_ d: CmuxAccessDecision) -> String { d.logValue }
 
-  static func accessLog(_ a: CmuxAccessApplied) -> String {
-    switch a {
-    case .written(_, let reloaded): return reloaded ? "written_reloaded" : "written"
-    case .refused(let why): return "refused: \(why)"
-    }
-  }
+  static func accessLog(_ a: CmuxAccessApplied) -> String { a.logValue }
 
   func readSetupState(installed: Bool) -> SetupState {
     let s = session

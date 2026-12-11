@@ -137,6 +137,12 @@ if CommandLine.arguments.contains("--core") {
   let heal = CoreHeal(coordinator: coordinator, clock: clock, logsDir: paths.logsDir, record: bundleRecord,
                       selfAgent: .core, handover: handOverToInstalled)
   let loader = CoreSessionLoader<BridgeSession>(clock: clock, logsDir: paths.logsDir) { try makeSessionThrowing() }
+  // p56 S2c: cmux installed after setup closed still gets socket access (same ensure + rules as the setup window).
+  let cmuxAccessHeal = CmuxAccessHeal(access: cmuxAccess, installed: { cmuxProbe.installed() }, reach: {
+    let env = state.readEnv()
+    guard let port = Int(env["PORT"] ?? ""), let token = env["SERVER_TOKEN"] else { return nil }
+    return LoopbackServer(port: port, token: token)
+  }, clock: clock, logsDir: paths.logsDir)
   var started = false
   let timer = DispatchSource.makeTimerSource(queue: DispatchQueue(label: "core"))
   timer.schedule(deadline: .now(), repeating: CheckoutPoller.interval)
@@ -146,6 +152,7 @@ if CommandLine.arguments.contains("--core") {
     // running from the installed bundle.
     heal.pass()
     if bundleRecord.selfIsStale() { return }
+    cmuxAccessHeal.pass()
     guard let session = loader.current() else {
       if loader.shouldExit {
         CoreLog.append("core-exit", [("reason", "session_unavailable"), ("failures", String(loader.failures))], logsDir: paths.logsDir)
