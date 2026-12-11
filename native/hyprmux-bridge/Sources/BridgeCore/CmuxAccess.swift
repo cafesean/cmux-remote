@@ -269,10 +269,13 @@ public struct LiveCmuxAccessHost: CmuxAccessHost {
 
 extension LoopbackServer: CmuxReachability {
   /// The Bridge's own cmux check: server.js GET /api/cmux/tree -> bridge.js cmuxTree (200, or 502 cmux_failed).
-  public func cmuxReachable() -> Bool? {
+  public func cmuxReachable() -> Bool? { cmuxTreeStatus().map { $0 == 200 } }
+
+  /// p56 S4: the reply code of GET /api/cmux/tree (200 = cmux ready), nil when the server did not answer.
+  public func cmuxTreeStatus() -> Int? {
     let r = transport.send(HubRequest(method: "GET", path: "/api/cmux/tree", query: nil,
                                       headers: ["authorization": "Bearer \(token)"], body: nil), timeout: 5)
-    if case .response(let s, _) = r { return s == 200 }
+    if case .response(let s, _) = r { return s }
     return nil
   }
 }

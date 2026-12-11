@@ -24,6 +24,14 @@ let hubClientId = Bundle.main.object(forInfoDictionaryKey: "HyprMuxHubClientID")
 let clock = SystemClock()
 let permissionProbe = SystemPermissionProbe()
 let permissionMarker = SetupMarker(path: paths.stateDir + "/remote-desktop-setup-asked")
+// p56 S4: written only when Connect a Device showed a usable code (specs D5c).
+let setupDoneMarker = SetupMarker(path: paths.stateDir + "/setup-done")
+let setupProgressPath = paths.stateDir + "/setup-progress.json"
+let cmuxProbe = LiveCmuxProbe.live()
+// p56 S2b: presence of CMUX_SOCKET_PASSWORD in the Bridge env file, by key name only (the value is never logged).
+let cmuxAccess = CmuxAccess(host: LiveCmuxAccessHost(), hasSocketPassword: {
+  !(state.readEnv()["CMUX_SOCKET_PASSWORD"] ?? "").isEmpty
+})
 
 func makeSession() -> BridgeSession? { try? makeSessionThrowing() }
 
@@ -199,6 +207,21 @@ final class MenuController: NSObject, NSApplicationDelegate, NSMenuDelegate, NSW
   var timer: Timer?
   var permissions: PermissionStatus?
   var permissionWatcher = PermissionWatcher()
+  /// p56 S4: the bridge's capture truth from the last checkPermissions() (the checklist ticks Screen Recording on it).
+  var lastScreenTruth: BridgeScreenTruth?
+  // p56 S4: setup checklist window state (SetupWindow.swift).
+  var setupWindow: NSWindow?
+  var setupRows: NSStackView?
+  var setupTimer: Timer?
+  var setupActiveObserver: NSObjectProtocol?
+  var setupState: SetupState?
+  var setupCmuxStatus: Int?
+  var setupCmuxAccessTried = false
+  var setupConnect: ConnectRowState = .idle
+  var setupConnectStartedThisOpen = false
+  var setupConnectGate = SetupConnectGate(marker: setupDoneMarker)
+  var setupProgress = SetupProgress.load(setupProgressPath)
+  var setupActions: [SetupAction] = []
   /// k126: the poll's launchctl / SMAppService / healthz work runs off the main thread, so Quit (menu item or
   /// `osascript ... to quit`, both served by the main run loop) is answered at once, even mid-update.
   lazy var poller = MenuPoller<PollOutcome>(work: { MenuController.pollWork() },
@@ -231,7 +254,14 @@ final class MenuController: NSObject, NSApplicationDelegate, NSMenuDelegate, NSW
       self?.autoScheduler.trigger(after: BridgeLimits.autoUpdateWakeDelaySeconds)
     }
     checkPermissions()
-    runPermissionSetup(.firstRun)
+    // p56 S4: the setup checklist asks for permissions now (no first-run TCC prompts here). An install already in
+    // use (a paired device or a tunnel) gets setup-done silently; otherwise the checklist shows until a code was shown.
+    if !setupDoneMarker.exists,
+       SetupChecklist.alreadyInUse(devicesJSON: FileManager.default.contents(atPath: paths.devicesPath),
+                                   lastTunnelExists: FileManager.default.fileExists(atPath: paths.stateDir + "/last-tunnel.json")) {
+      setupDoneMarker.markAsked()
+    }
+    if SetupChecklist.autoShow(setupDone: setupDoneMarker.exists) { DispatchQueue.main.async { [weak self] in self?.showSetup() } }
   }
 
   // MARK: Remote Desktop permissions (Screen Recording + Accessibility)
@@ -244,7 +274,9 @@ final class MenuController: NSObject, NSApplicationDelegate, NSMenuDelegate, NSW
   /// through the SMAppService path (never launchctl), so capture works without quitting anything.
   func checkPermissions() {
     // 0.3.1: the menu line trusts the bridge's real capture result, not this process's preflight.
-    let now = RemoteDesktopPermissions.menuStatus(bridge: loopback()?.screenTruth(),
+    let truth = loopback()?.screenTruth()
+    lastScreenTruth = truth
+    let now = RemoteDesktopPermissions.menuStatus(bridge: truth,
                                                   localAccessibility: permissionProbe.status().accessibility)
     permissions = now
     guard permissionWatcher.observe(now) else { return }
@@ -515,6 +547,7 @@ final class MenuController: NSObject, NSApplicationDelegate, NSMenuDelegate, NSW
     case .clearTasksFolder: clearTasksFolder()
     case .openSettings: showSettings()
     case .openLoginItems: mainAppLoginItem.openSystemSettingsLoginItems()
+    case .openSetup: showSetup()
     }
   }
 
@@ -723,7 +756,7 @@ final class MenuController: NSObject, NSApplicationDelegate, NSMenuDelegate, NSW
             DispatchQueue.main.async { self.accountText = m }
           } else {
             _ = s.readEntitlement()
-            DispatchQueue.main.async { self.poll(); self.runPermissionSetup(.signIn) }
+            DispatchQueue.main.async { self.poll(); self.runPermissionSetup(.signIn); self.refreshSetup() }
           }
         }
       }
@@ -843,7 +876,15 @@ final class MenuController: NSObject, NSApplicationDelegate, NSMenuDelegate, NSW
 
   func connectDone(_ run: Int, _ result: PairingStart?, status: String) {
     DispatchQueue.main.async { [weak self] in
-      guard let self, run == self.connectRun, self.connectWindow != nil else { return }
+      guard let self, run == self.connectRun else { return }
+      // p56 S4 (D5c): setup-done only on a usable code; anything else shows the reason + Try Again under step 6.
+      if self.setupConnectGate.inFlight {
+        self.setupConnect = self.setupConnectGate.finish(result, status: status)
+        self.renderSetup()
+      } else if case .link? = result {
+        setupDoneMarker.markAsked()   // a code shown from the menu's Connect a Device also completes setup
+      }
+      guard self.connectWindow != nil else { return }
       self.presentConnect(result, status: status)
     }
   }
@@ -907,6 +948,7 @@ final class MenuController: NSObject, NSApplicationDelegate, NSMenuDelegate, NSW
   }
 
   func windowWillClose(_ notification: Notification) {
+    if (notification.object as? NSWindow) === setupWindow { closeSetup(); return }
     if (notification.object as? NSWindow) === settingsWindow { settingsWindow = nil; settingsTabs = nil; return }
     guard (notification.object as? NSWindow) === connectWindow else { return }
     connectWindow = nil; connectQR = nil; connectStatus = nil; connectCode = nil; connectAddress = nil; connectCopy = nil

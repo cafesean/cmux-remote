@@ -11,6 +11,8 @@ public enum MenuAction: Equatable, Sendable {
   case openSettings
   /// p56 S3: System Settings > Login Items (the menu app or an agent waits for approval).
   case openLoginItems
+  /// p56 S4: reopen the setup checklist window.
+  case openSetup
 }
 
 public indirect enum MenuItem: Equatable, Sendable {
@@ -119,6 +121,7 @@ public enum MenuModel {
     out.append(.action(remoteAccessTitle, .toggleRemoteAccess, checked: i.remoteAccessOn))
     out.append(.separator)
     // k236: one Settings window holds the folders (Upload, Session Tasks) instead of three menu items.
+    out.append(.action(SetupChecklist.menuTitle, .openSetup))
     out.append(.action(settingsTitle, .openSettings))
     // k195 (2026-11-26): "Doesn't the bridge need check for updates?" — always in the menu, not only with Option held.
     out.append(.action(checkUpdatesTitle, .checkUpdate))
