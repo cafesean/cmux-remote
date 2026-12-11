@@ -73,4 +73,11 @@ public enum BridgeLimits {
   public static let cmuxReplaceableModes: Set<String> = ["cmuxOnly", "off"]
   /// Longest wait for `cmux reload-config`.
   public static let cmuxReloadTimeoutSeconds: TimeInterval = 10
+
+  // p56 S4e: Connect a Device follows core's tunnel ensure after its own came back unreachable (ConnectFlow).
+  // This one is a wait in the connect attempt (off the main thread), not a core-pass retry; it starts no ensure.
+  /// Longest the window follows core's ensure before "Couldn't reach hub" stands with Try Again.
+  public static let connectFollowSeconds: TimeInterval = 120
+  /// Seconds between re-reads of core's ensure result while following.
+  public static let connectFollowIntervalSeconds: TimeInterval = 2
 }

@@ -843,38 +843,16 @@ final class MenuController: NSObject, NSApplicationDelegate, NSMenuDelegate, NSW
 
   /// Turns Remote Access on first when it is off (or the server's PUBLIC_URL is not the ensured host), shows
   /// "Starting…" until the remote address answers, then starts pairing. A second click refreshes the same window.
+  /// p56 S4e: an unreachable ensure follows core's own retry and swaps to the QR when it is ready (ConnectFlow).
   @objc func connectDevice() {
     connectRun += 1
     let run = connectRun
     presentConnect(nil, status: "Starting…")
-    let port = serverPort()
+    let env = LiveConnectFlowEnv(owner: self, run: run, port: serverPort())
     DispatchQueue.global().async { [weak self] in
-      guard let self else { return }
-      let host = state.readLastTunnel()?.hostname
-      let published = host.map { state.readEnv()["PUBLIC_URL"] == "https://\($0)" } ?? false
-      var ensured = host
-      if !state.phoneAccessOn || !state.hasOwnTunnelToken() || !published {
-        guard let s = self.session else { return self.connectDone(run, nil, status: "Sign in to connect a device.") }
-        let t = s.setPhoneAccess(true, port: port)
-        DispatchQueue.main.async { self.poll() }
-        guard case .ready(_, let h) = t else { return self.connectDone(run, nil, status: Self.connectFailure(t)) }
-        ensured = h
-      }
-      if let h = ensured { _ = Self.waitUntilUp(URL(string: "https://\(h)/healthz")) }
-      _ = Self.waitUntilUp(URL(string: "http://127.0.0.1:\(serverPort())/healthz"))
-      let result = self.loopback()?.startPairing() ?? .notRunning
-      CoreLog.append("pairing-start", [("result", result.logResult)], logsDir: paths.logsDir)
-      self.connectDone(run, result, status: result.text)
-    }
-  }
-
-  static func connectFailure(_ t: TunnelState?) -> String {
-    switch t {
-    case .signInRequired?: return "Sign in to connect a device."
-    case .limit?: return "Free plan: 1 machine. Upgrade to connect this Mac."
-    case .fairUse?: return TunnelState.fairUseText
-    case .unreachable?: return TunnelState.unreachableText
-    default: return "Couldn't turn on Remote Access."
+      let (result, status) = ConnectFlow.run(env)
+      if let r = result { CoreLog.append("pairing-start", [("result", r.logResult)], logsDir: paths.logsDir) }
+      self?.connectDone(run, result, status: status)
     }
   }
 
@@ -1092,6 +1070,43 @@ extension MenuController: LaunchSetupEnv {
                                 lastTunnelExists: FileManager.default.fileExists(atPath: paths.stateDir + "/last-tunnel.json"))
   }
   func scheduleSetupWindow() { DispatchQueue.main.async { [weak self] in self?.showSetup() } }
+}
+
+// p56 S4e: the live Connect a Device environment (ConnectFlow in BridgeCore). Runs off the main thread.
+final class LiveConnectFlowEnv: ConnectFlowEnv {
+  weak var owner: MenuController?
+  let run: Int
+  let port: Int
+  init(owner: MenuController, run: Int, port: Int) { self.owner = owner; self.run = run; self.port = port }
+
+  var publishedHost: String? { state.readLastTunnel()?.hostname }
+  var tunnelUsable: Bool {
+    let published = publishedHost.map { state.readEnv()["PUBLIC_URL"] == "https://\($0)" } ?? false
+    return state.phoneAccessOn && state.hasOwnTunnelToken() && published
+  }
+  func ensure() -> TunnelState? {
+    guard let s = owner?.session else { return .signInRequired }
+    let t = s.setPhoneAccess(true, port: port)
+    DispatchQueue.main.async { self.owner?.poll() }
+    return t
+  }
+  func ensureGeneration() -> Int { state.ensureGeneration() }
+  func ensuredHost() -> String? { state.hasOwnTunnelToken() ? state.readLastTunnel()?.hostname : nil }
+  func stillWanted() -> Bool {
+    DispatchQueue.main.sync { owner.map { $0.connectRun == run && $0.connectWindow != nil } ?? false }
+  }
+  func showWaiting(_ status: String) {
+    DispatchQueue.main.async {
+      guard let o = self.owner, o.connectRun == self.run, o.connectWindow != nil else { return }
+      o.presentConnect(nil, status: status)
+    }
+  }
+  func waitUntilUp(host: String?) {
+    if let h = host { _ = MenuController.waitUntilUp(URL(string: "https://\(h)/healthz")) }
+    _ = MenuController.waitUntilUp(URL(string: "http://127.0.0.1:\(serverPort())/healthz"))
+  }
+  func startPairing() -> PairingStart { owner?.loopback()?.startPairing() ?? .notRunning }
+  func wait(_ seconds: TimeInterval) { Thread.sleep(forTimeInterval: seconds) }
 }
 
 // p56 D3a: the live open-cmux-at-login environment. cmux opens through NSWorkspace with activates = false.
