@@ -56,4 +56,21 @@ public enum BridgeLimits {
   public static let cmuxBundleID = "com.cmuxterm.app"
   /// cmux's official download page, opened by Get cmux in the person's browser.
   public static let cmuxDownloadURL = URL(string: "https://cmux.com")!
+
+  // p56 S2b: the Bridge gives itself cmux socket access on a fresh Mac (CmuxAccess.swift).
+  /// cmux's global settings file, relative to the home folder (cmux accepts comments and trailing commas).
+  public static let cmuxConfigRelativePath = ".config/cmux/cmux.json"
+  /// The bundled cmux CLI (never Contents/MacOS/cmux, which is the GUI executable).
+  public static let cmuxCLIPath = "/Applications/cmux.app/Contents/Resources/bin/cmux"
+  /// cmux's defaults domain; the Settings window keeps socketControlMode there.
+  public static let cmuxDefaultsDomain = "com.cmuxterm.app"
+  /// The object and key in cmux.json that pick who may use the cmux socket.
+  public static let cmuxAutomationObjectKey = "automation"
+  public static let cmuxSocketModeKey = "socketControlMode"
+  /// The mode that lets the Bridge's LaunchAgent (a process cmux did not start) use the socket.
+  public static let cmuxAutomationMode = "automation"
+  /// Modes the Bridge may replace with automation. A missing mode means cmux's default (cmuxOnly).
+  public static let cmuxReplaceableModes: Set<String> = ["cmuxOnly", "off"]
+  /// Longest wait for `cmux reload-config`.
+  public static let cmuxReloadTimeoutSeconds: TimeInterval = 10
 }
