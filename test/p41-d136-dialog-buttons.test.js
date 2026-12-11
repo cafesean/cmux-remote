@@ -23,7 +23,7 @@ const setWins = (w) => fs.writeFileSync(path.join(dir, 'windows.json'), JSON.str
 function screen(flags = { SCREEN_VIEW: '1', SCREEN_CONTROL: '1' }) {
   const logs = [];
   const env = { ...flags, SCREEN_OSASCRIPT_BIN: path.join(dir, 'osa'), AX_HELPER_BIN: path.join(dir, 'ax') };
-  const s = createMacScreen({ env, log: (m) => logs.push(m), childEnv: () => ({ PATH: '/usr/bin:/bin', FAKE_DIR: dir }) });
+  const s = createMacScreen({ env, log: (m) => logs.push(m), captureGranted: () => true /* p56 S4c: OCR needs a KNOWN grant */, childEnv: () => ({ PATH: '/usr/bin:/bin', FAKE_DIR: dir }) });
   return { s, logs };
 }
 before(() => {
