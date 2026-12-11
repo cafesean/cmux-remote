@@ -60,3 +60,8 @@ test('/screen/shot: captureGranted false -> screen_permission, screencapture nev
   assert.equal(fs.readFileSync(log, 'utf8').trim().split('\n').length, 1);
   fs.rmSync(dir, { recursive: true, force: true });
 });
+
+test('p56 S4c: mac-screen dialog OCR wiring needs captureGranted() === true (unknown = no OCR)', () => {
+  const src = require('fs').readFileSync(require('path').join(__dirname, '..', 'lib', 'mac-screen.js'), 'utf8');
+  assert.match(src, /ocrAllowed: \(\) => \{ try \{ return captureGranted\(\) === true;/);
+});

@@ -2267,7 +2267,10 @@ function cmuxReorderTab(req, res) {
 // p27: lib/chrome-prompt.js (macOS Accessibility). One osascript at a time; a GET inside 3s reuses
 // the last answer so several pollers cost one scan.
 const { chromePrompt } = require('./lib/chrome-prompt');
+const tccGate = require('./lib/tcc-gate');
 let cpLast = null, cpAt = 0, cpBusy = null;
+const cpGate = tccGate.createChromePromptGate({ axStatus: () => rdSetup.cached(), refresh: () => { rdSetup.status().catch(() => {}); },
+  chromeOnScreen: () => tccGate.chromeOnScreen({ env: secretsIn.childEnv() }) });
 function cpScan() {
   if (cpBusy) return cpBusy;
   cpBusy = chromePrompt('find').then((r) => { cpLast = r; cpAt = Date.now(); return r; }).finally(() => { cpBusy = null; });
@@ -2278,7 +2281,10 @@ function cmuxChromePrompt(req, res) {
   if (process.platform !== 'darwin' || tmuxCli || process.env.NODE_ENV === 'test') return send(res, 200, { present: false, unsupported: true });
   if (req.method === 'GET') {
     if (cpLast && Date.now() - cpAt < 3000) return send(res, 200, cpLast);
-    return cpScan().then((r) => send(res, 200, r));
+    // p56 S4c: the server polls this every 8 s from first launch; no System Events run (Automation +
+    // Accessibility prompts) until Accessibility is known granted and a Chrome window is on screen.
+    return cpGate().then((g) => (g.ok ? cpScan().then((r) => send(res, 200, r))
+      : send(res, 200, { present: false, error: g.reason === 'no_chrome' ? undefined : g.reason, gated: g.reason })));
   }
   cmuxReadBody(req, async (b) => {
     const action = b && (b.action === 'allow' || b.action === 'deny') ? b.action : null;
@@ -2677,7 +2683,16 @@ function screenRecordingTruth() {
 // p41 D189: Remote Desktop setup (TCC grants the Mac screen needs) — probe cached, reminder flag.
 const rdSetup = require('./lib/rd-setup').createRdSetup({ childEnv: () => secretsIn.childEnv(), flags: () => macScreen.flags, observed: () => macScreen.observed() });
 // 0.3.1: settle canCapture at start with one 1x1 real capture, so info never shows a stale osascript preflight.
-if (macScreen.flags.view) setTimeout(() => { macScreen.probeCapture().catch(() => {}); }, 2000).unref();
+// p56 S4c: only when Screen Recording is KNOWN granted (read-only rd-setup probe first). An unknown or missing
+// grant never captures in the background: that raised the Screen Recording prompt (and after a reboot macOS 15's
+// "bypass the system private window picker" prompt) over the setup checklist. A viewer's first shot settles it.
+if (macScreen.flags.view) setTimeout(() => {
+  rdSetup.status().catch(() => null).then(() => {
+    const truth = screenRecordingTruth();
+    if (tccGate.backgroundCaptureAllowed(truth)) return macScreen.probeCapture();
+    console.log(`mac-screen: start-up capture probe skipped, Screen Recording ${truth === false ? 'not granted' : 'unknown'}`);
+  }).catch(() => {});
+}, 2000).unref();
 function cmuxBrowserShot(res, surface, px = null) {
   const gate = browserShotLimiter.take(surface);
   if (!gate.ok) return send(res, 429, { error: 'rate_limited', retryMs: gate.retryMs });
