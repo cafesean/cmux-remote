@@ -23,12 +23,37 @@ public protocol AgentService: AnyObject {
   func register(_ agent: BridgeAgent) throws
   func unregister(_ agent: BridgeAgent) throws
   func isRegistered(_ agent: BridgeAgent) -> Bool
+  /// p56 S2d: true while the service still reads .enabled (after an unregister launchd removes the job
+  /// asynchronously). Default false: a service whose status follows unregister at once.
+  func stillEnabled(_ agent: BridgeAgent) -> Bool
+  /// Waits between status reads (a no-op in tests).
+  func pause(_ seconds: TimeInterval)
+}
+
+/// p56 S2d: unregister did not take effect within BridgeLimits.agentUnregisterWaitSeconds, so register would
+/// start nothing.
+public struct AgentRestartError: Error, CustomStringConvertible {
+  public let agent: BridgeAgent
+  public var description: String { "still enabled after unregister" }
 }
 
 extension AgentService {
+  public func stillEnabled(_ agent: BridgeAgent) -> Bool { false }
+  public func pause(_ seconds: TimeInterval) { Thread.sleep(forTimeInterval: seconds) }
+
   /// Unregister then register: launchd stops the job, then starts the copy from the current bundle.
+  /// p56 S2d (s7sig4e): right after unregister SMAppService can still read .enabled, and register returns early
+  /// while enabled, so the job was never started again (a dead tunnel stayed dead through six heals). Wait,
+  /// bounded, until the status leaves .enabled; if it never does, throw so the heal counts a failure (and hands
+  /// over after BridgeLimits.healMaxFailures) instead of logging a restart that did nothing.
   public func restart(_ agent: BridgeAgent) throws {
     try? unregister(agent)
+    var waited: TimeInterval = 0
+    while stillEnabled(agent) {
+      guard waited < BridgeLimits.agentUnregisterWaitSeconds else { throw AgentRestartError(agent: agent) }
+      pause(BridgeLimits.agentUnregisterPollSeconds)
+      waited += BridgeLimits.agentUnregisterPollSeconds
+    }
     try register(agent)
   }
 }
@@ -54,6 +79,8 @@ public final class SMAppServiceAgents: AgentService {
     let st = svc(agent).status
     return st == .enabled || st == .requiresApproval
   }
+
+  public func stillEnabled(_ agent: BridgeAgent) -> Bool { svc(agent).status == .enabled }
 
   public func needsApproval() -> Bool {
     BridgeAgent.allCases.contains { svc($0).status == .requiresApproval }

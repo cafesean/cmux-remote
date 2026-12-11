@@ -18,6 +18,14 @@ public enum BridgeLimits {
   public static let signInQuickCancelSeconds: TimeInterval = 10
   /// Automatic re-opens of the sign-in browser step after a quick cancel.
   public static let signInBrowserRetries = 1
+  /// p56 S2d: longest an agent restart waits, after unregister, for SMAppService to stop reading .enabled before it
+  /// registers again (launchd removes the job asynchronously; a register while still .enabled starts nothing).
+  public static let agentUnregisterWaitSeconds: TimeInterval = 5
+  /// Seconds between status reads during that wait.
+  public static let agentUnregisterPollSeconds: TimeInterval = 0.1
+  /// p56 S2c: seconds between core-pass cmux socket-access checks (CmuxAccessHeal): cmux installed after setup
+  /// closed, or a mode reset to cmuxOnly, is fixed without the setup window.
+  public static let cmuxAccessRetrySeconds: TimeInterval = 60
 
   // HMX23-02 (k195): Check for Updates + Install.
   /// The published update feed (latest.json: version, url, sha256), served by the provision Worker.
