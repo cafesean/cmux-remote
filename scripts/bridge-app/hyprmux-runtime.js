@@ -102,7 +102,6 @@ function portCheck(port) {
 
 if (mode === 'tunnel') {
   const tokenFile = path.join(STATE_DIR, 'tunnel-token');
-  if (!ownedPrivate(tokenFile, 0o600)) fail('no_tunnel_token');
   const cloudflared = path.join(CONTENTS, 'MacOS', 'cloudflared');
   // Clean env: the child gets no HyprMux secrets, only what cloudflared needs.
   const env = { HOME: os.homedir(), PATH: '/usr/bin:/bin:/usr/sbin:/sbin', TUNNEL_TOKEN_FILE: tokenFile };
@@ -119,17 +118,23 @@ if (mode === 'tunnel') {
   const marker = path.join(logsDir, 'tunnel-last-stop');
   const log = (event, fields) => reason.append(logsDir, event, fields.concat([['pid', process.pid], ['ppid', process.ppid]]));
   const stop = (why, fields) => { log('tunnel-agent-stop', [['reason', why]].concat(fields)); reason.recordStop(marker, why); };
-  const port = readEnvPort();
-  if (!port) fail('no_port');
-  const atStart = portCheck(port);
-  if (atStart !== 'ok') {
-    console.error(`hyprmux-runtime: port ${port} not served by this HyprMux (${atStart}); tunnel waits`);
-    // A waiting agent relaunches every ThrottleInterval: log the first wait of a run of waits only.
+  // HMX-216 p56: a condition that clears by itself (the token is written by sign-in, PORT by the core, our server
+  // restarts after an ensure) WAITS: exit 75 so launchd KeepAlive relaunches after ThrottleInterval. Never the fail
+  // path (exit 78 = EX_CONFIG): launchd does not relaunch a job that exits 78, so the tunnel never started on a fresh
+  // Mac when it was first launched in the same second sign-in wrote its token (fresh-VM proof s7sig4e: runs = 1).
+  // A waiting agent relaunches every ThrottleInterval: log the first wait of a run of waits only.
+  const wait = (why, detail) => {
+    console.error(`hyprmux-runtime: tunnel waits (${why}${detail ? `: ${detail}` : ''})`);
     const prev = reason.takeLastStop(marker);
-    if (prev !== 'port_wait') log('tunnel-agent-wait', [['reason', 'port_not_ours'], ['detail', atStart], ['prev', prev], ['caller', 'start_check']]);
-    reason.recordStop(marker, 'port_wait');
+    if (prev !== `${why}_wait`) log('tunnel-agent-wait', [['reason', why], ['detail', detail || '-'], ['prev', prev], ['caller', 'start_check']]);
+    reason.recordStop(marker, `${why}_wait`);
     process.exit(75);
-  }
+  };
+  if (!ownedPrivate(tokenFile, 0o600)) wait('no_tunnel_token');
+  const port = readEnvPort();
+  if (!port) wait('no_port');
+  const atStart = portCheck(port);
+  if (atStart !== 'ok') wait('port_not_ours', atStart);
   log('tunnel-agent-start', [['prev', reason.takeLastStop(marker)], ['caller', 'launchd']]);
   const fd = logged ? null : openLog();
   let selfStop = false;
