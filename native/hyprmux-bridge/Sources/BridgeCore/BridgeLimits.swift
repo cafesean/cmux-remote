@@ -50,4 +50,10 @@ public enum BridgeLimits {
   public static let followPushBackoffSeconds: TimeInterval = 120
   /// Longest wait between failed follow-identity pushes (the doubling stops here).
   public static let followPushBackoffMaxSeconds: TimeInterval = 60 * 60
+
+  // p56 S2: the Bridge detects cmux and offers Get cmux (CmuxProbe.swift). The Bridge never downloads cmux.
+  /// cmux's CFBundleIdentifier (read from /Applications/cmux.app/Contents/Info.plist).
+  public static let cmuxBundleID = "com.cmuxterm.app"
+  /// cmux's official download page, opened by Get cmux in the person's browser.
+  public static let cmuxDownloadURL = URL(string: "https://cmux.com")!
 }
