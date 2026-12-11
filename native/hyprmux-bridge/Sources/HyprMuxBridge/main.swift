@@ -12,6 +12,9 @@ let launchctl = Launchctl()
 let legacy = LegacyGuard(launchctl: launchctl, launchAgentsDir: paths.launchAgentsDir)
 let agents = SMAppServiceAgents()
 let coordinator = AgentCoordinator(agents: agents, legacy: legacy, state: state)
+/// p56 S3: the menu app as a login item; registered once on first run.
+let mainAppLoginItem = SMAppServiceMainApp()
+let loginItemMarker = SetupMarker(path: paths.stateDir + "/login-item-registered")
 let bundleVersion = Bundle.main.object(forInfoDictionaryKey: "CFBundleShortVersionString") as? String ?? "0.0.0"
 
 func serverPort() -> Int { Int(state.readEnv()["PORT"] ?? "") ?? 0 }
@@ -211,6 +214,8 @@ final class MenuController: NSObject, NSApplicationDelegate, NSMenuDelegate, NSW
     menu.delegate = self
     item.menu = menu
     prepareState()
+    // p56 S3: the menu app starts at login (first run only; the agents register in the poll below).
+    StartAtLogin.registerOnFirstRun(mainAppLoginItem, marker: loginItemMarker)
     poll()
     // Upgrade gap: a replaced bundle leaves the old core running; restart the agents once when versions differ.
     DispatchQueue.global().async { [weak self] in
@@ -329,7 +334,12 @@ final class MenuController: NSObject, NSApplicationDelegate, NSMenuDelegate, NSW
     }
   }
 
-  struct PollOutcome { let phase: AgentCoordinator.Phase; let needsApproval: Bool; let healthy: Bool }
+  struct PollOutcome {
+    let phase: AgentCoordinator.Phase; let needsApproval: Bool; let healthy: Bool
+    /// p56 S3: menu app + required agents start at login; nil until the agents registered.
+    var startAtLogin: StartAtLoginStep? = nil
+  }
+  var startAtLogin: StartAtLoginStep?
 
   /// Never blocks: the work runs on the poller's queue and lands in apply(_:) on main.
   func poll() { poller.request() }
@@ -339,10 +349,12 @@ final class MenuController: NSObject, NSApplicationDelegate, NSMenuDelegate, NSW
     let phase = coordinator.tick()
     guard case .registered = phase else { return PollOutcome(phase: phase, needsApproval: false, healthy: false) }
     let approval = agents.needsApproval()
-    return PollOutcome(phase: phase, needsApproval: approval, healthy: approval ? false : healthOK())
+    let step = StartAtLogin.step(mainApp: mainAppLoginItem, required: coordinator.required, agentStatus: agents.status)
+    return PollOutcome(phase: phase, needsApproval: approval, healthy: approval ? false : healthOK(), startAtLogin: step)
   }
 
   func apply(_ r: PollOutcome) {
+    startAtLogin = r.startAtLogin
     switch r.phase {
     case .waitingForLegacy:
       statusText = "Stopped"
@@ -465,7 +477,7 @@ final class MenuController: NSObject, NSApplicationDelegate, NSMenuDelegate, NSW
                      canManagePlan: s?.canManagePlan ?? false, problems: problems, notice: core?.text, noticeOpens: core?.url != nil,
                      remoteAccessOn: state.phoneAccessOn, version: bundleVersion,
                      optionHeld: NSEvent.modifierFlags.contains(.option), permissions: permissions,
-                     tasksFolderSet: state.tasksDir() != nil)
+                     tasksFolderSet: state.tasksDir() != nil, startAtLogin: startAtLogin)
   }
 
   func menuNeedsUpdate(_ menu: NSMenu) {
@@ -502,6 +514,7 @@ final class MenuController: NSObject, NSApplicationDelegate, NSMenuDelegate, NSW
     case .chooseTasksFolder: chooseTasksFolder()
     case .clearTasksFolder: clearTasksFolder()
     case .openSettings: showSettings()
+    case .openLoginItems: mainAppLoginItem.openSystemSettingsLoginItems()
     }
   }
 

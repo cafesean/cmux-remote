@@ -9,6 +9,8 @@ public enum MenuAction: Equatable, Sendable {
   case chooseTasksFolder, clearTasksFolder   // p45 S7 (D11)
   /// k236: the folder settings live in the Settings window (SettingsModel), not in the menu.
   case openSettings
+  /// p56 S3: System Settings > Login Items (the menu app or an agent waits for approval).
+  case openLoginItems
 }
 
 public indirect enum MenuItem: Equatable, Sendable {
@@ -46,15 +48,18 @@ public struct MenuInput: Equatable, Sendable {
   public var permissions: PermissionStatus?
   /// p45 S7: a session tasks folder is set (shows "Clear Session Tasks Folder").
   public var tasksFolderSet: Bool
+  /// p56 S3: the start-at-login step; nil = not read (no line).
+  public var startAtLogin: StartAtLoginStep?
 
   public init(status: String, hostname: String? = nil, signInVisible: Bool = true, signedIn: Bool = false, email: String? = nil,
               plan: String? = nil, canManagePlan: Bool = false, problems: [String] = [], notice: String? = nil,
               noticeOpens: Bool = false, remoteAccessOn: Bool = false, version: String, optionHeld: Bool = false,
-              permissions: PermissionStatus? = nil, tasksFolderSet: Bool = false) {
+              permissions: PermissionStatus? = nil, tasksFolderSet: Bool = false,
+              startAtLogin: StartAtLoginStep? = nil) {
     self.status = status; self.hostname = hostname; self.signInVisible = signInVisible; self.signedIn = signedIn
     self.email = email; self.plan = plan; self.canManagePlan = canManagePlan; self.problems = problems; self.notice = notice
     self.noticeOpens = noticeOpens; self.remoteAccessOn = remoteAccessOn; self.version = version; self.optionHeld = optionHeld
-    self.permissions = permissions; self.tasksFolderSet = tasksFolderSet
+    self.permissions = permissions; self.tasksFolderSet = tasksFolderSet; self.startAtLogin = startAtLogin
   }
 }
 
@@ -91,6 +96,8 @@ public enum MenuModel {
 
   public static func items(_ i: MenuInput) -> [MenuItem] {
     var out: [MenuItem] = [.info(statusLine(i), tooltip: i.hostname ?? (i.remoteAccessOn ? nil : "Remote access is off"))]
+    let loginItems = StartAtLogin.menuItems(i.startAtLogin)
+    if !loginItems.isEmpty { out += loginItems + [.separator] }
     if let p = i.permissions, !p.allGranted { out += RemoteDesktopPermissions.menuItems(p) + [.separator] }
     let signedIn = i.signInVisible && i.signedIn
     if i.signInVisible {
