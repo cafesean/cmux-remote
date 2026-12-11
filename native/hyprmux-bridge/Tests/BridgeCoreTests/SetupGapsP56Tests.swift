@@ -143,6 +143,22 @@ final class SetupGapsP56Tests: XCTestCase {
     XCTAssertEqual(f.calls, ["check"])
   }
 
+  // MARK: S4d sign-in never re-asks for permissions; the checklist does
+
+  func testSignInWithSetupNotDoneShowsChecklistWithoutPermissionSetup() {
+    let f = FakeLaunch()
+    LaunchSetup.afterSignIn(f)
+    XCTAssertEqual(f.calls, ["show"])
+    XCTAssertFalse(f.calls.contains { $0.hasPrefix("setup:") })
+  }
+
+  func testSignInWithSetupDoneDoesNothingNew() {
+    let f = FakeLaunch()
+    f.done = true
+    LaunchSetup.afterSignIn(f)
+    XCTAssertEqual(f.calls, [])
+  }
+
   // MARK: Screen Recording deny-then-grant
 
   let denied = BridgeScreenTruth(capture: .denied, control: nil)

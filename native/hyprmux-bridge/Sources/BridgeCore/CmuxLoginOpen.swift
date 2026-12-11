@@ -92,6 +92,13 @@ public enum LaunchSetup {
     if !env.setupDone, env.alreadyInUse() { env.markSetupDone() }
     if SetupChecklist.autoShow(setupDone: env.setupDone) { env.scheduleSetupWindow() }
   }
+
+  /// p56 S4d: right after a sign-in completes. The setup checklist owns the permission asks, so a sign-in never fires
+  /// TCC prompts (runPermissionSetup(.signIn) is gone from this path): setup not done shows the checklist at its next
+  /// open row (Connect a Device last); setup done does nothing new.
+  public static func afterSignIn(_ env: LaunchSetupEnv) {
+    if !env.setupDone { env.scheduleSetupWindow() }
+  }
 }
 
 /// p56 S4: the bridge settles its capture truth once (lib/mac-screen.js `lastCapture`: probed only while null, and a

@@ -302,7 +302,8 @@ final class MenuController: NSObject, NSApplicationDelegate, NSMenuDelegate, NSW
     }
   }
 
-  /// Setup step: the system prompts for whatever is still missing (first run once; again after each sign-in).
+  /// Request seam kept for the checklist era (F3): neither launch nor sign-in calls it any more (p56 S4/S4d);
+  /// the setup checklist asks per row.
   func runPermissionSetup(_ trigger: PermissionSetupTrigger) {
     let asks = RemoteDesktopPermissions.setupRequests(permissionProbe.status(), trigger: trigger,
                                                       askedBefore: permissionMarker.exists)
@@ -776,7 +777,7 @@ final class MenuController: NSObject, NSApplicationDelegate, NSMenuDelegate, NSW
             DispatchQueue.main.async { self.accountText = m }
           } else {
             _ = s.readEntitlement()
-            DispatchQueue.main.async { self.poll(); self.runPermissionSetup(.signIn); self.refreshSetup() }
+            DispatchQueue.main.async { self.poll(); LaunchSetup.afterSignIn(self); self.refreshSetup() }
           }
         }
       }
