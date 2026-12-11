@@ -30,6 +30,10 @@ public struct BridgePaths: Sendable {
   public var autoUpdateOffPath: String { stateDir + "/auto-update-off" }
   /// HMX23-04: the version an automatic install just put in place (read once by the relaunched menu app).
   public var updatedToPath: String { stateDir + "/updated-to" }
+  /// p56 D3a: present = "Open cmux at login" is OFF (absent = ON, the default).
+  public var openCmuxAtLoginOffPath: String { stateDir + "/open-cmux-at-login-off" }
+  /// p56 D3a: the login key of the last login the menu app ran the open-cmux check in.
+  public var cmuxLoginOpenPath: String { stateDir + "/cmux-login-open" }
   /// HMX23-05: the version whose one-time LaunchServices cleanup (stale Bridge registrations) already ran.
   public var lsCleanupVersionPath: String { stateDir + "/ls-cleanup-version" }
   /// The owner sub whose Sign Out turned Phone access off; a same-account sign-in turns it back on.
@@ -158,6 +162,13 @@ public struct BridgeState: Sendable {
 
   public func setAutoInstall(_ on: Bool) throws {
     if on { try? fm.removeItem(atPath: paths.autoUpdateOffPath) } else { try Self.writePrivate(paths.autoUpdateOffPath, "off\n") }
+  }
+
+  /// p56 D3a: Settings › General "Open cmux at login" (default ON).
+  public var openCmuxAtLoginOn: Bool { !fm.fileExists(atPath: paths.openCmuxAtLoginOffPath) }
+
+  public func setOpenCmuxAtLogin(_ on: Bool) throws {
+    if on { try? fm.removeItem(atPath: paths.openCmuxAtLoginOffPath) } else { try Self.writePrivate(paths.openCmuxAtLoginOffPath, "off\n") }
   }
 
   public func writeUpdatedTo(_ version: String) throws { try Self.writePrivate(paths.updatedToPath, version + "\n") }

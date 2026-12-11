@@ -124,6 +124,9 @@ public struct PermissionWatcher: Sendable {
     }
     return fire
   }
+
+  /// p56 S4: a restart already ran for p (ScreenGrantRecheck), so the grant appearing next does not restart again.
+  public mutating func noteRestarted(_ p: RemoteDesktopPermission) { restartedFor.insert(p.rawValue) }
 }
 
 /// The real TCC calls (menu app only).

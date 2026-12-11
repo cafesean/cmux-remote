@@ -207,6 +207,7 @@ final class MenuController: NSObject, NSApplicationDelegate, NSMenuDelegate, NSW
   var timer: Timer?
   var permissions: PermissionStatus?
   var permissionWatcher = PermissionWatcher()
+  var screenRecheck = ScreenGrantRecheck()
   /// p56 S4: the bridge's capture truth from the last checkPermissions() (the checklist ticks Screen Recording on it).
   var lastScreenTruth: BridgeScreenTruth?
   // p56 S4: setup checklist window state (SetupWindow.swift).
@@ -253,15 +254,15 @@ final class MenuController: NSObject, NSApplicationDelegate, NSMenuDelegate, NSW
     NSWorkspace.shared.notificationCenter.addObserver(forName: NSWorkspace.didWakeNotification, object: nil, queue: .main) { [weak self] _ in
       self?.autoScheduler.trigger(after: BridgeLimits.autoUpdateWakeDelaySeconds)
     }
-    checkPermissions()
     // p56 S4: the setup checklist asks for permissions now (no first-run TCC prompts here). An install already in
     // use (a paired device or a tunnel) gets setup-done silently; otherwise the checklist shows until a code was shown.
-    if !setupDoneMarker.exists,
-       SetupChecklist.alreadyInUse(devicesJSON: FileManager.default.contents(atPath: paths.devicesPath),
-                                   lastTunnelExists: FileManager.default.fileExists(atPath: paths.stateDir + "/last-tunnel.json")) {
-      setupDoneMarker.markAsked()
+    LaunchSetup.run(self)
+    // p56 D3a: once per login, open cmux in the background when installed and the Bridge cannot reach it.
+    DispatchQueue.global(qos: .utility).async { [weak self] in
+      guard let self else { return }
+      let outcome = CmuxLoginOpen.run(LiveCmuxLoginEnv(owner: self))
+      CoreLog.append("cmux-login-open", [("result", outcome.logValue)], logsDir: paths.logsDir)
     }
-    if SetupChecklist.autoShow(setupDone: setupDoneMarker.exists) { DispatchQueue.main.async { [weak self] in self?.showSetup() } }
   }
 
   // MARK: Remote Desktop permissions (Screen Recording + Accessibility)
@@ -276,9 +277,21 @@ final class MenuController: NSObject, NSApplicationDelegate, NSMenuDelegate, NSW
     // 0.3.1: the menu line trusts the bridge's real capture result, not this process's preflight.
     let truth = loopback()?.screenTruth()
     lastScreenTruth = truth
-    let now = RemoteDesktopPermissions.menuStatus(bridge: truth,
-                                                  localAccessibility: permissionProbe.status().accessibility)
+    let local = permissionProbe.status()
+    let now = RemoteDesktopPermissions.menuStatus(bridge: truth, localAccessibility: local.accessibility)
     permissions = now
+    // p56 S4: deny-then-grant. The bridge keeps its first capture result; this process's preflight sees the new grant,
+    // so restart the capturing agents once and let the fresh bridge re-probe (the row ticks on its truth only).
+    if screenRecheck.observe(localPreflight: local.screenRecording, bridge: truth) {
+      permissionWatcher.noteRestarted(.screenRecording)
+      CoreLog.append("screen-grant-recheck-restart", [], logsDir: paths.logsDir)
+      DispatchQueue.global().async { [weak self] in
+        guard legacy.loadedLabels().isEmpty else { return }
+        _ = coordinator.reregisterRequired(skipping: RemoteDesktopPermissions.restartSkipping, caller: "screen_grant_recheck")
+        DispatchQueue.main.async { self?.poll() }
+      }
+      return
+    }
     guard permissionWatcher.observe(now) else { return }
     CoreLog.append("permission-granted-restart", [("screen", now.screenRecording ? "1" : "0"),
                                                   ("ax", now.accessibility ? "1" : "0")], logsDir: paths.logsDir)
@@ -560,7 +573,8 @@ final class MenuController: NSObject, NSApplicationDelegate, NSMenuDelegate, NSW
   func settingsInput() -> SettingsInput {
     SettingsInput(remoteAccessOn: state.phoneAccessOn, version: bundleVersion, home: paths.home, uploadDir: state.uploadDir(),
                   uploadDirIsDefault: !state.uploadDirIsSet, tasksDir: state.tasksDir(), updateLine: updateText,
-                  updating: updating || updateGate.isBusy, autoInstallOn: state.autoInstallOn)
+                  updating: updating || updateGate.isBusy, autoInstallOn: state.autoInstallOn,
+                  openCmuxAtLoginOn: state.openCmuxAtLoginOn)
   }
 
   @objc func showSettings() {
@@ -644,6 +658,11 @@ final class MenuController: NSObject, NSApplicationDelegate, NSMenuDelegate, NSW
                             [NSGridCell.emptyContentView, settingsButton(v.checkUpdates)],
                             [NSGridCell.emptyContentView, small(v.versionLine)]]
     if let u = v.updateLine { rows.append([NSGridCell.emptyContentView, small(u)]) }
+    let cmux = NSButton(checkboxWithTitle: v.openCmuxAtLoginTitle, target: self, action: #selector(performSettingsAction(_:)))
+    cmux.state = v.openCmuxAtLoginOn ? .on : .off
+    cmux.tag = settingsActions.count
+    settingsActions.append(.toggleOpenCmuxAtLogin)
+    rows.append([NSTextField(labelWithString: "cmux:"), cmux])
     return rows
   }
 
@@ -677,6 +696,7 @@ final class MenuController: NSObject, NSApplicationDelegate, NSMenuDelegate, NSW
     case .toggleRemoteAccess: togglePhone()
     case .checkUpdate: checkUpdate()
     case .toggleAutoInstall: try? state.setAutoInstall(!state.autoInstallOn)
+    case .toggleOpenCmuxAtLogin: try? state.setOpenCmuxAtLogin(!state.openCmuxAtLoginOn)
     case .change(.upload): chooseUploadFolder()
     case .change(.tasks): chooseTasksFolder()
     case .showInFinder(.upload): showInFinder(state.uploadDir())
@@ -1061,3 +1081,37 @@ app.delegate = controller
 NSAppleEventManager.shared().setEventHandler(controller, andSelector: #selector(MenuController.handleURLEvent(_:withReplyEvent:)),
                                              forEventClass: AEEventClass(kInternetEventClass), andEventID: AEEventID(kAEGetURL))
 app.run()
+
+// p56 S4: the launch setup seam (LaunchSetup in BridgeCore).
+extension MenuController: LaunchSetupEnv {
+  var setupDone: Bool { setupDoneMarker.exists }
+  func markSetupDone() { setupDoneMarker.markAsked() }
+  func alreadyInUse() -> Bool {
+    SetupChecklist.alreadyInUse(devicesJSON: FileManager.default.contents(atPath: paths.devicesPath),
+                                lastTunnelExists: FileManager.default.fileExists(atPath: paths.stateDir + "/last-tunnel.json"))
+  }
+  func scheduleSetupWindow() { DispatchQueue.main.async { [weak self] in self?.showSetup() } }
+}
+
+// p56 D3a: the live open-cmux-at-login environment. cmux opens through NSWorkspace with activates = false.
+struct LiveCmuxLoginEnv: CmuxLoginEnv {
+  weak var owner: MenuController?
+  var toggleOn: Bool { state.openCmuxAtLoginOn }
+  func loginKey() -> String { CmuxLoginOpen.liveLoginKey() }
+  func lastKey() -> String? {
+    (try? String(contentsOfFile: paths.cmuxLoginOpenPath, encoding: .utf8))?.trimmingCharacters(in: .whitespacesAndNewlines)
+  }
+  func saveKey(_ key: String) { FileManager.default.createFile(atPath: paths.cmuxLoginOpenPath, contents: Data((key + "\n").utf8)) }
+  func installed() -> Bool { cmuxProbe.installed() }
+  func serverUp() -> Bool { MenuController.waitUntilUp(URL(string: "http://127.0.0.1:\(serverPort())/healthz")) }
+  func treeStatus() -> Int? { owner?.loopback()?.cmuxTreeStatus() }
+  func openInBackground() {
+    let url = NSWorkspace.shared.urlForApplication(withBundleIdentifier: BridgeLimits.cmuxBundleID)
+      ?? URL(fileURLWithPath: "/Applications/cmux.app")
+    let cfg = NSWorkspace.OpenConfiguration()
+    cfg.activates = false
+    cfg.addsToRecentItems = false
+    NSWorkspace.shared.openApplication(at: url, configuration: cfg) { _, _ in }
+  }
+  func wait(_ seconds: TimeInterval) { Thread.sleep(forTimeInterval: seconds) }
+}

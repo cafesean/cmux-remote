@@ -6,7 +6,7 @@ import Foundation
 public enum SettingsFolder: Equatable, Sendable { case upload, tasks }
 
 public enum SettingsAction: Equatable, Sendable {
-  case toggleRemoteAccess, checkUpdate, toggleAutoInstall
+  case toggleRemoteAccess, checkUpdate, toggleAutoInstall, toggleOpenCmuxAtLogin
   case change(SettingsFolder), showInFinder(SettingsFolder), clear(SettingsFolder)
 }
 
@@ -39,10 +39,14 @@ public struct SettingsInput: Equatable, Sendable {
   public var updating: Bool
   /// HMX23-04: "Install updates automatically" (default ON).
   public var autoInstallOn: Bool
+  /// p56 D3a: "Open cmux at login" (default ON).
+  public var openCmuxAtLoginOn: Bool
 
   public init(remoteAccessOn: Bool, version: String, home: String, uploadDir: String, uploadDirIsDefault: Bool,
-              tasksDir: String? = nil, updateLine: String? = nil, updating: Bool = false, autoInstallOn: Bool = true) {
+              tasksDir: String? = nil, updateLine: String? = nil, updating: Bool = false, autoInstallOn: Bool = true,
+              openCmuxAtLoginOn: Bool = true) {
     self.autoInstallOn = autoInstallOn
+    self.openCmuxAtLoginOn = openCmuxAtLoginOn
     self.remoteAccessOn = remoteAccessOn; self.version = version; self.home = home; self.uploadDir = uploadDir
     self.uploadDirIsDefault = uploadDirIsDefault; self.tasksDir = tasksDir; self.updateLine = updateLine; self.updating = updating
   }
@@ -55,6 +59,8 @@ public struct SettingsView: Equatable, Sendable {
   public let checkUpdates: SettingsButton
   public let autoInstallTitle: String
   public let autoInstallOn: Bool
+  public let openCmuxAtLoginTitle: String
+  public let openCmuxAtLoginOn: Bool
   public let versionLine: String
   public let updateLine: String?
   public let folders: [SettingsFolderRow]
@@ -93,6 +99,7 @@ public enum SettingsModel {
     return SettingsView(sections: sections, remoteAccessTitle: MenuModel.remoteAccessTitle, remoteAccessOn: i.remoteAccessOn,
                         checkUpdates: SettingsButton(title: MenuModel.checkUpdatesTitle, action: .checkUpdate, enabled: !i.updating),
                         autoInstallTitle: autoInstallTitle, autoInstallOn: i.autoInstallOn,
+                        openCmuxAtLoginTitle: CmuxLoginOpen.toggleTitle, openCmuxAtLoginOn: i.openCmuxAtLoginOn,
                         versionLine: "HyprMux Bridge \(i.version)", updateLine: i.updateLine, folders: [upload, tasks])
   }
 }
