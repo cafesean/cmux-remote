@@ -22,7 +22,11 @@ func serverPort() -> Int { Int(state.readEnv()["PORT"] ?? "") ?? 0 }
 /// Build setting HYPRMUX_HUB_CLIENT_ID (Info.plist key); empty hides sign-in.
 let hubClientId = Bundle.main.object(forInfoDictionaryKey: "HyprMuxHubClientID") as? String ?? ""
 let clock = SystemClock()
-let permissionProbe = SystemPermissionProbe()
+// p56 S4g: Screen Recording is asked by the capturing process (hm-screen-stream --request, next to this executable).
+let permissionProbe = HelperPermissionProbe(
+  base: SystemPermissionProbe(),
+  helperPath: ScreenHelperRequest.helperPath(executablePath: Bundle.main.executablePath),
+  log: { CoreLog.append($0, $1, logsDir: paths.logsDir) })
 let permissionMarker = SetupMarker(path: paths.stateDir + "/remote-desktop-setup-asked")
 // p56 S4: written only when Connect a Device showed a usable code (specs D5c).
 let setupDoneMarker = SetupMarker(path: paths.stateDir + "/setup-done")
@@ -554,7 +558,9 @@ final class MenuController: NSObject, NSApplicationDelegate, NSMenuDelegate, NSW
     case .managePlan: managePlan()
     case .stopBridge: stopBridge()
     case .checkUpdate: checkUpdate()
-    case .allowScreenRecording: openPermissionPane(.screenRecording)
+    case .allowScreenRecording:
+      NSApp.activate(ignoringOtherApps: true)
+      RemoteDesktopPermissions.menuAllow(.screenRecording, probe: permissionProbe) { NSWorkspace.shared.open($0) }
     case .allowAccessibility: openPermissionPane(.accessibility)
     case .chooseUploadFolder: chooseUploadFolder()
     case .chooseTasksFolder: chooseTasksFolder()

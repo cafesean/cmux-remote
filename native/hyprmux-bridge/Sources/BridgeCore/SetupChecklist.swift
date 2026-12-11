@@ -229,16 +229,19 @@ public struct SetupProgress: Codable, Equatable, Sendable {
 }
 
 /// D5b: Turn On asks first (system prompt), records it, then opens the pane; a second press only opens the pane.
+/// S4g: the Screen Recording ask runs in the screen helper (HelperPermissionProbe); the pane opens once it returns.
 public enum SetupPermissionFlow {
   public static func turnOn(_ p: RemoteDesktopPermission, progress: inout SetupProgress, probe: PermissionProbe,
-                            marker: SetupMarker, open: (URL) -> Void) {
+                            marker: SetupMarker, open: @escaping (URL) -> Void) {
     progress.unskip(p)
+    let url = RemoteDesktopPermissions.settingsURL(p)
     if !progress.wasAsked(p) {
-      probe.request(p)
       progress.markAsked(p)
       marker.markAsked()
+      probe.requestThen(p) { open(url) }
+      return
     }
-    open(RemoteDesktopPermissions.settingsURL(p))
+    open(url)
   }
 }
 

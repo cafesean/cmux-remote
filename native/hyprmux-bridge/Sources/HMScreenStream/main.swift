@@ -11,6 +11,11 @@
 // --preflight: p56 S4f grant read for the runtime (its child, so the same TCC identity). Prints one JSON line
 //   {"accessibility":bool,"screenRecording":bool} from CGPreflightScreenCaptureAccess / AXIsProcessTrusted and
 //   exits. Never captures, never asks SCShareableContent, never prompts: no "bypass the private window picker".
+// --request: p56 S4g Screen Recording ask from the capturing process (the menu app / setup checklist runs it as its
+//   child, so TCC charges the HyprMux Bridge bundle). When not yet granted: SCShareableContent.current (registers the
+//   app in System Settings › Screen Recording and prompts; ScreenCaptureKit, so no legacy-API "bypass the private
+//   window picker" alert), then CGRequestScreenCaptureAccess. Never starts a stream or takes a frame (D253). Prints one
+//   JSON line {"before":bool,"screenRecording":bool,"shareableContent":"ok|error:..|skipped","requested":bool}.
 import AppKit
 import ApplicationServices
 import Carbon
@@ -820,8 +825,26 @@ func runDecodeCheck() -> Never {
   exit((r["ok"] as? Bool) == true ? 0 : 1)
 }
 
+func runRequest() async -> [String: Any] {
+  let before = CGPreflightScreenCaptureAccess()
+  var sc = "skipped", requested = before
+  if !before {
+    do { _ = try await SCShareableContent.current; sc = "ok" }
+    catch { sc = "error: \((error as NSError).domain) \((error as NSError).code)" }
+    requested = CGRequestScreenCaptureAccess()
+  }
+  return ["before": before, "screenRecording": CGPreflightScreenCaptureAccess(), "shareableContent": sc,
+          "requested": requested]
+}
+
 let args = CommandLine.arguments.dropFirst()
-if args.contains("--preflight") {
+if args.contains("--request") {
+  // A prompt can hold SCShareableContent; never outlive the menu app's wait by much.
+  DispatchQueue.global().asyncAfter(deadline: .now() + 20) { exit(2) }
+  let r = await runRequest()
+  print(String(data: try! JSONSerialization.data(withJSONObject: r, options: [.sortedKeys]), encoding: .utf8)!)
+  exit(0)
+} else if args.contains("--preflight") {
   let r: [String: Any] = ["screenRecording": CGPreflightScreenCaptureAccess(), "accessibility": AXIsProcessTrusted()]
   print(String(data: try! JSONSerialization.data(withJSONObject: r, options: [.sortedKeys]), encoding: .utf8)!)
   exit(0)
