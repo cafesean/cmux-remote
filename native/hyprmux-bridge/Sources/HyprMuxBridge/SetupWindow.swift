@@ -43,12 +43,13 @@ extension MenuController {
       setupCmuxAccessTried = false
       if case .failed = setupConnect { setupConnect = .idle }
       w.center()
-      // Re-read on return from System Settings / the browser, and every 5 s while open (specs D3, D5).
+      // Re-read on return from System Settings / the browser, and on the window's own timer while open (specs D3, D5;
+      // p56 S4f: grants included, so the Screen Recording row ticks while the checklist is up, not on menu open).
       setupActiveObserver = NotificationCenter.default.addObserver(forName: NSApplication.didBecomeActiveNotification,
                                                                    object: nil, queue: .main) { [weak self] _ in
         self?.refreshSetup()
       }
-      setupTimer = Timer.scheduledTimer(withTimeInterval: 5, repeats: true) { [weak self] _ in self?.refreshSetup() }
+      setupTimer = Timer.scheduledTimer(withTimeInterval: LegacyGuard.pollInterval, repeats: true) { [weak self] _ in self?.refreshSetup() }
     }
     renderSetup()
     refreshSetup()

@@ -8,6 +8,9 @@
 //   VTCompressionSession H.264 encode (low-latency rate control, else RealTime), decode back through
 //   VTDecompressionSession from the AVCC bytes + SPS/PPS (the path a remote viewer takes), and
 //   whether a public API exposes the current system cursor image.
+// --preflight: p56 S4f grant read for the runtime (its child, so the same TCC identity). Prints one JSON line
+//   {"accessibility":bool,"screenRecording":bool} from CGPreflightScreenCaptureAccess / AXIsProcessTrusted and
+//   exits. Never captures, never asks SCShareableContent, never prompts: no "bypass the private window picker".
 import AppKit
 import ApplicationServices
 import Carbon
@@ -818,7 +821,11 @@ func runDecodeCheck() -> Never {
 }
 
 let args = CommandLine.arguments.dropFirst()
-if args.contains("--probe") {
+if args.contains("--preflight") {
+  let r: [String: Any] = ["screenRecording": CGPreflightScreenCaptureAccess(), "accessibility": AXIsProcessTrusted()]
+  print(String(data: try! JSONSerialization.data(withJSONObject: r, options: [.sortedKeys]), encoding: .utf8)!)
+  exit(0)
+} else if args.contains("--probe") {
   _ = NSApplication.shared // NSScreen + NSCursor need an app object; no Dock icon (no activation policy change)
   let result = await runProbe()
   let data = try! JSONSerialization.data(withJSONObject: result, options: [.sortedKeys])

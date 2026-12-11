@@ -2646,7 +2646,8 @@ const BROWSER_SHOT_MAX_BYTES = Math.max(1, Number(process.env.BROWSER_SHOT_MAX_B
 const browserShotLimiter = require('./lib/shot-limiter').createShotLimiter({ minMs: BROWSER_SHOT_MIN_MS });
 // p41 D97: Mac screen — lib/mac-screen.js owns flags, TCC errors, limits; text rides osascript stdin.
 const macScreen = require('./lib/mac-screen').createMacScreen({ childEnv: () => secretsIn.childEnv(),
-  secret: SECRET, host: HOST, socket: SOCKET, captureGranted: () => screenRecordingTruth(), probeCapture: true });
+  secret: SECRET, host: HOST, socket: SOCKET, captureGranted: () => screenRecordingTruth(), probeCapture: false,
+  refreshGrant: () => rdSetup.status({ fresh: true }) });   // p56 S4f: no capture-based grant probe
 // p43: video Remote Desktop helper owner. Same flags (insecure-LAN force-off included) and D253 guard as the
 // JPEG routes; while a video viewer owns control the JPEG input routes answer 409 control_busy.
 const screenStream = require('./lib/screen-stream').createScreenStream({ flags: macScreen.flags,
@@ -2654,6 +2655,7 @@ const screenStream = require('./lib/screen-stream').createScreenStream({ flags: 
   jpegIdle: () => macScreen.jpegIdle(), focusSecure: (o) => macScreen.focusSecure(o),
   lockState: (o) => macScreen.lockState(o) });
 macScreen.setInputGate(() => screenStream.jpegInputAllowed());
+macScreen.setViewerActive(() => screenStream.viewerCount() > 0);   // p56 S4f: dialog OCR only while a viewer streams
 // GET /cmux/screen/video?displayId=&gen=&epoch= -> chunked body of framed helper packets until the client goes.
 function cmuxScreenVideo(req, res, u) {
   if (!macScreen.flags.view) return send(res, 403, { error: 'screen_disabled', flag: 'SCREEN_VIEW' });
@@ -2681,18 +2683,14 @@ function screenRecordingTruth() {
   return p && p.source === 'truth' ? !!p.granted : null;
 }
 // p41 D189: Remote Desktop setup (TCC grants the Mac screen needs) — probe cached, reminder flag.
-const rdSetup = require('./lib/rd-setup').createRdSetup({ childEnv: () => secretsIn.childEnv(), flags: () => macScreen.flags, observed: () => macScreen.observed() });
-// 0.3.1: settle canCapture at start with one 1x1 real capture, so info never shows a stale osascript preflight.
-// p56 S4c: only when Screen Recording is KNOWN granted (read-only rd-setup probe first). An unknown or missing
-// grant never captures in the background: that raised the Screen Recording prompt (and after a reboot macOS 15's
-// "bypass the system private window picker" prompt) over the setup checklist. A viewer's first shot settles it.
-if (macScreen.flags.view) setTimeout(() => {
-  rdSetup.status().catch(() => null).then(() => {
-    const truth = screenRecordingTruth();
-    if (tccGate.backgroundCaptureAllowed(truth)) return macScreen.probeCapture();
-    console.log(`mac-screen: start-up capture probe skipped, Screen Recording ${truth === false ? 'not granted' : 'unknown'}`);
-  }).catch(() => {});
-}, 2000).unref();
+const rdSetup = require('./lib/rd-setup').createRdSetup({ childEnv: () => secretsIn.childEnv(), flags: () => macScreen.flags, observed: () => macScreen.observed(),
+  helperPreflight: () => {   // p56 S4f: hm-screen-stream --preflight (compiled runtime / SCREEN_STREAM_BIN only: never a swift build here)
+    const h = require('./lib/screen-stream').helperLookup({ run: () => { throw new Error('no build'); } });
+    return h.bin ? require('./lib/rd-setup').runHelperPreflight(h.bin, { env: secretsIn.childEnv() }) : Promise.resolve(null);
+  } });
+// p56 S4f: no start-up capture probe (deleted). Any legacy capture (screencapture) makes macOS 15+ raise "bypass the
+// system private window picker" right after the grant lands, over the setup checklist. The grant is read without
+// capturing (rd-setup: helper CGPreflightScreenCaptureAccess + window names); a viewer's first shot settles canCapture.
 function cmuxBrowserShot(res, surface, px = null) {
   const gate = browserShotLimiter.take(surface);
   if (!gate.ok) return send(res, 429, { error: 'rate_limited', retryMs: gate.retryMs });

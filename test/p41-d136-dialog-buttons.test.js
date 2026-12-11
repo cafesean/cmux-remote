@@ -24,6 +24,7 @@ function screen(flags = { SCREEN_VIEW: '1', SCREEN_CONTROL: '1' }) {
   const logs = [];
   const env = { ...flags, SCREEN_OSASCRIPT_BIN: path.join(dir, 'osa'), AX_HELPER_BIN: path.join(dir, 'ax') };
   const s = createMacScreen({ env, log: (m) => logs.push(m), captureGranted: () => true /* p56 S4c: OCR needs a KNOWN grant */, childEnv: () => ({ PATH: '/usr/bin:/bin', FAKE_DIR: dir }) });
+  s.setViewerActive(() => true);   // p56 S4f: OCR only while a viewer is watching
   return { s, logs };
 }
 before(() => {
