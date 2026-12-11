@@ -1061,6 +1061,30 @@ extension NSFont {
 
 let app = NSApplication.shared
 app.setActivationPolicy(.accessory)
+
+// HMX-216: a quarantined copy opened in place runs translocated; it never registers agents (the controller below
+// does). Relaunch the installed original with its quarantine cleared, or ask to move the Bridge to Applications.
+func askMoveToApplications() -> Bool {
+  NSApp.activate(ignoringOtherApps: true)
+  let a = NSAlert()
+  a.messageText = "Move HyprMux Bridge to Applications"
+  a.informativeText = "HyprMux Bridge needs to run from the Applications folder."
+  a.addButton(withTitle: "Move to Applications")
+  a.addButton(withTitle: "Quit")
+  return a.runModal() == .alertFirstButtonReturn
+}
+let translocationHeal = TranslocationHeal(io: SystemTranslocationIO(), installedPath: bundleRecord.installedPath, log: coreLog)
+let translocationPlan = Translocation.plan(running: Bundle.main.bundleURL, probe: .live(),
+                                           installedPath: bundleRecord.installedPath,
+                                           bundleExists: { BundleSwap.onDiskVersion(bundlePath: $0) != nil })
+switch translocationHeal.runAtLaunch(translocationPlan) {
+case .notTranslocated: break
+case .relaunched, .failed: exit(0)
+case .moveNeeded(let source):
+  if askMoveToApplications() { _ = translocationHeal.moveToApplications(source: source) }
+  exit(0)
+}
+
 let controller = MenuController()
 app.delegate = controller
 NSAppleEventManager.shared().setEventHandler(controller, andSelector: #selector(MenuController.handleURLEvent(_:withReplyEvent:)),
