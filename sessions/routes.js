@@ -476,7 +476,8 @@ function createSessionRoutes(deps) {
     }
     s.title = titleOf(thread && thread.title, false);
     if (thread && thread.color) s.color = thread.color;   // D130: Claude Code /color; omitted when none
-    const lastMsgs = thread ? thread.messages : [];
+    // HMX-216 k230: a draft a Stop hook blocked is not the session's last reply (status, preview, choice, account error).
+    const lastMsgs = thread ? thread.messages.filter((m) => !m.superseded) : [];
     const tail = lastMsgs[lastMsgs.length - 1];
     const running = tail && tail.kind === 'tools' ? (tail.items || []).filter((t) => t.status === 'running').pop() : null;
     // p41 S2d: 'revoked' | 'auth_failed' from Claude Code's API-error entry (accountErrorOf)

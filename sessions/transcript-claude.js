@@ -167,6 +167,10 @@ function teammatesOf(rec) {
   return out;
 }
 
+// HMX-216 k230: the meta user record Claude Code writes when a Stop hook blocks a finished reply.
+const STOP_HOOK_FEEDBACK = 'Stop hook feedback:';
+const isStopHookFeedback = (content) => Array.isArray(content) && content.some((b) => b && b.type === 'text' && typeof b.text === 'string' && b.text.trimStart().startsWith(STOP_HOOK_FEEDBACK));
+
 const isSkippedText = (t) => !t.trim() || t.startsWith('<') || t.startsWith('Base directory for this skill');
 
 // Image blocks that count as attachments, in order. One rule for the reader, the tail and the scans.
@@ -264,7 +268,10 @@ class Normaliser {
     let content = rec.message && rec.message.content;
     if (typeof content === 'string') content = [{ type: 'text', text: content }];
     if (!Array.isArray(content)) return changed;
-    if (rec.type === 'user' && rec.isMeta) return changed;
+    if (rec.type === 'user' && rec.isMeta) {
+      if (isStopHookFeedback(content)) this.supersede(changed);
+      return changed;
+    }
 
     content.forEach((b, i) => {
       if (!b || typeof b !== 'object') return;
@@ -296,6 +303,24 @@ class Normaliser {
       }
     });
     return changed;
+  }
+
+  // HMX-216 k230: a Stop hook blocked the reply just written; Claude rewrites it next. The blocked draft (the
+  // last assistant text of this turn, plus the callouts split from it) is marked `superseded` and sent again
+  // by id, so a client hides it. Walk back over that text's own callouts only: anything else (tools, user,
+  // peer, ...) means the turn ended with no text, and nothing is marked.
+  supersede(changed) {
+    let i = this.out.length - 1;
+    while (i >= 0 && this.out[i].kind === 'callout' && /:callout:\d+$/.test(this.out[i].id)) i--;
+    const draft = this.out[i];
+    if (!draft || draft.kind !== 'assistant' || draft.superseded) return;
+    const pre = `${draft.id}:callout:`;
+    for (let k = i; k < this.out.length; k++) {
+      const m = this.out[k];
+      if (m !== draft && !(m.kind === 'callout' && m.id.startsWith(pre))) continue;
+      m.superseded = true;
+      if (!changed.includes(m)) changed.push(m);
+    }
   }
 
   // D60: a message from another Claude session. True when the record was a peer record (shown or not).
