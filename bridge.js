@@ -1328,7 +1328,7 @@ function sendIo(surface, tmuxTarget) {
   }
   return {
     typeText: async (text) => {
-      // HMX-216 (Sean 2026-12-18: sends to the mini's sessions failed with "retry"): cmux 0.65 `send` refuses
+      // HMX-216 (2026-12-18: sends to another Mac's sessions failed with "retry"): cmux 0.65 `send` refuses
       // when it believes the agent prompt holds typed text or a dialog is open ("agent prompt in surface:N holds
       // text someone is typing, nothing was sent"); on the mini it said so for every surface, even one that does
       // not exist, so every plain-pane send came back 502. The person typing here IS the one sending, and the
