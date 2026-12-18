@@ -38,6 +38,45 @@ async function headEntry(p) {
 }
 
 const short = (s) => (s ? String(s).slice(0, 8) : '-');
+// Program name only (basename of the first word, or of an interpreter's script): never the argv.
+const prog = (args) => {
+  const w = String(args || '').trim().split(/\s+/);
+  const b = path.basename(w[0] || '');
+  return /^(node|bun|python3?)$/.test(b) && w[1] ? `${b}:${path.basename(w.slice(1).find((x) => !x.startsWith('-')) || '')}` : b;
+};
+function startMs(pid) {
+  try { return Date.parse(execFileSync('/bin/ps', ['-o', 'lstart=', '-p', String(pid)], { encoding: 'utf8', timeout: 3000 }).trim()) || 0; } catch (_) { return 0; }
+}
+async function pidFile(pid) {
+  try {
+    const j = JSON.parse(await fsp.readFile(path.join(os.homedir(), '.claude', 'sessions', `${pid}.json`), 'utf8'));
+    const at = Number(j.startedAt) || 0;
+    const st = startMs(pid);
+    return `file=y pidMatch=${Number(j.pid) === pid ? 'y' : 'n'} sess=${short(j.sessionId)} cwd=${typeof j.cwd === 'string' ? 'y' : 'n'} startedAt-procStart=${at && st ? Math.round((at - st) / 1000) + 's' : '?'}`;
+  } catch (e) { return `file=${e && e.code === 'ENOENT' ? 'n' : 'unreadable'}`; }
+}
+// For a claude pane with no join: the found agent's ancestors and descendants, program names and pid-file
+// state of every claude-kind process. Answers "which pid did the Bridge pick, and does it own a pid file".
+async function explain(r, a) {
+  const { kindOfCommand } = require('../sessions/detect');
+  const snap = await procs.snapshot({});
+  const t = snap.table;
+  const up = [];
+  for (let p = t.byPid.get(a.pid), n = 0; p && n < 6; p = t.byPid.get(p.ppid), n++) up.push(`${p.pid}:${prog(p.args)}`);
+  console.log(`  ${short(r.id)} picked pid=${a.pid} prog=${prog(a.args)} ${await pidFile(a.pid)}`);
+  console.log(`  ${short(r.id)} ancestors ${up.join(' <- ')}`);
+  let level = [a.pid];
+  for (let depth = 1; depth <= 4 && level.length; depth++) {
+    const next = [];
+    for (const pid of level) for (const c of t.kids.get(pid) || []) next.push(c);
+    for (const c of next) {
+      const p = t.byPid.get(c);
+      const k = p && kindOfCommand(p.args);
+      if (k === 'claude') console.log(`  ${short(r.id)} desc d${depth} pid=${c} prog=${prog(p.args)} ${await pidFile(c)}`);
+    }
+    level = next;
+  }
+}
 
 (async () => {
   const home = os.homedir();
@@ -62,6 +101,7 @@ const short = (s) => (s ? String(s).slice(0, 8) : '-');
     let j = null;
     try { j = await join.transcriptFor({ id: r.id }, { agentFor: (s) => procs.agentFor(s, {}) }); } catch (_) { j = null; }
     if (!j) noJoin++;
+    if (!j || process.env.DIAG_EXPLAIN_ALL) await explain(r, a);
     console.log(`${short(r.id)} ${String(r.ref || '').padEnd(14)} pidFile=${pidFile ? 'y' : 'n'} sess=${short(a.sessionId)} root=${root} allowed=${allowed ? 'y' : 'n'} exists=${exists ? 'y' : 'n'} entry=${entry} event=${ev ? `${ev.event}/${short(ev.sessionId)}` : 'none'} join=${j ? `${j.via}/${short(j.sessionId)}` : 'NONE'} ${r.title}`);
   }
   console.log(`surfaces=${rows.length} claudeAgents=${agents} noJoin=${noJoin}`);
