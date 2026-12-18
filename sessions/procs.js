@@ -360,7 +360,33 @@ async function agentFor(surface, deps) {
   }
   if (!agent || agent.kind !== 'claude') return agent;
   const t = await claudeTranscriptOf(agent.pid, d);
-  return t ? { ...agent, ...t } : agent;
+  if (t) return { ...agent, ...t };
+  // HMX-216: a claude process can run its session in a claude child (measured on a Mac mini: the found
+  // claude has no ~/.claude/sessions/<pid>.json, its claude child holds it). Without this the pane joins no
+  // transcript and draws as a plain terminal (routes.js k171). The found pid stays the agent's pid.
+  for (const c of claudeDescendants(snap.table, agent.pid)) {
+    const tc = await claudeTranscriptOf(c, d);
+    if (tc) return { ...agent, ...tc };
+  }
+  return agent;
+}
+
+// Claude-kind descendants of pid, breadth-first, within the same bounds as findAgent.
+function claudeDescendants(table, pid) {
+  const out = [];
+  let level = [Number(pid)];
+  let seen = 0;
+  for (let depth = 1; depth <= LIMITS.procTreeDepth && level.length; depth++) {
+    const next = [];
+    for (const p of level) for (const c of table.kids.get(p) || []) next.push(c);
+    for (const c of next) {
+      if (++seen > LIMITS.procTreeNodes) return out;
+      const row = table.byPid.get(c);
+      if (row && kindOfCommand(row.args) === 'claude') out.push(c);
+    }
+    level = next;
+  }
+  return out;
 }
 
 // ---- tmux sessions shown by a cmux pane, named by their client (D241) ------------------------------
