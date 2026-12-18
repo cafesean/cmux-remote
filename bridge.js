@@ -1310,6 +1310,8 @@ const runSendCommandP = (args) => new Promise((resolve) => runSendCommand(args, 
 const sendTrace = require('./lib/send-trace');
 const sendTraceCfg = require('./config/limits');
 const SUBMIT_SETTLE_MS = Number(process.env.CMUX_SUBMIT_SETTLE_MS ?? 150);
+// HMX-216: cmux 0.65 refuses a plain `send` into a prompt it thinks holds a draft; see typeText below.
+const SEND_FORCE = ['--force'];
 // The I/O for one self-checked send (lib/send-trace.js sendChecked): a tmux target (tmux-only or a
 // cmux pane attached to tmux) types with paste-buffer + send-keys and reads with capture-pane; a plain
 // cmux pane with `cmux send` + `cmux send-key enter` and reads with `cmux read-screen`. Long text keeps
@@ -1326,7 +1328,12 @@ function sendIo(surface, tmuxTarget) {
   }
   return {
     typeText: async (text) => {
-      const e = await runSendCommandP(['send', '--surface', surface, '--', text]);   // argv (no shell) → no injection
+      // HMX-216 (Sean 2026-12-18: sends to the mini's sessions failed with "retry"): cmux 0.65 `send` refuses
+      // when it believes the agent prompt holds typed text or a dialog is open ("agent prompt in surface:N holds
+      // text someone is typing, nothing was sent"); on the mini it said so for every surface, even one that does
+      // not exist, so every plain-pane send came back 502. The person typing here IS the one sending, and the
+      // self-check below still reads the screen, so the Bridge sends with --force (cmux 0.64 accepts the flag).
+      const e = await runSendCommandP(['send', '--surface', surface, ...SEND_FORCE, '--', text]);   // argv (no shell) → no injection
       return e ? { error: e.dispatched ? 'text_command_unconfirmed' : 'send_failed', detail: e.detail } : { ok: true };
     },
     pressEnter: async () => {

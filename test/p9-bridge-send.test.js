@@ -205,7 +205,7 @@ test('AC1 — expect_seq matching the envelope seq sends text then Enter and ans
   assert.deepEqual(r.json, { ok: true });
   assert.deepEqual(started(), ['grid', 'send-text', 'send-key'], 'the check precedes both writes');
   const write = log().find((e) => e.op === 'send-text');
-  assert.deepEqual(write.args, ['send', '--surface', SURFACE, '--', TEXT], 'byte-exact text, argv, no shell');
+  assert.deepEqual(write.args, ['send', '--surface', SURFACE, '--force', '--', TEXT], 'byte-exact text, argv, no shell; --force past cmux 0.65 draft refusal (HMX-216)');
 });
 
 test('AC1 — expect_seq 0 is a real precondition, not an absent one', async () => {
