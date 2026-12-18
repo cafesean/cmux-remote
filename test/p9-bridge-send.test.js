@@ -59,6 +59,8 @@ rec('start');
 function finish() {
   rec('end');
   if (step.mode === 'fail') { process.stderr.write('fake cmux refused\n'); return process.exit(1); }
+  // HMX-216: cmux 0.65 refuses a send into a prompt it thinks holds a draft unless --force is passed.
+  if (step.mode === 'needs-force' && args.indexOf('--force') === -1) { process.stderr.write('Error: agent prompt in surface:1 holds text someone is typing, nothing was sent\n'); return process.exit(1); }
   if (op === 'grid') {
     const body = { render_grid: { columns: 3, rows: 1, styles: [], row_spans: [{ row: 0, column: 0, style_id: 0, text: 'abc' }], scrollback_rows: 0, scrollback_spans: [], cursor: null } };
     if (step.mode !== 'no-seq') body.seq = step.seq;
@@ -206,6 +208,13 @@ test('AC1 — expect_seq matching the envelope seq sends text then Enter and ans
   assert.deepEqual(started(), ['grid', 'send-text', 'send-key'], 'the check precedes both writes');
   const write = log().find((e) => e.op === 'send-text');
   assert.deepEqual(write.args, ['send', '--surface', SURFACE, '--force', '--', TEXT], 'byte-exact text, argv, no shell; --force past cmux 0.65 draft refusal (HMX-216)');
+});
+
+test('HMX-216 — cmux 0.65 draft refusal: the send passes --force and lands (200), never 502', async () => {
+  plan({ grid: { mode: 'ok', seq: 7 }, 'send-text': { mode: 'needs-force' }, 'send-key': {} });
+  const r = await post({ surface: SURFACE, text: TEXT, submit: true });
+  assert.equal(r.status, 200, 'a cmux that refuses a draft-guarded send without --force still gets the text');
+  assert.deepEqual(r.json, { ok: true });
 });
 
 test('AC1 — expect_seq 0 is a real precondition, not an absent one', async () => {
