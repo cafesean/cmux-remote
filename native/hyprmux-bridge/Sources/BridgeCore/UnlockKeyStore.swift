@@ -7,7 +7,7 @@ import CryptoKit
 /// only ever sees `publicRecord()` (public key + keyId), which goes into the pairing answer.
 public final class UnlockKeyStore {
   public static let service = InstallKeyStore.service
-  public static let account = "unlock-key-x25519"
+  public static let account = "unlock-key"   // service com.hyprmux.bridge, beside "install-key"
   let store: KeychainStore
 
   public init(store: KeychainStore) { self.store = store }
