@@ -1052,7 +1052,8 @@ if args.contains("--request") {
   } catch is KeychainUnknown {
     print("{\"outcome\":\"unknown\"}"); exit(5)
   } catch {
-    log("unlock-key: \(error)"); print("{\"outcome\":\"failed\"}"); exit(4)
+    // p58 U8: the error TYPE only, never its interpolated value (a Keychain/CryptoKit error may carry key bytes).
+    log("unlock-key: failed \(type(of: error))"); print("{\"outcome\":\"failed\"}"); exit(4)
   }
 } else if let i = args.firstIndex(of: "--unlock-key-remove") {
   // p58 U7 Bridge uninstall step: delete the unlock keypair (login Keychain, no UI; run as the helper, the item's

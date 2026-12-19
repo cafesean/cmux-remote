@@ -220,6 +220,40 @@ final class UnlockRunTests: XCTestCase {
     XCTAssertNil(UnlockKeyMap.key(0x7F)); XCTAssertNil(UnlockKeyMap.key(0x1F))
   }
 
+  /// p58 U8 (§ 13.6): the plaintext buffer is zero after EVERY exit of run() and verifyOnly(): success, every error
+  /// and the cancel path. One table, one assertion per path; `S3ntinel-p58-XYZ` is the U8 example sentinel.
+  func testU8BufferZeroedOnEveryExitPath() {
+    typealias Setup = (UnlockRunner, Verifier, Target, Poster) -> Void
+    let paths: [(String, String, Setup)] = [
+      ("ok", "ok", { _, _, _, _ in }),
+      ("rejected", "rejected", { _, v, _, _ in v.answer = .rejected }),
+      ("restricted", "restricted", { _, v, _, _ in v.answer = .restricted }),
+      ("verify_unavailable", "verify_unavailable", { _, v, _, _ in v.answer = .unavailable }),
+      ("not_locked", "not_locked", { _, _, t, _ in t.lockedSeq = [false] }),
+      ("wake_failed", "wake_failed", { _, _, _, p in p.wakeOK = false }),
+      ("cancel", "cancelled", { r, _, _, p in p.onKey = { if p.keys.count == 2 { _ = r.cancel() } } }),
+      ("target_changed", "target_changed", { _, _, t, _ in t.failAfterChecks = 4 }),
+    ]
+    for (name, want, setup) in paths {
+      let (r, v, t, p) = make()
+      setup(r, v, t, p)
+      var b = pw("S3ntinel-p58-XYZ")
+      let o = r.run(user: "example-user", password: &b)
+      if name != "target_changed" { XCTAssertEqual(o.result, want, name) }
+      XCTAssertEqual(b.count, 16, name)
+      XCTAssertTrue(b.allSatisfy { $0 == 0 }, "buffer zeroed on the \(name) path")
+    }
+    var bad = pw("S3n\u{7f}tinel-p58")   // bad_chars: refused by validate before any verify
+    _ = make().0.run(user: "example-user", password: &bad)
+    XCTAssertTrue(bad.allSatisfy { $0 == 0 }, "buffer zeroed on the bad_chars path")
+    for (ans, src) in [(UnlockVerifyResult.ok, "com.apple.keylayout.US"), (.rejected, "com.apple.keylayout.US"), (.ok, "example.unsupported")] {
+      let v = Verifier(); v.answer = ans
+      var b = pw("S3ntinel-p58-XYZ")
+      _ = UnlockRunner.verifyOnly(verifier: v, user: "example-user", inputSource: src, password: &b)
+      XCTAssertTrue(b.allSatisfy { $0 == 0 }, "verifyOnly zeroed (\(ans), \(src))")
+    }
+  }
+
   func testBadCharsZeroedAndNothingVerified() {
     let (r, v, _, _) = make()
     var b = pw("abc")
