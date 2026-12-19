@@ -224,6 +224,9 @@ const LIMITS = Object.freeze({
     // p58 U6c helper seams (Swift UnlockTiming defaults; parity in test/p58-u6-unlock-ascii.test.js).
     clearDeletes: 40,             // delete presses that empty the lock field (before typing; on abort after typing, target still ok); never Return
     wakeMs: 1500,                 // `caffeinate -u` user-activity assertion length; the wake waits at most this long
+    // p58 U6d setup_verify (specs §§ 13.7a, 13.18-D): a verified setup waits in memory for setup_commit.
+    commitWaitMs: 30000,          // no commit by then = nothing enrolled (unlock.commitWaitMs, § 13.7a)
+    setupMax: 32,                 // verified setups held at once (oldest dropped)
   }),
   // Send trace (lib/send-trace.js): one bridge.log `send:` line per /cmux/send. Rows in LIMITS.md.
   sendTrace: Object.freeze({

@@ -23,6 +23,7 @@ public enum UnlockKeyMap {
   ]
   public static let returnKey: UInt16 = 36
   /// Input sources the map is valid for (config/unlock-ascii.json `inputSources`; UnlockAsciiTests asserts equality).
+  /// Setup refuses any other live layout (`layout_unsupported`); unlock requires live == the enrolled one.
   public static let inputSources: Set<String> = ["com.apple.keylayout.US", "com.apple.keylayout.ABC"]
   public static func key(_ b: UInt8) -> (code: UInt16, shift: Bool)? {
     guard b >= 0x20, b <= 0x7E else { return nil }
@@ -70,6 +71,8 @@ public struct UnlockOutcome: Equatable {
   public var verified: Bool          // the password reached OpenDirectory (attempt charged, § 13.18-F)
   public var charsPosted: Int
   public var returnPosted: Bool
+  /// setup_verify `verified` only: the live input source id the Bridge stores as the enrolment `layout`.
+  public var layout: String? = nil
 }
 
 /// Defaults equal config/limits.js `unlock` (keyGapMs, settleMs, resultWaitMs, reconcileMs, clearDeletes, wakeMs);
@@ -152,6 +155,12 @@ public final class UnlockRunner {
       sleepMs(timing.pollMs); waited += timing.pollMs
     }
     return false
+  }
+
+  /// The abort / field-preparation clear sequence the live poster posts: `delete` x clearDeletes, never Return.
+  public static func clearKeys(_ timing: UnlockTiming) -> [UInt16] {
+    guard let del = KeyTable.keycodes["delete"], timing.clearDeletes > 0 else { return [] }
+    return Array(repeating: del, count: timing.clearDeletes)
   }
 
   public static func zero(_ b: inout [UInt8]) {

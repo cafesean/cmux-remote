@@ -19,6 +19,7 @@ final class UnlockWireTests: XCTestCase {
     let it = try XCTUnwrap(UnlockWire.parseOpen(line))
     let raw = try XCTUnwrap(try JSONSerialization.jsonObject(with: Data(line.utf8)) as? [String: Any])
     XCTAssertEqual(it.opId, "op-1"); XCTAssertEqual(it.unlockOp, "unlock"); XCTAssertEqual(it.accountId, "example-user")
+    XCTAssertEqual(it.layout, "com.apple.keylayout.US"); XCTAssertEqual(it.layout, raw["layout"] as? String)
     XCTAssertEqual(it.envelope, raw["envelope"] as? String)
     XCTAssertEqual(it.expiresAtMs, (raw["expiresAtMs"] as! NSNumber).doubleValue)
     XCTAssertEqual(it.context.machineId, "example-mac-1"); XCTAssertEqual(it.context.deviceId, "example-ipad-1")
@@ -55,23 +56,25 @@ final class UnlockWireTests: XCTestCase {
     XCTAssertEqual(m["kind"] as? String, "unlock_result"); XCTAssertEqual(m["opId"] as? String, "op-1")
     XCTAssertEqual(m["result"] as? String, "ok"); XCTAssertEqual(m["verified"] as? Bool, true)
     XCTAssertEqual(m["charsPosted"] as? Int, 8); XCTAssertEqual(m["returnPosted"] as? Bool, true)
-    XCTAssertEqual(UnlockWire.code(.openFailed), "open_failed"); XCTAssertEqual(UnlockWire.code(.malformed), "bad_request")
+    XCTAssertEqual(UnlockWire.code(.openFailed), "key_changed"); XCTAssertEqual(UnlockWire.code(.malformed), "bad_request")
+    XCTAssertEqual(UnlockWire.code(.expired), "challenge_invalid"); XCTAssertEqual(UnlockWire.code(.replayed), "challenge_invalid")
+    XCTAssertEqual(UnlockWire.code(.keyIdMismatch), "key_changed")
   }
 
   func testTargetCheckFailsClosed() {
     let ok: [String: Any] = ["CGSSessionScreenIsLocked": true, "kCGSSessionOnConsoleKey": true, "kCGSSessionUserNameKey": "example-user"]
     let us = "com.apple.keylayout.US"
-    XCTAssertTrue(UnlockTargetCheck.ready(session: ok, user: "example-user", displayAsleep: false, inputSource: us))
-    XCTAssertFalse(UnlockTargetCheck.ready(session: nil, user: "example-user", displayAsleep: false, inputSource: us))
-    XCTAssertFalse(UnlockTargetCheck.ready(session: ok, user: "other-user", displayAsleep: false, inputSource: us))
-    XCTAssertFalse(UnlockTargetCheck.ready(session: ok, user: "example-user", displayAsleep: true, inputSource: us))
-    XCTAssertFalse(UnlockTargetCheck.ready(session: ok, user: "example-user", displayAsleep: nil, inputSource: us))
-    XCTAssertFalse(UnlockTargetCheck.ready(session: ok, user: "example-user", displayAsleep: false, inputSource: "com.apple.keylayout.German"))
-    XCTAssertFalse(UnlockTargetCheck.ready(session: ok, user: "example-user", displayAsleep: false, inputSource: nil))
+    XCTAssertTrue(UnlockTargetCheck.ready(session: ok, user: "example-user", displayAsleep: false, inputSource: us, layout: us))
+    XCTAssertFalse(UnlockTargetCheck.ready(session: nil, user: "example-user", displayAsleep: false, inputSource: us, layout: us))
+    XCTAssertFalse(UnlockTargetCheck.ready(session: ok, user: "other-user", displayAsleep: false, inputSource: us, layout: us))
+    XCTAssertFalse(UnlockTargetCheck.ready(session: ok, user: "example-user", displayAsleep: true, inputSource: us, layout: us))
+    XCTAssertFalse(UnlockTargetCheck.ready(session: ok, user: "example-user", displayAsleep: nil, inputSource: us, layout: us))
+    XCTAssertFalse(UnlockTargetCheck.ready(session: ok, user: "example-user", displayAsleep: false, inputSource: "com.apple.keylayout.German", layout: us))
+    XCTAssertFalse(UnlockTargetCheck.ready(session: ok, user: "example-user", displayAsleep: false, inputSource: nil, layout: us))
     var unlocked = ok; unlocked["CGSSessionScreenIsLocked"] = nil
-    XCTAssertFalse(UnlockTargetCheck.ready(session: unlocked, user: "example-user", displayAsleep: false, inputSource: us))
+    XCTAssertFalse(UnlockTargetCheck.ready(session: unlocked, user: "example-user", displayAsleep: false, inputSource: us, layout: us))
     var off = ok; off["kCGSSessionOnConsoleKey"] = false
-    XCTAssertFalse(UnlockTargetCheck.ready(session: off, user: "example-user", displayAsleep: false, inputSource: us))
+    XCTAssertFalse(UnlockTargetCheck.ready(session: off, user: "example-user", displayAsleep: false, inputSource: us, layout: us))
     XCTAssertEqual(UnlockTargetCheck.locked(session: ok), true)
     XCTAssertEqual(UnlockTargetCheck.locked(session: unlocked), false)
     XCTAssertNil(UnlockTargetCheck.locked(session: nil))
@@ -82,15 +85,15 @@ final class UnlockWireTests: XCTestCase {
     func verify(user: String, password: [UInt8]) -> UnlockVerifyResult { answer }
   }
   func testSetupVerifyOnlyVerifiesAndZeroes() {
-    let v = V()
+    let v = V(), us = "com.apple.keylayout.US"
     var p = Array("example-pass-1".utf8)
-    XCTAssertEqual(UnlockRunner.verifyOnly(verifier: v, user: "example-user", password: &p),
-                   UnlockOutcome(result: "verified", verified: true, charsPosted: 0, returnPosted: false))
+    XCTAssertEqual(UnlockRunner.verifyOnly(verifier: v, user: "example-user", inputSource: us, password: &p),
+                   UnlockOutcome(result: "verified", verified: true, charsPosted: 0, returnPosted: false, layout: us))
     XCTAssertTrue(p.allSatisfy { $0 == 0 })
     v.answer = .unavailable; var q = Array("example-pass-1".utf8)
-    XCTAssertEqual(UnlockRunner.verifyOnly(verifier: v, user: "example-user", password: &q).verified, false)
+    XCTAssertEqual(UnlockRunner.verifyOnly(verifier: v, user: "example-user", inputSource: us, password: &q).verified, false)
     var short = Array("abc".utf8)
-    XCTAssertEqual(UnlockRunner.verifyOnly(verifier: v, user: "example-user", password: &short).result, "too_short")
+    XCTAssertEqual(UnlockRunner.verifyOnly(verifier: v, user: "example-user", inputSource: us, password: &short).result, "too_short")
     XCTAssertTrue(short.allSatisfy { $0 == 0 })
   }
 
@@ -109,5 +112,42 @@ final class UnlockWireTests: XCTestCase {
       XCTAssertEqual(k.code, code, "\(b)"); XCTAssertEqual(k.shift, shift, "\(b)")
     }
     for b in [UInt8](0...0x1F) + [0x7F, 0x80, 0xFF] { XCTAssertNil(UnlockKeyMap.key(b)) }
+  }
+
+  /// Ruling 1: unlock needs the enrolled layout; live source must equal it; setup refuses a layout the map lacks.
+  func testEnrolledLayoutIsRequiredAndCompared() throws {
+    let line = try XCTUnwrap(try fixture()["open"] as? String)
+    var o = try XCTUnwrap(try JSONSerialization.jsonObject(with: Data(line.utf8)) as? [String: Any])
+    o.removeValue(forKey: "layout")
+    let noLayout = String(decoding: try JSONSerialization.data(withJSONObject: o), as: UTF8.self)
+    XCTAssertNil(UnlockWire.parseOpen(noLayout), "unlock without the enrolled layout fails closed")
+    XCTAssertEqual(UnlockWire.classify(noLayout), .malformed(opId: "op-1"))
+    let ok: [String: Any] = ["CGSSessionScreenIsLocked": true, "kCGSSessionOnConsoleKey": true, "kCGSSessionUserNameKey": "example-user"]
+    let us = "com.apple.keylayout.US", abc = "com.apple.keylayout.ABC"
+    XCTAssertTrue(UnlockTargetCheck.ready(session: ok, user: "example-user", displayAsleep: false, inputSource: abc, layout: abc))
+    XCTAssertFalse(UnlockTargetCheck.ready(session: ok, user: "example-user", displayAsleep: false, inputSource: abc, layout: us),
+                   "a different (even supported) live source than the enrolled one = target changed")
+    XCTAssertFalse(UnlockTargetCheck.ready(session: ok, user: "example-user", displayAsleep: false, inputSource: us, layout: nil))
+    let fr = "com.apple.keylayout.French"
+    XCTAssertFalse(UnlockTargetCheck.ready(session: ok, user: "example-user", displayAsleep: false, inputSource: fr, layout: fr),
+                   "an enrolled layout the map does not support never passes")
+    let v = V(); var p = Array("example-pass-1".utf8)
+    let out = UnlockRunner.verifyOnly(verifier: v, user: "example-user", inputSource: fr, password: &p)
+    XCTAssertEqual(out, UnlockOutcome(result: "layout_unsupported", verified: false, charsPosted: 0, returnPosted: false))
+    XCTAssertTrue(p.allSatisfy { $0 == 0 })
+    var q = Array("example-pass-1".utf8)
+    XCTAssertEqual(UnlockRunner.verifyOnly(verifier: v, user: "example-user", inputSource: nil, password: &q).result, "layout_unsupported")
+    let meta = UnlockWire.result(opId: "op-1", UnlockOutcome(result: "verified", verified: true, charsPosted: 0, returnPosted: false, layout: us))
+    XCTAssertEqual(meta["layout"] as? String, us)
+  }
+
+  /// Ruling 2: the Swift result union equals config/unlock-results.json, and every UnlockOpen failure maps into it.
+  func testResultUnionEqualsSharedJson() throws {
+    let j = try json("config/unlock-results.json")
+    let codes = try XCTUnwrap(j["results"] as? [[String: Any]]).compactMap { $0["code"] as? String }
+    XCTAssertEqual(codes.count, Set(codes).count, "no duplicate codes")
+    XCTAssertEqual(Set(codes), UnlockResults.all)
+    let errs: [UnlockOpenError] = [.unsupportedMacOS, .badContext, .malformed, .keyIdMismatch, .expired, .replayed, .openFailed, .badPlaintext]
+    for e in errs { XCTAssertTrue(UnlockResults.all.contains(UnlockWire.code(e)), "\(e)") }
   }
 }

@@ -457,10 +457,12 @@ func currentInputSourceId() -> String? {
 }
 func liveSession() -> [String: Any]? { CGSessionCopyCurrentDictionary() as? [String: Any] }
 
+/// `layout` = the enrolled input source id from the unlock_open frame (§ 13.2: live source must equal it).
 struct LiveUnlockTarget: UnlockTarget {
+  let layout: String?
   func ready(user: String) -> Bool {
     UnlockTargetCheck.ready(session: liveSession(), user: user, displayAsleep: CGDisplayIsAsleep(CGMainDisplayID()) != 0,
-                            inputSource: currentInputSourceId())
+                            inputSource: currentInputSourceId(), layout: layout)
   }
   func locked() -> Bool? { UnlockTargetCheck.locked(session: liveSession()) }
 }
@@ -494,8 +496,7 @@ final class LiveUnlockPoster: UnlockKeyPoster {
   }
   /// Field preparation and abort clear: delete x clearDeletes, never Return.
   func clearField() {
-    guard let del = KeyTable.keycodes["delete"] else { return }
-    for _ in 0..<timing.clearDeletes { key(del, shift: false); pause() }
+    for del in UnlockRunner.clearKeys(timing) { key(del, shift: false); pause() }
   }
   func releaseModifiers() {
     if dry { return }
@@ -539,7 +540,7 @@ final class UnlockService {
     lock.lock()
     if running != nil { lock.unlock(); emit(UnlockWire.result(opId: it.opId, fail("busy"))); return }
     let timing = UnlockTiming()
-    let runner = UnlockRunner(verifier: ODUnlockVerifier(), target: LiveUnlockTarget(),
+    let runner = UnlockRunner(verifier: ODUnlockVerifier(), target: LiveUnlockTarget(layout: it.layout),
                               poster: LiveUnlockPoster(timing: timing, dry: dry), timing: timing)
     running = (it.opId, runner)
     lock.unlock()
@@ -554,9 +555,10 @@ final class UnlockService {
     if it.unlockOp == "unlock", !dry, !AXIsProcessTrusted() { return fail("route_permission_missing") }
     let key: Curve25519.KeyAgreement.PrivateKey
     do {
-      guard let k = try UnlockKeyStore(store: LoginKeychain()).load() else { return fail("key_missing") }
+      // No keypair = the key the iPad sealed to is gone (F28); unreadable Keychain = transient (F29).
+      guard let k = try UnlockKeyStore(store: LoginKeychain()).load() else { return fail("key_changed") }
       key = k
-    } catch { return fail("key_unavailable") }
+    } catch { return fail("helper_unavailable") }
     let nowMs = Date().timeIntervalSince1970 * 1000
     switch UnlockOpen.open(envelopeB64: it.envelope, context: it.context, expectedKeyId: it.context.keyId, privateKey: key,
                            ledger: ledger, expiresAtMs: it.expiresAtMs, nowMs: nowMs) {
@@ -564,7 +566,8 @@ final class UnlockService {
     case var .success(bytes):
       defer { UnlockRunner.zero(&bytes) }
       if it.unlockOp == "setup_verify" {
-        return UnlockRunner.verifyOnly(verifier: ODUnlockVerifier(), user: it.accountId, password: &bytes)
+        return UnlockRunner.verifyOnly(verifier: ODUnlockVerifier(), user: it.accountId,
+                                       inputSource: currentInputSourceId(), password: &bytes)
       }
       return runner.run(user: it.accountId, password: &bytes)
     }

@@ -54,7 +54,7 @@ function rig(answer) {
   const run = createUnlockRun({ stateDir: dir, unlock, now: () => t, log: (m) => rec.logs.push(m),
     helper: { open: (f) => ss.unlockOpen(f), cancel: (id) => ss.unlockCancel(id) },
     lockProbe: async () => ({ locked: true }),
-    enrolment: () => ({ accountId: 'example-user', credentialVersion: CASE.credentialVersion }),
+    enrolment: () => ({ accountId: 'example-user', credentialVersion: CASE.credentialVersion, layout: 'com.apple.keylayout.US' }),
     macSwitch: () => 'on', releaseEnabled: () => true });
   const conn = { deviceId: CASE.deviceId, sessionId: 'example-session', machineId: CASE.machineId, control: () => true, credOk: () => true };
   return { rec, ss, run, conn };

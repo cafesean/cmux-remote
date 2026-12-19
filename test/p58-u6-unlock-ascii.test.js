@@ -61,7 +61,7 @@ test('the live relay writes the fixture unlock_open line byte for byte, and the 
   const run = createUnlockRun({ stateDir: dir, unlock, now: () => t, log: () => {},
     helper: { open: (f) => ss.unlockOpen(f), cancel: (id) => ss.unlockCancel(id) },
     lockProbe: async () => ({ locked: true }),
-    enrolment: () => ({ accountId: 'example-user', credentialVersion: CASE.credentialVersion }),
+    enrolment: () => ({ accountId: 'example-user', credentialVersion: CASE.credentialVersion, layout: 'com.apple.keylayout.US' }),
     macSwitch: () => 'on', releaseEnabled: () => true });
   const conn = { deviceId: CASE.deviceId, sessionId: 'example-session', machineId: CASE.machineId, control: () => true, credOk: () => true };
   const ch = run.begin({ t: 'unlock_begin', reqId: 'r1' }, conn);

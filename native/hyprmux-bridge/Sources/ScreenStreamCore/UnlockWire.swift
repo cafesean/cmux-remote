@@ -13,6 +13,9 @@ public struct UnlockItem: CustomStringConvertible, CustomDebugStringConvertible 
   public let envelope: String          // base64, opened only by UnlockOpen.open
   public let expiresAtMs: Double
   public let context: UnlockContext
+  /// `unlock`: the input source id captured at setup (enrolment `layout`); the target check requires the live input
+  /// source to equal it (§ 13.2). nil for `setup_verify` (the helper captures the live one and returns it).
+  public let layout: String?
   public var description: String { "UnlockItem" }
   public var debugDescription: String { "UnlockItem" }
 }
@@ -52,11 +55,14 @@ public enum UnlockWire {
           let cv = integer(o["credentialVersion"]), cv >= 0,
           let exp = number(o["expiresAtMs"]), exp.doubleValue > 0,
           let nb64 = o["nonce"] as? String, let nonce = Data(base64Encoded: nb64) else { return nil }
+    let layout = nonEmpty(o["layout"])
+    if unlockOp == "unlock", layout == nil { return nil }       // an unlock without the enrolled layout fails closed
+    if unlockOp == "setup_verify", o["layout"] != nil { return nil }
     let ctx = UnlockContext(machineId: machineId, deviceId: deviceId, op: unlockOp, credentialVersion: cv,
                             keyId: keyId, challengeId: challengeId, nonce: [UInt8](nonce))
     guard ctx.encoded() != nil else { return nil }
     return UnlockItem(opId: opId, unlockOp: unlockOp, accountId: accountId, envelope: envelope,
-                      expiresAtMs: exp.doubleValue, context: ctx)
+                      expiresAtMs: exp.doubleValue, context: ctx, layout: layout)
   }
 
   /// Type-5 meta body, exactly what lib/screen-stream.js onUnlockResult reads.
@@ -64,18 +70,18 @@ public enum UnlockWire {
     var m: [String: Any] = ["kind": "unlock_result", "result": o.result, "verified": o.verified,
                             "charsPosted": o.charsPosted, "returnPosted": o.returnPosted]
     if let opId { m["opId"] = opId }
+    if let layout = o.layout { m["layout"] = layout }
     return m
   }
 
-  /// UnlockOpen failures -> result codes (never counted: verified false; nothing reached OpenDirectory).
+  /// UnlockOpen failures -> result codes of UnlockResults.all (never counted: verified false; nothing reached
+  /// OpenDirectory). Expired/replayed = cases F15; a key that does not match or does not open the envelope = F28.
   public static func code(_ e: UnlockOpenError) -> String {
     switch e {
     case .unsupportedMacOS: return "unsupported_mac_os"
     case .badContext, .malformed: return "bad_request"
-    case .keyIdMismatch: return "key_mismatch"
-    case .expired: return "expired"
-    case .replayed: return "replayed"
-    case .openFailed: return "open_failed"
+    case .keyIdMismatch, .openFailed: return "key_changed"
+    case .expired, .replayed: return "challenge_invalid"
     case .badPlaintext: return "bad_chars"
     }
   }
@@ -96,12 +102,26 @@ public enum UnlockWire {
   }
 }
 
+/// Every result code the helper may answer (config/unlock-results.json `results[].code`; UnlockWireTests asserts the
+/// two are equal, and test/p58-u6-unlock-results.test.js checks every literal code in the sources is in the JSON).
+public enum UnlockResults {
+  public static let all: Set<String> = [
+    "ok", "verified", "rejected", "restricted", "target_changed", "cancelled", "too_late", "mismatch", "unknown_op",
+    "not_locked", "wake_failed", "field_not_ready", "unknown", "not_controller", "unlock_off_on_mac", "bad_chars",
+    "too_short", "bridge_too_old", "challenge_invalid", "display_off", "wrong_user", "bad_request", "verify_unavailable",
+    "helper_crashed", "unsupported_mac_os", "rate_limited", "route_permission_missing", "key_changed",
+    "helper_unavailable", "busy", "not_enrolled", "release_off", "running", "layout_unsupported",
+  ]
+}
+
 /// § 13.2 positive target check from values the helper reads (pure; main.swift passes the live reads). ALL must hold:
-/// display awake, session dictionary readable, on console, locked, console user == enrolled account, input source
-/// in UnlockKeyMap.inputSources. Anything unknown fails closed.
+/// display awake, session dictionary readable, on console, locked, console user == enrolled account, live input
+/// source == the enrolled layout (and that layout is one UnlockKeyMap supports). Anything unknown fails closed.
 public enum UnlockTargetCheck {
-  public static func ready(session: [String: Any]?, user: String, displayAsleep: Bool?, inputSource: String?) -> Bool {
-    guard let d = session, displayAsleep == false, let src = inputSource, UnlockKeyMap.inputSources.contains(src) else { return false }
+  public static func ready(session: [String: Any]?, user: String, displayAsleep: Bool?, inputSource: String?,
+                           layout: String?) -> Bool {
+    guard let d = session, displayAsleep == false, let src = inputSource, let want = layout,
+          UnlockKeyMap.inputSources.contains(want), src == want else { return false }
     guard flag(d["CGSSessionScreenIsLocked"]) == true, flag(d["kCGSSessionOnConsoleKey"]) == true else { return false }
     return (d["kCGSSessionUserNameKey"] as? String) == user
   }
@@ -120,13 +140,17 @@ public enum UnlockTargetCheck {
 
 extension UnlockRunner {
   /// setup_verify (§ 13.7a): OpenDirectory only, nothing typed, no lock needed. Zeroes the buffer on every exit.
-  public static func verifyOnly(verifier: UnlockVerifier, user: String, password: inout [UInt8]) -> UnlockOutcome {
+  /// `inputSource` = the live input source id; it becomes the enrolment `layout`. A layout UnlockKeyMap does not
+  /// support (or an unreadable one) is refused before OpenDirectory: `layout_unsupported` (cases F34), not charged.
+  public static func verifyOnly(verifier: UnlockVerifier, user: String, inputSource: String?,
+                                password: inout [UInt8]) -> UnlockOutcome {
     defer { zero(&password) }
     var out = UnlockOutcome(result: "unknown", verified: false, charsPosted: 0, returnPosted: false)
     if let bad = UnlockPlan.validate(password) { out.result = bad; return out }
+    guard let src = inputSource, UnlockKeyMap.inputSources.contains(src) else { out.result = "layout_unsupported"; return out }
     out.verified = true
     switch verifier.verify(user: user, password: password) {
-    case .ok: out.result = "verified"
+    case .ok: out.result = "verified"; out.layout = src
     case .rejected: out.result = "rejected"
     case .restricted: out.result = "restricted"
     case .unavailable: out.verified = false; out.result = "verify_unavailable"

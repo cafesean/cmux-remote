@@ -143,6 +143,51 @@ final class UnlockRunTests: XCTestCase {
     XCTAssertEqual(late, "too_late")
   }
 
+  /// Ruling 3 (§ 13.18-B/G): cancel after typing started releases modifiers and empties the field (clearField =
+  /// delete x clearDeletes) ONLY while the target check passes; on a failed check zero deletes, no Return.
+  func testCancelAfterTypingClearsOnlyWhenTargetHolds() {
+    let (r, _, t, p) = make()
+    p.onKey = { if p.keys.count == 3 { _ = r.cancel() } }
+    var b = pw("example1")
+    let o = r.run(user: "example-user", password: &b)
+    XCTAssertEqual(o.result, "cancelled"); XCTAssertEqual(o.charsPosted, 3); XCTAssertFalse(o.returnPosted)
+    XCTAssertEqual(p.released, 1, "modifiers released on cancel")
+    XCTAssertEqual(p.cleared, 2, "field preparation + one abort clear")
+    XCTAssertFalse(p.keys.contains { $0.0 == UnlockKeyMap.returnKey })
+    XCTAssertGreaterThan(t.readyChecks, 3, "the abort clear ran only after a passing check")
+    XCTAssertTrue(b.allSatisfy { $0 == 0 })
+
+    // Same cancel, but the target check fails at the abort: modifiers released, zero further clears or keys.
+    let (r2, _, t2, p2) = make()
+    p2.onKey = { if p2.keys.count == 3 { _ = r2.cancel(); t2.failAfterChecks = t2.readyChecks + 1 } }
+    var b2 = pw("example1")
+    let o2 = r2.run(user: "example-user", password: &b2)
+    XCTAssertEqual(o2.result, "cancelled"); XCTAssertEqual(o2.charsPosted, 3)
+    XCTAssertEqual(p2.released, 1)
+    XCTAssertEqual(p2.cleared, 1, "only the field preparation; no deletes to an unverified target")
+    XCTAssertEqual(p2.keys.count, 3)
+
+    // target_changed mid-burst: zero deletes after the stop (only the preparation clear), no Return.
+    let (r3, _, t3, p3) = make()
+    t3.failAfterChecks = 4
+    var b3 = pw("example1")
+    let o3 = r3.run(user: "example-user", password: &b3)
+    XCTAssertEqual(o3.result, "target_changed")
+    XCTAssertEqual(p3.cleared, 1); XCTAssertEqual(p3.released, 1)
+    XCTAssertFalse(p3.keys.contains { $0.0 == UnlockKeyMap.returnKey })
+  }
+
+  /// The live clear posts exactly clearDeletes `delete` keys and never Return.
+  func testClearKeysIsDeleteTimesClearDeletes() {
+    var timing = UnlockTiming()
+    let keys = UnlockRunner.clearKeys(timing)
+    XCTAssertEqual(keys.count, timing.clearDeletes)
+    XCTAssertEqual(Set(keys), [KeyTable.keycodes["delete"]!])
+    XCTAssertFalse(keys.contains(UnlockKeyMap.returnKey))
+    timing.clearDeletes = 0
+    XCTAssertEqual(UnlockRunner.clearKeys(timing), [])
+  }
+
   func testValidationBoundariesAndMap() {
     XCTAssertEqual(UnlockPlan.validate(pw("abcde")), "too_short")
     XCTAssertNil(UnlockPlan.validate(pw("abcdef")))

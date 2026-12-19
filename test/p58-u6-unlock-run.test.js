@@ -29,7 +29,7 @@ function rig(over = {}) {
     setT: (fn, ms) => setTimeout(fn, ms), clearT: clearTimeout,
     helper: { open: async (f) => { frames.push(f); return state.helper(f); }, cancel: async (id) => { cancels.push(id); } },
     lockProbe: async (o) => { assert.equal(o.fresh, true); return { locked: state.locked }; },
-    enrolment: () => state.enrolled ? { accountId: 'example-user', credentialVersion: 1 } : null,
+    enrolment: () => state.enrolled ? { accountId: 'example-user', credentialVersion: 1, layout: 'com.apple.keylayout.US' } : null,
     macSwitch: over.realSwitch ? undefined : () => state.switch,
     releaseEnabled: () => state.release,
     onRemove: (r) => removed.push(r),
