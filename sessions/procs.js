@@ -792,8 +792,10 @@ async function unlinkedPanes(live, deps) {
   return found.map(({ session, ...rest }) => rest);
 }
 
-// Re-link: write the live pane's ids into the tmux session env (Bridge-owned state, D3). Only sessions that HAD a
-// pane and whose live pane was found; never opens or closes a cmux pane, never sends keys. One log line per fix.
+// Re-link: write the live pane's ids into the tmux session env (Bridge-owned state, D3), all four as the tools:cmux
+// reattach rule does: CMUX_SURFACE_ID and CMUX_PANEL_ID = the live surface, CMUX_TAB_ID and CMUX_WORKSPACE_ID = its
+// workspace (cmux exports panel = surface and tab = workspace into a pane). Only sessions that HAD a pane and whose live
+// pane was found; never opens or closes a cmux pane, never sends keys. One log line per fix.
 // -> number of sessions re-linked.
 async function relinkPanes(found, deps) {
   const d = deps || {};
@@ -803,8 +805,10 @@ async function relinkPanes(found, deps) {
   for (const f of found || []) {
     if (!f || !f.hadPane || !f.surface || !f.socket || !f.name) continue;
     const t = `=${f.name}`;   // exact-name target; passed as one argv entry (no shell), so no zsh EQUALS expansion
-    const args = ['set-environment', '-t', t, 'CMUX_SURFACE_ID', String(f.surface)];
-    if (f.workspace) args.push(';', 'set-environment', '-t', t, 'CMUX_WORKSPACE_ID', String(f.workspace));
+    const ids = [['CMUX_SURFACE_ID', f.surface], ['CMUX_PANEL_ID', f.surface], ['CMUX_TAB_ID', f.workspace], ['CMUX_WORKSPACE_ID', f.workspace]];
+    if (!f.workspace) continue;   // all four ids or none: a half-written identity routes hooks wrong
+    const args = [];
+    for (const [k, v] of ids) { if (args.length) args.push(';'); args.push('set-environment', '-t', t, k, String(v)); }
     try {
       await site('procs.relink', () => tmux(f.socket, args));
       const c = surfaceIdCache.get(f.socket);

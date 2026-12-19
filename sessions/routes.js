@@ -104,12 +104,11 @@ function accountErrorOf(lastMsgs) {
   return null;
 }
 
-// p57 H3: a list build's Claude-row counts -> 'terminal' | 'idle' when EVERY Claude row is so (spec 2.1), else null.
+// p57 H3: a list build's Claude-row counts -> 'terminal' when EVERY Claude row is drawn as terminal (spec 2.1), else null.
+// "Every row idle" is not a symptom (lead ruling: normal at night; status reads the transcript).
 function symptomOf(pn) {
   if (!pn || !(pn.claude > 0)) return null;
-  if (pn.terminal === pn.claude) return 'terminal';
-  if (pn.idle === pn.claude) return 'idle';
-  return null;
+  return pn.terminal === pn.claude ? 'terminal' : null;
 }
 
 function createSessionRoutes(deps) {
@@ -343,7 +342,6 @@ function createSessionRoutes(deps) {
   // the row ids explicitly dirtied (rename, choose) until their next successful describe.
   const rowRecs = new Map();
   let lastStatusSource = null;   // p57 H1: set at the end of each successful list build
-  let lastPanes = null;          // p57 H3: { claude, terminal, idle, at } of the newest list build
   const dirtyRows = new Set();
   let lastCalls = { initial: 0, redo: 0 };
   // The full Session (CONTRACT.md) for one tab, plus its join for the caller.
@@ -905,16 +903,14 @@ function createSessionRoutes(deps) {
     const src = { claude: 0, hook: 0, transcript: 0, none: 0, at: d.now() };
     for (const s of sessions) { const k = d.statusSrc.get(s.id); if (k) { src.claude++; src[k]++; } }
     lastStatusSource = src;
-    // p57 H3: Claude rows (claude in front, or drawn as claude) and how many are drawn as terminal / idle. Every Claude
-    // row terminal, or every one idle, is the symptom of lost pane links: bridge.js runs health once (debounced).
-    const pn = { claude: 0, terminal: 0, idle: 0, at: d.now() };
+    // p57 H3: Claude rows (claude in front, or drawn as claude) and how many are drawn as terminal. Every Claude row
+    // terminal is the symptom of lost pane links: bridge.js runs health once (debounced).
+    const pn = { claude: 0, terminal: 0, at: d.now() };
     for (const s of sessions) {
       if (s.kind !== 'claude' && !d.claudeFg.has(s.id)) continue;
       pn.claude++;
       if (s.kind === 'terminal') pn.terminal++;
-      if (s.status === 'idle') pn.idle++;
     }
-    lastPanes = pn;
     if (deps.onSymptom && symptomOf(pn)) { try { deps.onSymptom(symptomOf(pn)); } catch (_) { /* never fails a build */ } }
     return { code: 200, body: { machineId, sessions, ...(screen ? { screen } : {}) }, rows };
   }
@@ -1352,18 +1348,16 @@ function createSessionRoutes(deps) {
   // session <-> surface from it instead of its own list-sessions + show-environment per session.
   // p57 H1: the newest list build's status-source counts (lib/health.js status-source), null before the first build.
   const statusSource = () => (lastStatusSource ? { ...lastStatusSource } : null);
-  // p57 H3: the health `panes` check. terminal = Claude rows of the newest build drawn as terminal while claude is in
-  // front; unlinked = tmux sessions running claude whose cmux client has no live surface link (procs.unlinkedPanes).
+  // p57 H3: the health `panes` check: tmux sessions running claude whose cmux client has no live surface link
+  // (procs.unlinkedPanes).
   async function panes() {
-    if (backend !== 'cmux') return { unlinked: [], terminal: 0 };
-    const pn = lastPanes;
-    const terminal = pn ? pn.terminal : 0;
+    if (backend !== 'cmux') return { unlinked: [] };
     const ws = await loadTree();
     if (!ws) return null;
     const live = [];
     for (const w of ws) for (const t of w.tabs || []) if (t && t.id && t.type !== 'browser') live.push({ id: t.id, title: t.title || '', workspace: w.id || null });
     const unlinked = await procs.unlinkedPanes(live, { home, procSnapshot: sharedSnapshot, surfaceLines });
-    return { unlinked, terminal };
+    return { unlinked };
   }
   const relinkPanes = (unlinked) => procs.relinkPanes(unlinked, { log, tmuxAt: deps.tmuxAt });
   return { handle, tmuxTarget, tmuxKeyTarget, choose, rename, invalidateList, cacheSizes, procSnapshot: sharedSnapshot, statusSource, panes, relinkPanes };

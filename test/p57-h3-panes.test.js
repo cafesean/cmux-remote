@@ -98,12 +98,15 @@ test('relinkPanes: writes the live pane ids for the right session only, exact =N
     { socket: '/s/default', name: 'w1', hadPane: true, surface: SURF_A, workspace: WS1 },
     { socket: '/s/default', name: 'never', hadPane: false, surface: SURF_B, workspace: WS1 },   // never had a pane: left alone
     { socket: '/s/default', name: 'nolive', hadPane: true, surface: null, workspace: null },    // no live pane found: left alone
-    { socket: '/s/default', name: 'my sess', hadPane: true, surface: SURF_B, workspace: null },
+    { socket: '/s/default', name: 'nows', hadPane: true, surface: SURF_B, workspace: null },    // no workspace id: all four or none
+    { socket: '/s/default', name: 'my sess', hadPane: true, surface: SURF_B, workspace: WS1 },
   ], { tmuxAt, log: (l) => logs.push(l) });
   assert.equal(n, 2);
+  const four = (name, surf, ws) => ['set-environment', '-t', `=${name}`, 'CMUX_SURFACE_ID', surf, ';', 'set-environment', '-t', `=${name}`, 'CMUX_PANEL_ID', surf,
+    ';', 'set-environment', '-t', `=${name}`, 'CMUX_TAB_ID', ws, ';', 'set-environment', '-t', `=${name}`, 'CMUX_WORKSPACE_ID', ws];
   assert.deepEqual(calls, [
-    { socket: '/s/default', args: ['set-environment', '-t', '=w1', 'CMUX_SURFACE_ID', SURF_A, ';', 'set-environment', '-t', '=w1', 'CMUX_WORKSPACE_ID', WS1] },
-    { socket: '/s/default', args: ['set-environment', '-t', '=my sess', 'CMUX_SURFACE_ID', SURF_B] },
+    { socket: '/s/default', args: four('w1', SURF_A, WS1) },
+    { socket: '/s/default', args: four('my sess', SURF_B, WS1) },
   ]);
   for (const c of calls) {
     assert.ok(!c.args.some((a) => /attach|send-keys|kill|new-pane|close/.test(a)), 'env writes only');
@@ -115,7 +118,7 @@ test('relinkPanes: writes the live pane ids for the right session only, exact =N
 
 test('relinkPanes: a failed tmux write logs fail and counts 0', async () => {
   const logs = [];
-  const n = await procs.relinkPanes([{ socket: '/s/default', name: 'w1', hadPane: true, surface: SURF_A, workspace: null }],
+  const n = await procs.relinkPanes([{ socket: '/s/default', name: 'w1', hadPane: true, surface: SURF_A, workspace: WS1 }],
     { tmuxAt: async () => { throw new Error('no server'); }, log: (l) => logs.push(l) });
   assert.equal(n, 0);
   assert.deepEqual(logs, ['health panes relink session=w1 fail']);
@@ -124,15 +127,19 @@ test('relinkPanes: a failed tmux write logs fail and counts 0', async () => {
 const baseDeps = (over) => ({ backend: 'cmux', now: () => 1000, ...over });
 const panesOf = async (h) => (await h.run()).find((c) => c.id === 'panes');
 
-test('health panes: ok when all linked; broken/auto on an unlinked session or a Claude row drawn as terminal', async () => {
+test('health panes: ok when all linked or when the only unlinked session never had a pane; broken/auto when one that had a pane lost its link', async () => {
   let relinks = 0;
-  const ok = await panesOf(createHealth(baseDeps({ panes: async () => ({ unlinked: [], terminal: 0 }), relinkPanes: async () => { relinks++; return 0; } })));
+  const ok = await panesOf(createHealth(baseDeps({ panes: async () => ({ unlinked: [] }), relinkPanes: async () => { relinks++; return 0; } })));
   assert.deepEqual([ok.state, ok.fix], ['ok', null]);
   assert.equal(relinks, 0);
-  const term = await panesOf(createHealth(baseDeps({ panes: async () => ({ unlinked: [], terminal: 2 }) })));
-  assert.deepEqual([term.state, term.fix], ['broken', 'auto']);
-  assert.match(term.reason, /2 Claude panes are drawn as a terminal/);
-  assert.doesNotMatch(term.reason, /w1|example|\//);
+  const never = await panesOf(createHealth(baseDeps({ panes: async () => ({ unlinked: [{ socket: '/s/default', name: 'w3', hadPane: false, surface: null, workspace: null }] }) })));
+  assert.equal(never.state, 'ok');
+  const lost = await panesOf(createHealth(baseDeps({ panes: async () => ({ unlinked: [
+    { socket: '/s/default', name: 'w1', hadPane: true, surface: null, workspace: null },
+    { socket: '/s/default', name: 'w4', hadPane: true, surface: null, workspace: null }] }) })));
+  assert.deepEqual([lost.state, lost.fix], ['broken', 'auto']);
+  assert.match(lost.reason, /^2 Claude tmux sessions are not linked to a cmux pane$/);
+  assert.doesNotMatch(lost.reason, /w1|example|\//);
   const unread = await panesOf(createHealth(baseDeps({ panes: async () => null })));
   assert.equal(unread.state, 'warn');
   const tmuxBe = await panesOf(createHealth(baseDeps({ backend: 'tmux', panes: async () => { throw new Error('not called'); } })));
@@ -146,18 +153,18 @@ test('health panes auto fix: re-links only sessions that had a pane and whose li
     { socket: '/s/default', name: 'w4', hadPane: true, surface: null, workspace: null },
   ];
   let got = null;
-  const c = await panesOf(createHealth(baseDeps({ panes: async () => ({ unlinked, terminal: 1 }), relinkPanes: async (l) => { got = l; return l.length; } })));
+  const c = await panesOf(createHealth(baseDeps({ panes: async () => ({ unlinked }), relinkPanes: async (l) => { got = l; return l.length; } })));
   assert.deepEqual(got.map((u) => u.name), ['w1']);
   assert.equal(c.state, 'broken');
   assert.match(c.reason, /re-linked 1/);
   assert.doesNotMatch(c.reason, /w1/);
 });
 
-test('symptomOf: every Claude row terminal or every one idle is a symptom; mixed or none is not', () => {
-  assert.equal(symptomOf({ claude: 3, terminal: 3, idle: 3 }), 'terminal');
-  assert.equal(symptomOf({ claude: 3, terminal: 0, idle: 3 }), 'idle');
-  assert.equal(symptomOf({ claude: 3, terminal: 1, idle: 2 }), null);
-  assert.equal(symptomOf({ claude: 0, terminal: 0, idle: 0 }), null);
+test('symptomOf: only every Claude row terminal is a symptom; all idle, mixed or none is not', () => {
+  assert.equal(symptomOf({ claude: 3, terminal: 3 }), 'terminal');
+  assert.equal(symptomOf({ claude: 3, terminal: 0, idle: 3 }), null);
+  assert.equal(symptomOf({ claude: 3, terminal: 1 }), null);
+  assert.equal(symptomOf({ claude: 0, terminal: 0 }), null);
   assert.equal(symptomOf(null), null);
 });
 
@@ -166,27 +173,27 @@ test('onSymptom: runs health once, debounced by symptomDebounceMs', async () => 
   let runs = 0;
   const logs = [];
   const h = createHealth(baseDeps({ now: () => t, symptomDebounceMs: 120000, log: (l) => logs.push(l),
-    panes: async () => { runs++; return { unlinked: [], terminal: 0 }; } }));
+    panes: async () => { runs++; return { unlinked: [] }; } }));
   assert.equal(h.onSymptom('terminal'), true);
   await h.run();                              // joins the in-flight symptom run
   t = 60000;
-  assert.equal(h.onSymptom('idle'), false);   // inside the window
+  assert.equal(h.onSymptom('terminal'), false);   // inside the window
   t = 120000;
-  assert.equal(h.onSymptom('idle'), true);    // window passed
+  assert.equal(h.onSymptom('terminal'), true);    // window passed
   await h.run();                              // joins the in-flight symptom run (single-flight)
   assert.equal(runs, 2);
-  assert.deepEqual(logs, ['health symptom=terminal run', 'health symptom=idle run']);
+  assert.deepEqual(logs, ['health symptom=terminal run', 'health symptom=terminal run']);
 });
 
 test("fix('panes') (POST /cmux/health/fix id=panes): re-links on request; ok when nothing is left; refused when no live pane is found", async () => {
   const one = [{ socket: '/s/default', name: 'w1', hadPane: true, surface: SURF_A, workspace: WS1 }];
   let got = null;
-  const h = createHealth(baseDeps({ panes: async () => ({ unlinked: one, terminal: 0 }), relinkPanes: async (l) => { got = l; return l.length; } }));
+  const h = createHealth(baseDeps({ panes: async () => ({ unlinked: one }), relinkPanes: async (l) => { got = l; return l.length; } }));
   assert.deepEqual(await h.fix('panes'), { ok: true, reason: 're-linked 1' });
   assert.deepEqual(got.map((u) => u.name), ['w1']);
-  const none = createHealth(baseDeps({ panes: async () => ({ unlinked: [], terminal: 0 }), relinkPanes: async () => 0 }));
+  const none = createHealth(baseDeps({ panes: async () => ({ unlinked: [] }), relinkPanes: async () => 0 }));
   assert.equal((await none.fix('panes')).ok, true);
-  const lost = createHealth(baseDeps({ panes: async () => ({ unlinked: [{ ...one[0], surface: null }], terminal: 1 }), relinkPanes: async () => 0 }));
+  const lost = createHealth(baseDeps({ panes: async () => ({ unlinked: [{ ...one[0], surface: null }] }), relinkPanes: async () => 0 }));
   assert.deepEqual(await lost.fix('panes'), { ok: false, reason: 'no live pane found to re-link' });
   assert.equal((await createHealth(baseDeps()).fix('panes')).ok, false);
 });
