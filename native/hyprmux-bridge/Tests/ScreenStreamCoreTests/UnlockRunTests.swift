@@ -1,0 +1,179 @@
+import XCTest
+@testable import ScreenStreamCore
+
+// p58 U6 helper unlock run with fakes (specs §§ 13.2, 13.7b, 13.18-B/G; cases.md F03 F05 F06 F08 F12 F20).
+final class UnlockRunTests: XCTestCase {
+  final class Verifier: UnlockVerifier {
+    var answer: UnlockVerifyResult = .ok
+    var calls = 0
+    var typedBeforeVerify = -1
+    weak var poster: Poster?
+    func verify(user: String, password: [UInt8]) -> UnlockVerifyResult {
+      calls += 1; typedBeforeVerify = poster?.keys.count ?? 0; return answer
+    }
+  }
+  final class Target: UnlockTarget {
+    var readyChecks = 0
+    var failAfterChecks = Int.max     // ready() turns false from this check on
+    var lockedSeq: [Bool?] = [true]   // locked() answers, last one repeats
+    var lockedCalls = 0
+    func ready(user: String) -> Bool { readyChecks += 1; return user == "example-user" && readyChecks < failAfterChecks }
+    func locked() -> Bool? { let i = min(lockedCalls, lockedSeq.count - 1); lockedCalls += 1; return lockedSeq[i] }
+  }
+  final class Poster: UnlockKeyPoster {
+    var keys: [(UInt16, Bool)] = []
+    var released = 0, cleared = 0
+    var wakeOK = true
+    var onKey: (() -> Void)?
+    func wake() -> Bool { wakeOK }
+    func clearField() { cleared += 1 }
+    func key(_ code: UInt16, shift: Bool) { keys.append((code, shift)); onKey?() }
+    func releaseModifiers() { released += 1 }
+  }
+
+  func make() -> (UnlockRunner, Verifier, Target, Poster) {
+    let v = Verifier(), t = Target(), p = Poster()
+    v.poster = p
+    t.lockedSeq = [true, true, false]
+    return (UnlockRunner(verifier: v, target: t, poster: p, sleepMs: { _ in }), v, t, p)
+  }
+  func pw(_ s: String) -> [UInt8] { Array(s.utf8) }
+
+  func testOkTypesEachCharThenReturnAndZeroes() {
+    let (r, v, _, p) = make()
+    var b = pw("Ex4mple!")
+    let o = r.run(user: "example-user", password: &b)
+    XCTAssertEqual(o.result, "ok")
+    XCTAssertTrue(o.verified)
+    XCTAssertEqual(o.charsPosted, 8)
+    XCTAssertTrue(o.returnPosted)
+    XCTAssertEqual(v.typedBeforeVerify, 0, "OpenDirectory verify runs before any key")
+    XCTAssertEqual(p.keys.count, 9)
+    XCTAssertEqual(p.keys.last!.0, UnlockKeyMap.returnKey)
+    XCTAssertEqual(p.cleared, 1)
+    XCTAssertTrue(b.allSatisfy { $0 == 0 }, "password bytes zeroed")
+  }
+
+  func testRejectedAndRestrictedTypeNothing() {
+    for (ans, want) in [(UnlockVerifyResult.rejected, "rejected"), (.restricted, "restricted")] {
+      let (r, v, _, p) = make()
+      v.answer = ans
+      var b = pw("example1")
+      let o = r.run(user: "example-user", password: &b)
+      XCTAssertEqual(o.result, want); XCTAssertTrue(o.verified)
+      XCTAssertEqual(p.keys.count, 0)
+      XCTAssertTrue(b.allSatisfy { $0 == 0 })
+    }
+  }
+
+  func testVerifyUnavailableIsNotCharged() {
+    let (r, v, _, p) = make()
+    v.answer = .unavailable
+    var b = pw("example1")
+    let o = r.run(user: "example-user", password: &b)
+    XCTAssertEqual(o.result, "verify_unavailable"); XCTAssertFalse(o.verified); XCTAssertEqual(p.keys.count, 0)
+  }
+
+  func testNotLockedNothingVerifiedNothingTyped() {
+    let (r, v, t, p) = make()
+    t.lockedSeq = [false]
+    var b = pw("example1")
+    XCTAssertEqual(r.run(user: "example-user", password: &b).result, "not_locked")
+    XCTAssertEqual(v.calls, 0); XCTAssertEqual(p.keys.count, 0)
+  }
+
+  /// N = 1: the target changes after key k; at most one key reaches the new target, no Return.
+  func testTargetChangeAfterKeyKPostsAtMostOneMore() {
+    for k in 0..<8 {
+      let (r, _, t, p) = make()
+      var changedAt: Int? = nil
+      // check #1 is the field-ready check, check #(i+2) precedes key i. Fail the check before key k+1.
+      t.failAfterChecks = k + 3
+      p.onKey = { if p.keys.count == k + 1 && changedAt == nil { changedAt = p.keys.count } }
+      var b = pw("Example1")
+      let o = r.run(user: "example-user", password: &b)
+      XCTAssertEqual(o.result, "target_changed")
+      XCTAssertFalse(o.returnPosted)
+      XCTAssertFalse(p.keys.contains { $0.0 == UnlockKeyMap.returnKey && !$0.1 })
+      XCTAssertLessThanOrEqual(p.keys.count - (changedAt ?? p.keys.count), 1, "k=\(k)")
+      XCTAssertEqual(o.charsPosted, k + 1)
+      XCTAssertGreaterThanOrEqual(p.released, 1, "modifiers released on stop")
+      XCTAssertTrue(b.allSatisfy { $0 == 0 })
+    }
+  }
+
+  func testFieldNotReadyAndWakeFailed() {
+    var (r, _, t, p) = make()
+    t.failAfterChecks = 1
+    var b = pw("example1")
+    XCTAssertEqual(r.run(user: "example-user", password: &b).result, "field_not_ready")
+    XCTAssertEqual(p.keys.count, 0)
+    (r, _, _, p) = make()
+    p.wakeOK = false
+    b = pw("example1")
+    XCTAssertEqual(r.run(user: "example-user", password: &b).result, "wake_failed")
+  }
+
+  func testWrongUserIsTargetFailure() {
+    let (r, _, _, p) = make()
+    var b = pw("example1")
+    XCTAssertEqual(r.run(user: "someone-else", password: &b).result, "field_not_ready")
+    XCTAssertEqual(p.keys.count, 0)
+  }
+
+  func testStillLockedAfterReturnIsUnknown() {
+    let (r, _, t, _) = make()
+    t.lockedSeq = [true]
+    var b = pw("example1")
+    let o = r.run(user: "example-user", password: &b)
+    XCTAssertEqual(o.result, "unknown"); XCTAssertTrue(o.returnPosted)
+  }
+
+  func testCancelMidBurstAndTooLate() {
+    let (r, _, _, p) = make()
+    p.onKey = { if p.keys.count == 2 { _ = r.cancel() } }
+    var b = pw("example1")
+    let o = r.run(user: "example-user", password: &b)
+    XCTAssertEqual(o.result, "cancelled"); XCTAssertEqual(o.charsPosted, 2); XCTAssertFalse(o.returnPosted)
+    let (r2, _, _, p2) = make()
+    var late = ""
+    p2.onKey = { if p2.keys.last?.0 == UnlockKeyMap.returnKey { late = r2.cancel() } }
+    var b2 = pw("example1")
+    XCTAssertEqual(r2.run(user: "example-user", password: &b2).result, "ok")
+    XCTAssertEqual(late, "too_late")
+  }
+
+  func testValidationBoundariesAndMap() {
+    XCTAssertEqual(UnlockPlan.validate(pw("abcde")), "too_short")
+    XCTAssertNil(UnlockPlan.validate(pw("abcdef")))
+    XCTAssertNil(UnlockPlan.validate(Array(repeating: 0x61, count: 64)))
+    XCTAssertEqual(UnlockPlan.validate(Array(repeating: 0x61, count: 65)), "bad_chars")
+    XCTAssertEqual(UnlockPlan.validate(pw("abcdef\t")), "bad_chars")
+    XCTAssertEqual(UnlockPlan.validate(Array("abcdeé".utf8)), "bad_chars")
+    var codes = Set<String>()
+    for b in UInt8(0x20)...UInt8(0x7E) {
+      guard let k = UnlockKeyMap.key(b) else { return XCTFail("unmapped \(b)") }
+      codes.insert("\(k.code)-\(k.shift)")
+    }
+    XCTAssertEqual(codes.count, 95, "every printable ASCII char maps to a distinct key+shift")
+    XCTAssertEqual(UnlockKeyMap.key(0x41)!.shift, true)
+    XCTAssertEqual(UnlockKeyMap.key(0x61)!.shift, false)
+    XCTAssertNil(UnlockKeyMap.key(0x7F)); XCTAssertNil(UnlockKeyMap.key(0x1F))
+  }
+
+  func testBadCharsZeroedAndNothingVerified() {
+    let (r, v, _, _) = make()
+    var b = pw("abc")
+    XCTAssertEqual(r.run(user: "example-user", password: &b).result, "too_short")
+    XCTAssertEqual(v.calls, 0)
+    XCTAssertTrue(b.allSatisfy { $0 == 0 })
+  }
+
+  #if canImport(OpenDirectory)
+  func testODErrorClassification() {
+    XCTAssertEqual(ODUnlockVerifier.classify(code: 5000), .rejected)
+    XCTAssertEqual(ODUnlockVerifier.classify(code: 5301), .restricted)
+    XCTAssertEqual(ODUnlockVerifier.classify(code: 2000), .unavailable)
+  }
+  #endif
+}
