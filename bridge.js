@@ -2778,6 +2778,7 @@ const fitWatchdog = require('./lib/fit-watchdog').createFitWatchdog({
     path.join(os.homedir(), '.config', 'cmux-remote', require('./lib/fit-watchdog').JOURNAL_NAME)),
   lookup: () => require('./lib/screen-stream').helperLookup({ run: () => { throw new Error('no build'); } }) });
 fitWatchdog.check('bridge_start').catch(() => {});
+fitWatchdog.availability().catch(() => {});   // RD2-h: gate known before the first video open (non-blocking)
 const macScreen = require('./lib/mac-screen').createMacScreen({ childEnv: () => secretsIn.childEnv(),
   fitAvailability: () => fitWatchdog.availability(),
   secret: SECRET, host: HOST, socket: SOCKET, captureGranted: () => screenRecordingTruth(), probeCapture: false,
@@ -2800,7 +2801,17 @@ function cmuxScreenVideo(req, res, u) {
   const sink = { write: (b) => { if (!res.writableEnded && !res.destroyed) res.write(b); } };
   // RD2-f: the server's fit want (fitW/fitH/fitScale/fitSerial) + this Bridge's gate, journal and limits. Every
   // open states its start opts, so a viewer without fit never inherits an earlier viewer's fit.
-  const fit = fitWatchdog.finish(require('./lib/fit-watchdog').wantFromQuery(u.searchParams));
+  // RD2-h: a fit want that arrives before the gate is known waits for the probe (bounded) instead of dropping fit.
+  const want = require('./lib/fit-watchdog').wantFromQuery(u.searchParams);
+  const fitNow = fitWatchdog.finish(want);
+  if (fitNow || !want) return openVideo(req, res, displayId, gen, epoch, sink, fitNow);
+  fitWatchdog.finishReady(want).then((fit) => {
+    // Bun: a client that left during the wait never fires 'close' (front-door rule): never attach for it.
+    if ((req.destroyed && !req.complete) || res.destroyed || (res.socket && res.socket.destroyed)) return;
+    openVideo(req, res, displayId, gen, epoch, sink, fit);
+  }, () => openVideo(req, res, displayId, gen, epoch, sink, null));
+}
+function openVideo(req, res, displayId, gen, epoch, sink, fit) {
   const a = screenStream.attach(displayId, gen, sink, { start: fit ? { fit } : {} });
   if (!a.ok) return send(res, a.status || 503, { error: a.error, ...(a.flag ? { flag: a.flag } : {}), ...(a.need ? { need: a.need } : {}), ...(a.fallback ? { fallback: true } : {}) });
   res.writeHead(200, { 'content-type': 'application/octet-stream', 'cache-control': 'no-store', 'x-accel-buffering': 'no' });
