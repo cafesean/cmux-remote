@@ -13,6 +13,8 @@
 //   exits. Never captures, never asks SCShareableContent, never prompts: no "bypass the private window picker".
 // --unlock-key <abs path>: p58-U6g, run by the Bridge at start. Load (or, on a definite Keychain not-found only,
 //   create) the X25519 unlock key and write its public record at the path Node passes. One JSON line, see the branch.
+// --unlock-key-remove <abs path>: p58 U7, the Bridge uninstall step. Delete the unlock keypair from the login Keychain
+//   (no UI) and the public record at that path. One JSON line {"keychain","outcome","publicRecord"}.
 // --request: p56 S4g Screen Recording ask from the capturing process (the menu app / setup checklist runs it as its
 //   child, so TCC charges the HyprMux Bridge bundle). When not yet granted: SCShareableContent.current (registers the
 //   app in System Settings › Screen Recording and prompts; ScreenCaptureKit, so no legacy-API "bypass the private
@@ -1041,14 +1043,25 @@ if args.contains("--request") {
   let next = args.index(after: i)
   guard next < args.endIndex, args[next].hasPrefix("/") else { print("{\"outcome\":\"bad_args\"}"); exit(2) }
   do {
-    let keyId = try UnlockKeyStore(store: LoginKeychain()).ensurePublic(path: args[next])
-    print("{\"keyId\":\"\(keyId)\",\"outcome\":\"ready\"}")
+    let made = try UnlockKeyStore(store: LoginKeychain()).ensurePublicReporting(path: args[next])
+    let how = made.created ? "created" : "loaded"   // the log says which, so a VM proof tells a fresh key from a kept one
+    log("unlock-key: \(how)")
+    print("{\"key\":\"\(how)\",\"keyId\":\"\(made.keyId)\",\"outcome\":\"ready\"}")
     exit(0)
   } catch is KeychainUnknown {
     print("{\"outcome\":\"unknown\"}"); exit(5)
   } catch {
     log("unlock-key: \(error)"); print("{\"outcome\":\"failed\"}"); exit(4)
   }
+} else if let i = args.firstIndex(of: "--unlock-key-remove") {
+  // p58 U7 Bridge uninstall step: delete the unlock keypair (login Keychain, no UI; run as the helper, the item's
+  // creator) and the public record at the absolute path given. One JSON line; exit 0 = both removed, 4 = a part failed.
+  let next = args.index(after: i)
+  guard next < args.endIndex, args[next].hasPrefix("/") else { print("{\"outcome\":\"bad_args\"}"); exit(2) }
+  let removal = UnlockKeyStore(store: LoginKeychain()).removeAll(pubPath: args[next])
+  log("unlock-key: remove keychain=\(removal.keychain.rawValue) publicRecord=\(removal.publicRecord.rawValue)")
+  print(removal.json)
+  exit(removal.ok ? 0 : 4)
 } else if args.contains("--probe") {
   _ = NSApplication.shared // NSScreen + NSCursor need an app object; no Dock icon (no activation policy change)
   let result = await runProbe()

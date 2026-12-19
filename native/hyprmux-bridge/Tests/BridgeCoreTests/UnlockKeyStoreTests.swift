@@ -64,6 +64,51 @@ final class UnlockKeyStoreTests: XCTestCase {
     XCTAssertEqual(kc.items[UnlockKeyStore.service + "/" + UnlockKeyStore.account], Data(repeating: 7, count: 31))
   }
 
+  // p58 log fix: the start pass says created (fresh Keychain) vs loaded (kept key), same keyId on the second run.
+  func testEnsurePublicReportingSaysCreatedThenLoaded() throws {
+    let s = UnlockKeyStore(store: FakeKeychain())
+    let path = FileManager.default.temporaryDirectory.appendingPathComponent("u7-\(UUID().uuidString)/unlock-key.pub.json").path
+    defer { try? FileManager.default.removeItem(atPath: (path as NSString).deletingLastPathComponent) }
+    let first = try s.ensurePublicReporting(path: path)
+    XCTAssertTrue(first.created)
+    let second = try s.ensurePublicReporting(path: path)
+    XCTAssertFalse(second.created)
+    XCTAssertEqual(first.keyId, second.keyId)
+  }
+
+  // p58 U7 uninstall step: the keypair (Keychain item) and the public record go; the install key stays. Distinct from
+  // the enrolment record (Node state file, untouched here) and pending state (Node memory).
+  func testRemoveAllDeletesKeypairAndPublicRecordOnly() throws {
+    let kc = FakeKeychain()
+    kc.items[InstallKeyStore.service + "/" + InstallKeyStore.account] = Data(repeating: 1, count: 32)
+    let s = UnlockKeyStore(store: kc)
+    let dir = FileManager.default.temporaryDirectory.appendingPathComponent("u7-\(UUID().uuidString)")
+    defer { try? FileManager.default.removeItem(at: dir) }
+    let pub = dir.appendingPathComponent("unlock-key.pub.json").path
+    let enrol = dir.appendingPathComponent("unlock-enrolments.json").path
+    _ = try s.ensurePublic(path: pub)
+    try Data("{\"v\":1,\"items\":[]}".utf8).write(to: URL(fileURLWithPath: enrol))
+    let r = s.removeAll(pubPath: pub)
+    XCTAssertEqual(r, UnlockKeyRemoval(keychain: .removed, publicRecord: .removed))
+    XCTAssertTrue(r.ok)
+    XCTAssertNil(try s.load())
+    XCTAssertNil(kc.items[UnlockKeyStore.service + "/" + UnlockKeyStore.account])
+    XCTAssertNotNil(kc.items[InstallKeyStore.service + "/" + InstallKeyStore.account], "install key untouched")
+    XCTAssertFalse(FileManager.default.fileExists(atPath: pub))
+    XCTAssertTrue(FileManager.default.fileExists(atPath: enrol), "enrolment record is not the keypair")
+    XCTAssertEqual(r.json, "{\"keychain\":\"removed\",\"outcome\":\"removed\",\"publicRecord\":\"removed\"}")
+    XCTAssertEqual(s.removeAll(pubPath: pub), r, "idempotent: absent counts as removed")
+    XCTAssertTrue(try s.ensurePublicReporting(path: pub).created, "after uninstall a new install creates a new key")
+  }
+
+  func testRemoveAllReportsKeychainFailureNeverClaimsRemoved() {
+    let r = UnlockKeyStore(store: DeleteFailsKeychain()).removeAll(pubPath: nil)
+    XCTAssertEqual(r.keychain, .failed)
+    XCTAssertFalse(r.ok)
+    XCTAssertTrue(r.json.contains("\"outcome\":\"failed\""))
+    XCTAssertEqual(UnlockKeyStore(store: FakeKeychain()).removeAll(pubPath: "relative/x.json").publicRecord, .failed)
+  }
+
   func testRelativePathRefused() throws {
     let k = Curve25519.KeyAgreement.PrivateKey()
     XCTAssertThrowsError(try UnlockKeyStore.writePublicRecord(k, path: "state/unlock-key.pub.json"))
@@ -85,3 +130,10 @@ final class UnlockKeyStoreTests: XCTestCase {
   }
 }
 
+
+/// p58 U7: a Keychain whose delete fails (e.g. ACL refused): removal must say failed.
+final class DeleteFailsKeychain: KeychainStore {
+  func read(service: String, account: String) throws -> Data? { nil }
+  func write(service: String, account: String, data: Data) throws {}
+  func delete(service: String, account: String) throws { throw BridgeError.io("keychain delete -25244") }
+}

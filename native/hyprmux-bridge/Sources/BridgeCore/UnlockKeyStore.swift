@@ -14,17 +14,21 @@ public final class UnlockKeyStore {
 
   /// Only a definite not-found (read returns nil) creates. A throwing read (KeychainUnknown: UI needed, locked,
   /// refused) is rethrown, and a present item of the wrong size is an error too: never minted over (§ 13.5).
-  public func loadOrCreate() throws -> Curve25519.KeyAgreement.PrivateKey {
+  public func loadOrCreate() throws -> Curve25519.KeyAgreement.PrivateKey { try loadOrCreateReporting().key }
+
+  /// Same as loadOrCreate, and says whether this call created the key (true) or loaded an existing one (false), so
+  /// the start log reads `unlock-key: created` or `unlock-key: loaded` (a VM proof tells a fresh key from a kept one).
+  public func loadOrCreateReporting() throws -> (key: Curve25519.KeyAgreement.PrivateKey, created: Bool) {
     if let raw = try store.read(service: Self.service, account: Self.account) {
       guard raw.count == 32 else { throw BridgeError.io("unlock-key size \(raw.count)") }
-      return try Curve25519.KeyAgreement.PrivateKey(rawRepresentation: raw)
+      return (try Curve25519.KeyAgreement.PrivateKey(rawRepresentation: raw), false)
     }
     let key = Curve25519.KeyAgreement.PrivateKey()
     try store.write(service: Self.service, account: Self.account, data: key.rawRepresentation)
     guard let back = try store.read(service: Self.service, account: Self.account), back == key.rawRepresentation else {
       throw BridgeError.io("unlock-key readback")
     }
-    return key
+    return (key, true)
   }
 
   /// Read only (the helper path): nil when absent, throws when unknown. Never creates.
@@ -65,9 +69,41 @@ public final class UnlockKeyStore {
   /// p58-U6g R1: the helper's `--unlock-key <pubPath>` pass, run by the Bridge at start. Load the key, create it only on
   /// a definite not-found, then write the public record at the path Node gave. Returns the keyId; throws when the
   /// Keychain answer is unknown (nothing created, nothing written).
-  public func ensurePublic(path: String) throws -> String {
-    let key = try loadOrCreate()
-    try Self.writePublicRecord(key, path: path)
-    return Self.keyId(key.publicKey.rawRepresentation)
+  public func ensurePublic(path: String) throws -> String { try ensurePublicReporting(path: path).keyId }
+
+  /// ensurePublic plus whether the key was created now or loaded (the `--unlock-key` pass prints it as `key`).
+  public func ensurePublicReporting(path: String) throws -> (keyId: String, created: Bool) {
+    let made = try loadOrCreateReporting()
+    try Self.writePublicRecord(made.key, path: path)
+    return (Self.keyId(made.key.publicKey.rawRepresentation), made.created)
+  }
+
+  /// p58 U7 Bridge uninstall (specs § 6 "Bridge uninstall", § 13.10): delete the unlock keypair (Keychain item, no UI)
+  /// and the public record at `pubPath`. Only the unlock key: the install key and the enrolments are not touched here
+  /// (enrolments go with the state folder; they hold no password). Each half is reported on its own; a Keychain delete
+  /// that fails is `failed`, never claimed as removed. Absent counts as removed (idempotent).
+  public func removeAll(pubPath: String?) -> UnlockKeyRemoval {
+    var keychain = UnlockKeyRemoval.Part.removed
+    do { try store.delete(service: Self.service, account: Self.account) } catch { keychain = .failed }
+    var pub = UnlockKeyRemoval.Part.removed
+    if let p = pubPath {
+      if !p.hasPrefix("/") { pub = .failed }
+      else if FileManager.default.fileExists(atPath: p) {
+        do { try FileManager.default.removeItem(atPath: p) } catch { pub = .failed }
+      }
+    }
+    return UnlockKeyRemoval(keychain: keychain, publicRecord: pub)
+  }
+}
+
+/// What `UnlockKeyStore.removeAll` did, per half (keypair in the Keychain, public record file).
+public struct UnlockKeyRemoval: Equatable {
+  public enum Part: String { case removed, failed }
+  public let keychain: Part
+  public let publicRecord: Part
+  public var ok: Bool { keychain == .removed && publicRecord == .removed }
+  /// One JSON line for the helper's `--unlock-key-remove` pass (no key material).
+  public var json: String {
+    "{\"keychain\":\"\(keychain.rawValue)\",\"outcome\":\"\(ok ? "removed" : "failed")\",\"publicRecord\":\"\(publicRecord.rawValue)\"}"
   }
 }
