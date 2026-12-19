@@ -19,6 +19,9 @@ final class UnlockRunTests: XCTestCase {
     var lockedCalls = 0
     func ready(user: String) -> Bool { readyChecks += 1; return user == "example-user" && readyChecks < failAfterChecks }
     func locked() -> Bool? { let i = min(lockedCalls, lockedSeq.count - 1); lockedCalls += 1; return lockedSeq[i] }
+    var secureSeq: [Bool] = [true]    // fieldReady() answers (ruling 6), last one repeats
+    var fieldCalls = 0
+    func fieldReady() -> Bool { let i = min(fieldCalls, secureSeq.count - 1); fieldCalls += 1; return secureSeq[i] }
   }
   final class Poster: UnlockKeyPoster {
     var keys: [(UInt16, Bool)] = []
@@ -221,4 +224,49 @@ final class UnlockRunTests: XCTestCase {
     XCTAssertEqual(ODUnlockVerifier.classify(code: 2000), .unavailable)
   }
   #endif
+
+  // Ruling 6 (U6e): field-ready = secure input ON and locked, after the field prep and before the first key.
+  func testRuling6SecureInputOffTypesNothingTargetChanged() {
+    let (r, v, t, p) = make()
+    t.secureSeq = [false]
+    var b = pw("Ex4mple!")
+    let o = r.run(user: "example-user", password: &b)
+    XCTAssertEqual(o.result, "target_changed")
+    XCTAssertEqual(v.calls, 1)
+    XCTAssertEqual(o.charsPosted, 0)
+    XCTAssertFalse(o.returnPosted)
+    XCTAssertTrue(p.keys.isEmpty, "no key posted, no Return")
+    XCTAssertEqual(p.cleared, 1, "field prep only")
+    XCTAssertEqual(p.released, 1)
+    XCTAssertEqual(t.fieldCalls, UnlockTiming().wakeMs / UnlockTiming().pollMs + 1, "waited wakeMs, polled every pollMs")
+    XCTAssertTrue(b.allSatisfy { $0 == 0 })
+  }
+
+  func testRuling6SecureInputComesOnWithinWakeMsThenTypes() {
+    let (r, _, t, p) = make()
+    t.secureSeq = [false, false, true]
+    var b = pw("Ex4mple!")
+    let o = r.run(user: "example-user", password: &b)
+    XCTAssertEqual(o.result, "ok")
+    XCTAssertEqual(p.keys.count, 9)
+  }
+
+  func testRuling6SecureInputLostMidTypingStops() {
+    let (r, _, t, p) = make()
+    t.secureSeq = [true, true, true, false]   // wait ok, keys 1-2 ok, key 3 check fails
+    var b = pw("Ex4mple!")
+    let o = r.run(user: "example-user", password: &b)
+    XCTAssertEqual(o.result, "target_changed")
+    XCTAssertEqual(o.charsPosted, 2)
+    XCTAssertFalse(o.returnPosted)
+    XCTAssertFalse(p.keys.contains { $0.0 == UnlockKeyMap.returnKey })
+  }
+
+  func testRuling6FieldReadyPure() {
+    XCTAssertTrue(UnlockTargetCheck.fieldReady(secureInput: true, locked: true))
+    XCTAssertFalse(UnlockTargetCheck.fieldReady(secureInput: false, locked: true))
+    XCTAssertFalse(UnlockTargetCheck.fieldReady(secureInput: true, locked: false))
+    XCTAssertFalse(UnlockTargetCheck.fieldReady(secureInput: nil, locked: true))
+    XCTAssertFalse(UnlockTargetCheck.fieldReady(secureInput: true, locked: nil))
+  }
 }

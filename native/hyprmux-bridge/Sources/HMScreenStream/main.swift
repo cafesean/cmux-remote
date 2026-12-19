@@ -465,6 +465,7 @@ struct LiveUnlockTarget: UnlockTarget {
                             inputSource: currentInputSourceId(), layout: layout)
   }
   func locked() -> Bool? { UnlockTargetCheck.locked(session: liveSession()) }
+  func fieldReady() -> Bool { UnlockTargetCheck.fieldReady(secureInput: IsSecureEventInputEnabled(), locked: locked()) }
 }
 
 /// One key = down, InputLimits.clickPauseMs, up (the Remote Desktop pause rule). Dry mode posts and logs nothing.

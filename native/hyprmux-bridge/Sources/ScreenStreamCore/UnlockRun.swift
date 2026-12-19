@@ -57,6 +57,10 @@ public protocol UnlockTarget {
   func ready(user: String) -> Bool
   /// IOConsoleLocked now; nil = unreadable.
   func locked() -> Bool?
+  /// Ruling 6 (U6e, U1-ext macOS 26): the lock field has keyboard focus = secure input ON AND locked
+  /// (UnlockTargetCheck.fieldReady). Every failed U1 cycle had secure input off before typing (keys took the unicode
+  /// path and never reached the field); every unlock had it on.
+  func fieldReady() -> Bool
 }
 public protocol UnlockKeyPoster {
   func wake() -> Bool
@@ -122,9 +126,16 @@ public final class UnlockRunner {
     guard poster.wake() else { out.result = "wake_failed"; return out }
     guard target.ready(user: user) else { out.result = "field_not_ready"; return out }
     poster.clearField()
+    // Ruling 6: after the field prep and before the first key, wait up to wakeMs for the field-ready signal; none =
+    // target_changed, nothing typed, no Return.
+    switch waitFieldReady() {
+    case .cancelled: poster.releaseModifiers(); out.result = "cancelled"; return out
+    case .timedOut: poster.releaseModifiers(); out.result = "target_changed"; return out
+    case .ready: break
+    }
     for b in password {
       if isCancelled { abort(user, out.charsPosted); out.result = "cancelled"; return out }
-      guard target.ready(user: user), let k = UnlockKeyMap.key(b) else {
+      guard target.ready(user: user), target.fieldReady(), let k = UnlockKeyMap.key(b) else {
         poster.releaseModifiers(); out.result = "target_changed"; return out
       }
       poster.key(k.code, shift: k.shift)
@@ -133,7 +144,7 @@ public final class UnlockRunner {
     }
     sleepMs(timing.settleMs)
     if isCancelled { abort(user, out.charsPosted); out.result = "cancelled"; return out }
-    guard target.ready(user: user) else { poster.releaseModifiers(); out.result = "target_changed"; return out }
+    guard target.ready(user: user), target.fieldReady() else { poster.releaseModifiers(); out.result = "target_changed"; return out }
     lock.lock(); returnPosted = true; lock.unlock()
     poster.key(UnlockKeyMap.returnKey, shift: false)
     out.returnPosted = true
@@ -145,7 +156,19 @@ public final class UnlockRunner {
   /// (otherwise the deletes would go to an unknown target; § 13.18-B "posts nothing more"). Never Return.
   private func abort(_ user: String, _ posted: Int) {
     poster.releaseModifiers()
-    if posted > 0, target.ready(user: user) { poster.clearField() }
+    if posted > 0, target.ready(user: user), target.fieldReady() { poster.clearField() }
+  }
+
+  enum FieldWait { case ready, timedOut, cancelled }
+  /// Ruling 6: poll the field-ready signal every pollMs for at most timing.wakeMs (unlock.wakeMs).
+  func waitFieldReady() -> FieldWait {
+    var waited = 0
+    while true {
+      if isCancelled { return .cancelled }
+      if target.fieldReady() { return .ready }
+      if waited >= timing.wakeMs { return .timedOut }
+      sleepMs(timing.pollMs); waited += timing.pollMs
+    }
   }
 
   private func poll(_ ms: Int) -> Bool {

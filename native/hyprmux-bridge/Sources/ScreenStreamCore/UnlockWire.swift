@@ -125,6 +125,9 @@ public enum UnlockTargetCheck {
     guard flag(d["CGSSessionScreenIsLocked"]) == true, flag(d["kCGSSessionOnConsoleKey"]) == true else { return false }
     return (d["kCGSSessionUserNameKey"] as? String) == user
   }
+  /// Ruling 6 (U6e): lock field ready for keys = secure input ON (IsSecureEventInputEnabled, the Bridge info
+  /// `secureInput`; ioreg root kCGSSessionSecureInputPID) AND locked. Unknown = not ready (fail closed).
+  public static func fieldReady(secureInput: Bool?, locked: Bool?) -> Bool { secureInput == true && locked == true }
   /// nil = unreadable. A readable dictionary without the key = unlocked (macOS sets it only while locked).
   public static func locked(session: [String: Any]?) -> Bool? {
     guard let d = session else { return nil }
