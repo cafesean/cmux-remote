@@ -93,7 +93,7 @@ for (const [name, exec] of [
   });
 }
 
-test('direct path off (HMX_LAN_DIRECT unset or no SERVER_TOKEN) -> no entry and tailscale is never run', async () => {
+test('direct path off (no state dir or no SERVER_TOKEN) -> no entry and tailscale is never run', async () => {
   let runs = 0;
   const reach = createTailscaleReach({ exec: () => { runs++; return ok(loggedIn)(); }, enabled: () => false, log: quiet });
   await reach.prime();
@@ -124,6 +124,25 @@ test('exec is bounded by LIMITS, single-flight, and cached for tailscaleCacheMs'
   assert.strictEqual(seen.length, 1);                // still fresh
   clock.t += 1; reach.entries();
   assert.strictEqual(seen.length, 2);                // stale -> one refresh
+});
+
+test('a failed read retries after tailscaleErrorRetryMs, not tailscaleCacheMs; a good read is cached again', async () => {
+  const clock = { t: 2_000_000 };
+  let runs = 0;
+  let fail = true;
+  const reach = createTailscaleReach({ now: () => clock.t, enabled: () => true, log: quiet,
+    exec: () => { runs++; if (fail) { const e = new Error('t'); e.killed = true; return Promise.reject(e); } return ok(loggedIn)(); } });
+  await reach.prime();
+  assert.strictEqual(runs, 1);
+  assert.ok(LIMITS.tailscaleErrorRetryMs < LIMITS.tailscaleCacheMs);
+  clock.t += LIMITS.tailscaleErrorRetryMs - 1; reach.entries();
+  assert.strictEqual(runs, 1);                       // inside the error retry window
+  fail = false;
+  clock.t += 1; reach.entries(); await reach.refresh();
+  assert.strictEqual(runs, 2);                       // retried after the short window
+  assert.strictEqual(reach.entries().length, 2);
+  clock.t += LIMITS.tailscaleErrorRetryMs; reach.entries();
+  assert.strictEqual(runs, 2);                       // good read: back on tailscaleCacheMs
 });
 
 test('R4: entries need no door port; prime() warms the cache so the first claim already lists them', async () => {

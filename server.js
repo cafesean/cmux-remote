@@ -73,12 +73,12 @@ const planPolicy = process.env.HMX_PLAN_STATE_DIR
   ? planPolicyLib.createPolicy({ stateDir: process.env.HMX_PLAN_STATE_DIR,
     hub: planPolicyLib.createHubClient({ base: process.env.HMX_HUB_URL || 'https://hub.appmatic.io' }) })
   : null;
-// p57 RD1 R4: Tailscale entries in a paired device's record whenever the direct path is on (HMX_LAN_DIRECT=1 on a
-// Bridge Mac, SERVER_TOKEN set) and Tailscale is logged in. No port: the door opens on demand and its port arrives
+// p57 RD1 R4: Tailscale entries in a paired device's record whenever the direct path can run (a Bridge state dir
+// and SERVER_TOKEN set) and Tailscale is logged in. No port: the door opens on demand and its port arrives
 // only in the lan-ticket mint reply. Off = no entry and no exec. HMX_TAILSCALE_BIN replaces the CLI lookup (tests).
 const tailscaleReachLib = require('./lib/tailscale-reach');
 const tailscaleReach = tailscaleReachLib.createTailscaleReach({
-  enabled: () => require('./lib/lan-direct-on').lanDirectOn() && !!process.env.HMX_PLAN_STATE_DIR && !!SERVER_TOKEN,
+  enabled: () => !!process.env.HMX_PLAN_STATE_DIR && !!SERVER_TOKEN,
   exec: (o) => tailscaleReachLib.defaultExec({ ...o, ...(process.env.HMX_TAILSCALE_BIN ? { bins: [process.env.HMX_TAILSCALE_BIN] } : {}) }) });
 tailscaleReach.prime();
 const pairing = require('./lib/pairing').createPairing({ serverToken: SERVER_TOKEN, publicUrl: process.env.PUBLIC_URL || '', policy: planPolicy,
@@ -89,10 +89,10 @@ const pairing = require('./lib/pairing').createPairing({ serverToken: SERVER_TOK
   localMac: () => require('crypto').createHash('sha256').update('hyprmux-mac:' + require('os').hostname()).digest('hex').slice(0, 16) });
 const { parseUnixBaseUrl, unixFetch, streamRequest: nodeStreamTo } = require('./lib/unix-fetch');
 // f1b-L1/L2 (p57 RD1): the direct listener's cert (Bridge state dir, 0600) and its single-use tickets, minted over
-// the tunnel for a device key only. On only with HMX_LAN_DIRECT=1 on a Bridge Mac; off removes the key, so the next
-// enable makes a new one. The door itself (f1b-L3, lib/lan-door.js) opens on a mint and closes when idle.
+// the tunnel for a device key only. The direct path is the only path (no switch): it runs on every Bridge Mac with
+// a state dir. The door itself (f1b-L3, lib/lan-door.js) opens on a mint and closes when idle.
 const LAN_STATE_DIR = process.env.HMX_PLAN_STATE_DIR || '';
-const LAN_DIRECT = require('./lib/lan-direct-on').lanDirectOn() && !!LAN_STATE_DIR;   // p57 RD1: on by default; HMX_LAN_DIRECT=0 turns it off
+const LAN_DIRECT = !!LAN_STATE_DIR;   // p57 RD1: the direct path has no switch; it needs a Bridge state dir
 const lanCert = LAN_STATE_DIR ? require('./lib/lan-cert').createLanCert({ dir: LAN_STATE_DIR }) : null;
 if (lanCert && !LAN_DIRECT) lanCert.disable();
 const lanTickets = require('./lib/lan-ticket').createLanTickets({ bootId: require('crypto').randomBytes(8).toString('hex'),

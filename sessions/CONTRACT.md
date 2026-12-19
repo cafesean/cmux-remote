@@ -321,8 +321,8 @@ The server listens before any slow work; nothing blocks startup.
 
 ## Direct path: LAN / Tailscale door (p57 RD1)
 
-Off unless the Bridge runs with `HMX_LAN_DIRECT=1` and a `SERVER_TOKEN`. The tunnel stays the default; the
-direct path is an extra route the app may try first.
+Runs on every Bridge with a state dir and a `SERVER_TOKEN`; there is no switch. The tunnel stays the fallback;
+the direct path is the route the app tries first.
 
 - **Pairing record.** The claim reply and `GET /api/pair/me` carry `direct: [{kind: 'tailscale', host}]` when the
   direct path is on and the Mac is logged in to Tailscale (MagicDNS name first, then the 100.64.0.0/10

@@ -62,6 +62,7 @@ const LIMITS = Object.freeze({
     tailscaleExecTimeoutMs: 2000, // `tailscale status --json` slower than this = no entry (killed, SIGKILL)
     tailscaleOutMax: 1048576,     // bytes of status output read; more = no entry
     tailscaleCacheMs: 60000,      // a status result is reused this long; a stale read starts one refresh (single-flight)
+    tailscaleErrorRetryMs: 5000,  // after a failed read (timeout, exec error, bad JSON) the next route read retries after this, not tailscaleCacheMs
   }),
   // p57 RD1 / f1b-L1, f1b-L2: direct listener cert (lib/lan-cert.js) and its tickets (lib/lan-ticket.js,
   // lib/lan-routes.js). Rows in _context/LIMITS.md.

@@ -1,6 +1,6 @@
 'use strict';
 // p57 RD1 part 3: the direct door on the REAL server.js under `bun` (the bundled runtime). Boots server.js with
-// HMX_LAN_DIRECT=1, a test SERVER_TOKEN, a stub hub (Free plan: one device key admitted), a stub bridge and a fake tailscale CLI, pairs a
+// a state dir, a test SERVER_TOKEN, a stub hub (Free plan: one device key admitted), a stub bridge and a fake tailscale CLI, pairs a
 // device over the normal pairing routes, mints tickets over the normal authed path, then talks TLS 1.3 to the door
 // on 127.0.0.1 (HMX_LAN_DOOR_LOOPBACK=1) with the SPKI pin from the mint reply:
 //   (a) GET /api/sessions, scope sessions -> 200     (b) WS upgrade, scope rd, screen route -> 101 + welcome
@@ -160,7 +160,7 @@ test('p57 RD1 door on the real server.js under bun: a-e', { skip: !BUN && 'bun n
   const srv = await boot({ HOME: home, SERVER_TOKEN: TOKEN, DEVICES_FILE: path.join(tmp, 'devices.json'),
     CMUX_MACHINES: JSON.stringify([{ id: 'm1', label: 'm1', baseUrl: `http://127.0.0.1:${br.address().port}`, secret: 'sb' }]),
     HMX_PLAN_STATE_DIR: planDir, HMX_HUB_URL: `http://127.0.0.1:${hub.address().port}`,
-    PUBLIC_URL: 'https://mux.example.test', HMX_LAN_DIRECT: '1', HMX_LAN_DOOR_LOOPBACK: '1', HMX_TAILSCALE_BIN: fakeTs });
+    PUBLIC_URL: 'https://mux.example.test', HMX_LAN_DOOR_LOOPBACK: '1', HMX_TAILSCALE_BIN: fakeTs });
   t.after(() => { srv.child.kill('SIGKILL'); br.close(); hub.close(); fs.rmSync(tmp, { recursive: true, force: true }); });
   const P = srv.port;
   const fail = (m) => `${m}\n--- server log ---\n${srv.log()}`;
