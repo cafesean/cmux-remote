@@ -1626,6 +1626,18 @@ const unlockRun = unlockRunLib.createUnlockRun({
   stateDir: unlockStateDir,
   unlock: unlockLib.createUnlock({ keyId: () => { const r = unlockLib.readPublicRecord(unlockStateDir); return r ? r.keyId : null; } }),
   enrolment: (deviceId, machineId) => unlockRunLib.readEnrolment(unlockStateDir, deviceId, machineId),
+  // p58 U6e: readiness (§ 13.18-L) and the setup account (console user == Bridge process user) from that Mac's Bridge.
+  readiness: async ({ machineId }) => {
+    const m = findMachine(machineId); if (!m) return { ready: false, reason: 'helper_unavailable' };
+    const r = await bridge(m, '/cmux/screen/unlock/ready', { timeout: 5000 });
+    if (r.status === 404) return { ready: false, reason: 'bridge_too_old' };
+    return r.ok ? r.json() : { ready: false, reason: 'helper_unavailable' };
+  },
+  setupAccount: async ({ machineId }) => {
+    const m = findMachine(machineId); if (!m) return { error: 'helper_unavailable' };
+    const r = await bridge(m, '/cmux/screen/unlock/ready', { timeout: 5000 });
+    return r.ok ? unlockRunLib.setupAccountFrom(await r.json()) : { error: r.status === 404 ? 'bridge_too_old' : 'helper_unavailable' };
+  },
   lockProbe: async ({ machineId }) => {
     const m = findMachine(machineId); if (!m) return null;
     const r = await bridge(m, '/cmux/screen/unlock/lock', { timeout: 5000 });
@@ -1639,7 +1651,7 @@ const unlockRun = unlockRunLib.createUnlockRun({
         const r = await bridge(m, '/cmux/screen/unlock/open', { method: 'POST', headers: { 'content-type': 'application/json' },
           body: JSON.stringify(frame), timeout: require('./config/limits').LIMITS.unlock.helperResultMs + 2000 });
         const j = await r.json().catch(() => null);
-        return r.ok && j ? j : { result: r.status === 404 ? 'bridge_too_old' : 'unknown', verified: r.status !== 404 };
+        return r.ok && j ? j : { result: r.status === 404 ? 'bridge_too_old' : 'unknown', bridgeSide: true };
       } finally { unlockOps.delete(frame.opId); }
     },
     cancel: (opId) => { const m = unlockOps.get(opId); if (!m) return null;

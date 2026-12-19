@@ -55,7 +55,7 @@ function rig(answer) {
     helper: { open: (f) => ss.unlockOpen(f), cancel: (id) => ss.unlockCancel(id) },
     lockProbe: async () => ({ locked: true }),
     enrolment: () => ({ accountId: 'example-user', credentialVersion: CASE.credentialVersion, layout: 'com.apple.keylayout.US' }),
-    macSwitch: () => 'on', releaseEnabled: () => true });
+    macSwitch: () => 'on', readiness: async () => ({ ready: true }) });
   const conn = { deviceId: CASE.deviceId, sessionId: 'example-session', machineId: CASE.machineId, control: () => true, credOk: () => true };
   return { rec, ss, run, conn };
 }
@@ -113,12 +113,14 @@ test('no helper running -> helper_unavailable, refunded; unknown result kind -> 
 test('/screen/info unlock capability (§ 13.18-A): unsupported macOS, helper, permission, ok', () => {
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'p58u6c-'));
   assert.equal(macOsMajor('25.5.0'), 26); assert.equal(macOsMajor('24.1.0'), 15); assert.equal(macOsMajor('23.0.0'), 14);
-  assert.equal(unlockCapability({ stateDir: dir, darwinRelease: '24.1.0', helperPresent: true, axTrusted: true }).support, 'unsupported_mac_os');
+  assert.equal(unlockCapability({ stateDir: dir, darwinRelease: '23.1.0', helperPresent: true, axTrusted: true }).support, 'unsupported_mac_os');
   assert.equal(unlockCapability({ stateDir: dir, darwinRelease: '25.5.0', helperPresent: true, axTrusted: true }).support, 'helper_unavailable');
   fs.writeFileSync(path.join(dir, 'unlock-key.pub.json'), JSON.stringify({ v: 1, keyId: '0123456789abcdef', publicKey: 'AAAA' }));
   assert.equal(unlockCapability({ stateDir: dir, darwinRelease: '25.5.0', helperPresent: true, axTrusted: false }).support, 'route_permission_missing');
   const c = unlockCapability({ stateDir: dir, darwinRelease: '25.5.0', helperPresent: true, axTrusted: true });
-  assert.deepEqual(c, { v: 1, releaseEnabled: false, macSwitch: 'unset', support: 'ok', keyId: '0123456789abcdef' });
+  assert.deepEqual(c, { v: 1, ready: true, macSwitch: 'unset', support: 'ok', keyId: '0123456789abcdef' });
+  const off = unlockCapability({ stateDir: dir, darwinRelease: '25.5.0', helperPresent: true, axTrusted: false });
+  assert.equal(off.ready, false); assert.equal(off.reason, 'route_permission_missing');
   const info = screenInfoFromBridge({ displays: [{ index: 1, id: 1, w: 10, h: 10 }], unlock: c }, 1);
   assert.deepEqual(info.unlock, c);
   assert.equal(screenInfoFromBridge({ displays: [{ index: 1, id: 1, w: 10, h: 10 }] }, 1).unlock, undefined);

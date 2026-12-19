@@ -7,7 +7,7 @@ const fs = require('fs');
 const os = require('os');
 const path = require('path');
 const { createUnlock } = require('../lib/unlock');
-const { createUnlockRun, ATTEMPTS_FILE } = require('../lib/unlock-run');
+const { createUnlockRun, setupAccountFrom, ATTEMPTS_FILE } = require('../lib/unlock-run');
 const { LIMITS } = require('../config/limits');
 
 const FIX = JSON.parse(fs.readFileSync(path.join(__dirname, 'fixtures', 'p58-u5-app-sealed.json'), 'utf8'));
@@ -18,15 +18,18 @@ function rig(over = {}) {
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'p58u6d-'));
   let t = 1_000_000, seq = 0;
   const frames = [], logs = [];
-  const state = { control: true, switch: 'unset', release: true, enrolled: null,
+  const state = { control: true, switch: 'unset', ready: true, console: 'example-user', process: 'example-user', enrolled: null,
     helper: over.helper || (() => ({ result: 'verified', verified: true, layout: US })) };
   const unlock = createUnlock({ now: () => t, randomBytes: (n) => Buffer.alloc(n, ++seq), keyId: () => CASE.keyId });
   const run = createUnlockRun({
     stateDir: dir, unlock, now: () => t, log: (m) => logs.push(m), setT: setTimeout, clearT: clearTimeout,
     helper: { open: async (f) => { frames.push(f); return state.helper(f); }, cancel: async () => {} },
     lockProbe: async () => { throw new Error('setup never probes the lock'); },
-    enrolment: () => state.enrolled, setupAccount: () => 'example-user',
-    macSwitch: () => state.switch, releaseEnabled: () => state.release,
+    enrolment: () => state.enrolled,
+    setupAccount: async () => setupAccountFrom({ consoleUser: state.console, processUser: state.process }),
+    macSwitch: () => state.switch,
+    readiness: async () => (state.ready === true ? { ready: true } : { ready: false, reason: state.ready }),
+    keyId: () => state.keyId || CASE.keyId,
   });
   const conn = { deviceId: CASE.deviceId, sessionId: 's1', machineId: CASE.machineId, control: () => state.control, credOk: () => true };
   let n = 0;
@@ -60,8 +63,8 @@ test('verified: envelope relayed as unlockOp setup_verify, no layout sent, layou
   assert.equal(r.run.attempts(CASE.machineId).tries, 1, 'a verification that reached OpenDirectory is charged');
 });
 
-test('setup gate (§ 13.3): no enrolment needed; control, release, off_by_owner refuse before the helper', async () => {
-  for (const [k, v, want] of [['control', false, 'not_controller'], ['release', false, 'release_off'], ['switch', 'off_by_owner', 'unlock_off_on_mac']]) {
+test('setup gate (§ 13.3): no enrolment needed; control, readiness, off_by_owner refuse before the helper', async () => {
+  for (const [k, v, want] of [['control', false, 'not_controller'], ['ready', 'unsupported_mac_os', 'unsupported_mac_os'], ['ready', 'helper_unavailable', 'helper_unavailable'], ['switch', 'off_by_owner', 'unlock_off_on_mac']]) {
     const r = rig(); r.state[k] = v;
     const out = await r.attempt();
     assert.equal(out.result, want, k);
@@ -123,4 +126,92 @@ test('bad requests refused before any work', async () => {
     assert.equal((await r.run.setup(m, r.conn)).result, 'bad_request');
   }
   assert.equal(r.frames.length, 0);
+});
+
+// ---- p58 U6e: setup account = console user; setup_commit (§§ 13.7a, 13.18-D/I; cases.md F17 F35) ----
+const { readEnrolment, readSwitch, parseConsoleUser, readConsoleUser, ENROL_FILE } = require('../lib/unlock-run');
+
+test('setup account is the console user; Bridge process user != console user (or nobody at the console) = wrong_user (F17), refunded, helper never called', async () => {
+  for (const [con, proc] of [['other-user', 'example-user'], [null, 'example-user']]) {
+    const r = rig(); r.state.console = con; r.state.process = proc;
+    const out = await r.attempt();
+    assert.equal(out.result, 'wrong_user');
+    assert.equal(r.frames.length, 0);
+    assert.equal(r.run.attempts(CASE.machineId).tries, 0);
+  }
+  const r = rig(); r.state.console = 'example-user'; r.state.process = 'example-user';
+  assert.equal((await r.attempt()).result, 'verified');
+  assert.equal(r.frames[0].accountId, 'example-user');
+  assert.equal(parseConsoleUser('<dictionary> {\n  GID : 20\n  Name : example-user\n  UID : 501\n}\n'), 'example-user');
+  assert.equal(parseConsoleUser('<dictionary> {\n  Name : loginwindow\n}\n'), null);
+  assert.equal(parseConsoleUser('  No such key\n'), null);
+  assert.equal(await readConsoleUser(LIMITS.unlock, (cb) => cb('  Name : example-user\n')), 'example-user');
+});
+
+async function verifiedSetup(r) {
+  const out = await r.attempt();
+  assert.equal(out.result, 'verified');
+  return { reqId: 'c1', setupTxId: out.setupTxId, credentialVersion: out.credentialVersion };
+}
+
+test('setup_commit after verify ok: enrolment written atomically (no password), strikes reset, unset -> on, idempotent', async () => {
+  const r = rig();
+  const c = await verifiedSetup(r);
+  const ack = await r.run.commit(c, r.conn);
+  assert.deepEqual(ack, { t: 'unlock_result', reqId: 'c1', setupTxId: c.setupTxId, credentialVersion: c.credentialVersion, result: 'committed' });
+  const raw = fs.readFileSync(path.join(r.dir, ENROL_FILE), 'utf8');
+  assert.ok(!raw.includes(CASE.plaintext) && !raw.includes(CASE.envelope));
+  const j = JSON.parse(raw);
+  assert.equal(j.items.length, 1);
+  assert.deepEqual(Object.keys(j.items[0]).sort(), ['accountId', 'atMs', 'credentialVersion', 'deviceId', 'keyId', 'layout', 'machineId']);
+  assert.deepEqual(readEnrolment(r.dir, CASE.deviceId, CASE.machineId), { accountId: 'example-user', credentialVersion: c.credentialVersion, layout: US });
+  assert.equal(j.items[0].keyId, CASE.keyId);
+  assert.equal(readSwitch(r.dir), 'on', 'a successful commit moves unset to on (§ 13.7a)');
+  assert.deepEqual(await r.run.commit(c, r.conn), ack, 'repeat commit = same ack');
+  assert.equal(r.run.pendingSetup(c.setupTxId, r.conn), null, 'committed: no longer pending');
+  assert.ok(fs.readdirSync(r.dir).every((f) => !f.endsWith('.tmp')));
+});
+
+test('setup_commit late, by another device or session, other version, unknown id = setup_unknown; nothing enrolled', async () => {
+  const r = rig();
+  const c = await verifiedSetup(r);
+  for (const [m, conn] of [
+    [c, { ...r.conn, deviceId: 'example-ipad-9' }],
+    [c, { ...r.conn, sessionId: 's2' }],
+    [{ ...c, credentialVersion: c.credentialVersion + 1 }, r.conn],
+    [{ ...c, setupTxId: 'tx-none' }, r.conn],
+  ]) assert.equal((await r.run.commit(m, conn)).result, 'setup_unknown');
+  r.adv(LIMITS.unlock.commitWaitMs + 1);
+  assert.equal((await r.run.commit(c, r.conn)).result, 'setup_unknown', 'late');
+  assert.equal(fs.existsSync(path.join(r.dir, ENROL_FILE)), false);
+  assert.equal(readSwitch(r.dir), 'unset');
+  assert.equal((await r.run.commit({ setupTxId: '', credentialVersion: 1 }, r.conn)).result, 'bad_request');
+});
+
+test('setup_commit gate (§ 13.3 setup row): control, readiness, off_by_owner, key changed', async () => {
+  for (const [k, v, want] of [['control', false, 'not_controller'], ['ready', 'route_permission_missing', 'route_permission_missing'],
+    ['switch', 'off_by_owner', 'unlock_off_on_mac'], ['keyId', 'fedcba9876543210', 'key_changed']]) {
+    const r = rig();
+    const c = await verifiedSetup(r);
+    r.state[k] = v;
+    assert.equal((await r.run.commit(c, r.conn)).result, want, k);
+    assert.equal(fs.existsSync(path.join(r.dir, ENROL_FILE)), false, k);
+  }
+});
+
+test('unlock after commit passes the enrolment gate (real enrolment file) and carries the committed version + layout', async () => {
+  const r = rig();
+  const c = await verifiedSetup(r);
+  assert.equal((await r.run.commit(c, r.conn)).result, 'committed');
+  const { createUnlock } = require('../lib/unlock');
+  let t = 2_000_000; const frames = [];
+  const run2 = createUnlockRun({ stateDir: r.dir, unlock: createUnlock({ now: () => t, randomBytes: (n) => Buffer.alloc(n, 7), keyId: () => CASE.keyId }),
+    now: () => t, log: () => {}, helper: { open: async (f) => { frames.push(f); return { result: 'ok', verified: true }; } },
+    lockProbe: async () => ({ locked: true }), enrolment: (d, m) => readEnrolment(r.dir, d, m),
+    readiness: async () => ({ ready: true }) });
+  const ch = run2.begin({ op: 'unlock', reqId: 'u1' }, r.conn);
+  assert.equal(ch.result, undefined, 'begin passes the enrolment gate: ' + ch.result);
+  assert.equal(ch.credentialVersion, c.credentialVersion);
+  const other = run2.begin({ op: 'unlock', reqId: 'u2' }, { ...r.conn, deviceId: 'example-ipad-9' });
+  assert.equal(other.result, 'not_enrolled', 'another device is not enrolled by this commit');
 });

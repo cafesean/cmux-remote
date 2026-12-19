@@ -3564,11 +3564,19 @@ function dispatchCmux(req, res, u) {
   // p58 U6: unlock relay. The server gates and accounts; this only hands the sealed frame to the helper (never logged)
   // and answers its one result. Fresh lock probe bypasses SCREEN_LOCK_CACHE_MS.
   if (req.method === 'GET' && p === '/cmux/screen/unlock/lock') return macScreen.lockState({ fresh: true }).then((ls) => send(res, 200, { locked: ls && typeof ls.locked === 'boolean' ? ls.locked : null }), () => send(res, 502, { error: 'screen_failed' }));
+  // p58 U6e: readiness (§ 13.18-L, same source as /cmux/screen/info `unlock`) and the setup account probe (console
+  // user vs this Bridge's process user). Ids only, never a secret.
+  if (req.method === 'GET' && p === '/cmux/screen/unlock/ready') {
+    const ur = require('./lib/unlock-run');
+    return Promise.all([macScreen.info().catch(() => null), ur.consoleProbe(require('./config/limits').LIMITS.unlock)])
+      .then(([info, who]) => send(res, 200, { ...ur.unlockReadiness(info && info.body && info.body.unlock), ...who }),
+        () => send(res, 200, { ready: false, reason: 'helper_unavailable' }));
+  }
   if (req.method === 'POST' && p === '/cmux/screen/unlock/open') {
     if (!macScreen.flags.control) return send(res, 403, { error: 'screen_disabled', flag: 'SCREEN_CONTROL' });
     return cmuxReadBody(req, (b) => {
       if (!b) return send(res, 400, { error: 'bad_json' });
-      screenStream.unlockOpen(b).then((r) => send(res, 200, r), () => send(res, 200, { result: 'helper_crashed', verified: true }));
+      screenStream.unlockOpen(b).then((r) => send(res, 200, r), () => send(res, 200, { result: 'helper_crashed', bridgeSide: true }));
     }, require('./config/limits').LIMITS.unlock.messageMaxBytes);
   }
   if (req.method === 'POST' && p === '/cmux/screen/unlock/cancel') {

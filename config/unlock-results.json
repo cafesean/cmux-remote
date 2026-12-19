@@ -33,8 +33,9 @@
     {"code": "helper_unavailable", "src": "F29"},
     {"code": "busy", "src": "F30"},
     {"code": "not_enrolled", "src": "F31"},
-    {"code": "release_off", "src": "F32"},
     {"code": "running", "src": "F33"},
-    {"code": "layout_unsupported", "src": "F34"}
+    {"code": "layout_unsupported", "src": "F34"},
+    {"code": "committed", "src": "13.18-D"},
+    {"code": "setup_unknown", "src": "F35 13.18-D"}
   ]
 }
