@@ -49,7 +49,7 @@ test('fitWant: device pref on + points + serial only; query round trip; no want 
 });
 
 test('Q3: the Bridge fit object carries the LIMITS rows, from config/limits.js only', async () => {
-  const w = F.createFitWatchdog({ journalPath: '/state/rd2-journal.json', lookup: () => ({ bin: '/x' }),
+  const w = F.createFitWatchdog({ journalPath: '/state/rd2-journal.json', mkdir: () => {}, lookup: () => ({ bin: '/x' }),
     execFile: (b, a, o, cb) => cb(null, '{"fit":"available"}') });
   const want = { ptsW: 1194, ptsH: 834, scale: 2, serial: 7 };
   assert.strictEqual(w.finish(want), null, 'gate not probed');
