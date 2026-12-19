@@ -245,3 +245,26 @@ test('HMX-216 DP-LOG: refusals counted per door open, one count-only line per re
   assert.deepEqual(w.door.stats().refused, {}, 'counts reset for the next door open');
   w.done();
 });
+
+test('HMX-216 DP-LOG: admitted counted per scope, one count-only line per scope at close (no address, ticket or pin)', async () => {
+  const lines = [];
+  const w = await world({ log: (m) => lines.push(m) });
+  const r1 = w.mint('rd'); const r2 = w.mint('rd'); const s1 = w.mint('sessions'); w.mint('rd');   // one unspent keeps it open
+  assert.equal(await w.door.open(), true);
+  const port = w.door.port();
+  const a = await dial(port, rdHead(r1.ticket));
+  const b = await dial(port, rdHead(r2.ticket));
+  const c = await dial(port, `GET /api/sessions?machine=m1&scope=sessions HTTP/1.1\r\nhost: door.example.test\r\n${TICKET_HEADER}: ${s1.ticket}\r\n\r\n`);
+  for (const x of [a, b, c]) assert.match(x.text(), /200 OK/);
+  { const r = await dial(port, rdHead('not-a-ticket-example')); await r.closed; }
+  assert.deepEqual(w.door.stats().admitted, { rd: 2, sessions: 1 });
+  assert.equal(lines.filter((l) => l.startsWith('lan-door: admitted')).length, 0, 'nothing logged while open');
+  w.door.close();
+  const adm = lines.filter((l) => l.startsWith('lan-door: admitted') || l.startsWith('lan-door: refused'));
+  assert.deepEqual(adm, ['lan-door: admitted scope=rd n=2', 'lan-door: admitted scope=sessions n=1', 'lan-door: refused reason=bad_ticket n=1']);
+  for (const l of adm) assert.doesNotMatch(l, /127\.0\.0\.1|ticket-example|door\.example|dev1|owner-example|[A-Za-z0-9_-]{20,}/);
+  for (const t of [r1, r2, s1]) for (const l of adm) assert.ok(!l.includes(t.ticket));
+  assert.deepEqual(w.door.stats().admitted, {}, 'counts reset for the next door open');
+  for (const x of [a, b, c]) x.c.destroy();
+  w.done();
+});
