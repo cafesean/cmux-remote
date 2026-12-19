@@ -21,7 +21,6 @@
     {"code": "too_short", "src": "F12"},
     {"code": "bridge_too_old", "src": "F14"},
     {"code": "challenge_invalid", "src": "F15"},
-    {"code": "display_off", "src": "F16"},
     {"code": "wrong_user", "src": "F17"},
     {"code": "bad_request", "src": "F18"},
     {"code": "verify_unavailable", "src": "F20"},

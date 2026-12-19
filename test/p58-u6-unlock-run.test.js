@@ -196,7 +196,7 @@ test('unlock_cancel from the same session; unknown op answered unknown_op', asyn
   assert.equal(r.run.cancel({ opId: 'op1' }, r.conn).result, 'cancelled');
   release({ result: 'cancelled', verified: false });
   await p;
-  assert.equal(r.run.status({ opId: 'op1' }).result, 'cancelled', 'F27 unlock_status reconciles the final result');
+  assert.equal(r.run.status({ opId: 'op1' }, r.conn).result, 'cancelled', 'F27 unlock_status reconciles the final result');
 });
 
 test('helper silent past helperResultMs = unknown, refunded (no helper word that OpenDirectory was reached), never a strike', async () => {
@@ -223,7 +223,7 @@ test('U6e charging: only answers that reached OpenDirectory are charged, each cl
     assert.equal(r.run.attempts('example-mac-1').tries, 0, res + ' refunded');
   }
   // Either side of the verify call: charged only on the helper's own verified:true.
-  for (const res of ['target_changed', 'unknown', 'cancelled', 'too_late', 'wake_failed', 'display_off', 'wrong_user']) {
+  for (const res of ['target_changed', 'unknown', 'cancelled', 'too_late', 'wake_failed', 'wrong_user']) {
     for (const v of [true, false, undefined]) {
       const r = rig({ helper: () => ({ result: res, verified: v }) });
       assert.equal((await r.attempt()).result, res);

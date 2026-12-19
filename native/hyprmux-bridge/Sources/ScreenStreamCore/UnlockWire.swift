@@ -108,7 +108,7 @@ public enum UnlockResults {
   public static let all: Set<String> = [
     "ok", "verified", "rejected", "restricted", "target_changed", "cancelled", "too_late", "mismatch", "unknown_op",
     "not_locked", "wake_failed", "field_not_ready", "unknown", "not_controller", "unlock_off_on_mac", "bad_chars",
-    "too_short", "bridge_too_old", "challenge_invalid", "display_off", "wrong_user", "bad_request", "verify_unavailable",
+    "too_short", "bridge_too_old", "challenge_invalid", "wrong_user", "bad_request", "verify_unavailable",
     "helper_crashed", "unsupported_mac_os", "rate_limited", "route_permission_missing", "key_changed",
     "helper_unavailable", "busy", "not_enrolled", "running", "layout_unsupported", "committed", "setup_unknown", "revoked",
   ]
@@ -133,6 +133,12 @@ public enum UnlockTargetCheck {
   public static func secureInputOn(consoleUsers: [[String: Any]]?) -> Bool? {
     guard let us = consoleUsers else { return nil }
     return us.contains { (($0["kCGSSessionSecureInputPID"] as? NSNumber)?.intValue ?? 0) > 0 }
+  }
+  /// F17: the console user from the IORegistry root `IOConsoleUsers` (the entry with kCGSSessionOnConsoleKey true).
+  /// nil = unreadable or nobody on the console.
+  public static func consoleUser(consoleUsers: [[String: Any]]?) -> String? {
+    guard let us = consoleUsers else { return nil }
+    return us.first { flag($0["kCGSSessionOnConsoleKey"]) == true }?["kCGSSessionUserNameKey"] as? String
   }
   /// nil = unreadable. A readable dictionary without the key = unlocked (macOS sets it only while locked).
   public static func locked(session: [String: Any]?) -> Bool? {

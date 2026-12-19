@@ -128,7 +128,8 @@ test('outer size limits: oversize envelope and message refused before use', () =
 test('public record: only keyId + public key are read for the pairing answer', () => {
   const d = fs.mkdtempSync(path.join(os.tmpdir(), 'p58u5-'));
   assert.equal(readPublicRecord(d), null);
-  fs.writeFileSync(path.join(d, 'unlock-key.pub.json'), JSON.stringify({ v: 1, keyId: KID, publicKey: 'example', extra: 1 }));
-  assert.deepEqual(readPublicRecord(d), { v: 1, keyId: KID, publicKey: 'example' });
+  const PUB = Buffer.alloc(32, 7).toString('base64');   // made-up 32-byte key, standard base64
+  fs.writeFileSync(path.join(d, 'unlock-key.pub.json'), JSON.stringify({ v: 1, keyId: KID, publicKey: PUB, extra: 1 }));
+  assert.deepEqual(readPublicRecord(d), { v: 1, keyId: KID, publicKey: PUB });
   fs.rmSync(d, { recursive: true, force: true });
 });

@@ -22,6 +22,8 @@ final class UnlockRunTests: XCTestCase {
     var secureSeq: [Bool] = [true]    // fieldReady() answers (ruling 6), last one repeats
     var fieldCalls = 0
     func fieldReady() -> Bool { let i = min(fieldCalls, secureSeq.count - 1); fieldCalls += 1; return secureSeq[i] }
+    var console: String? = nil        // consoleUser() (F17); nil = unreadable
+    func consoleUser() -> String? { console }
   }
   final class Poster: UnlockKeyPoster {
     var keys: [(UInt16, Bool)] = []
@@ -120,10 +122,17 @@ final class UnlockRunTests: XCTestCase {
   }
 
   func testWrongUserIsTargetFailure() {
+    // console user unreadable: a failed target check is field_not_ready
     let (r, _, _, p) = make()
     var b = pw("example1")
     XCTAssertEqual(r.run(user: "someone-else", password: &b).result, "field_not_ready")
     XCTAssertEqual(p.keys.count, 0)
+    // U9b F17: another user on the console = wrong_user, before OpenDirectory (not charged)
+    let (r2, v2, t2, p2) = make()
+    t2.console = "example-user"
+    var b2 = pw("example1")
+    let o = r2.run(user: "someone-else", password: &b2)
+    XCTAssertEqual(o.result, "wrong_user"); XCTAssertFalse(o.verified); XCTAssertEqual(v2.calls, 0); XCTAssertEqual(p2.keys.count, 0)
   }
 
   func testStillLockedAfterReturnIsUnknown() {

@@ -479,6 +479,7 @@ struct LiveUnlockTarget: UnlockTarget {
   func fieldReady() -> Bool {
     UnlockTargetCheck.fieldReady(secureInput: UnlockTargetCheck.secureInputOn(consoleUsers: liveConsoleUsers()), locked: locked())
   }
+  func consoleUser() -> String? { UnlockTargetCheck.consoleUser(consoleUsers: liveConsoleUsers()) }
 }
 
 /// One key = down, InputLimits.clickPauseMs, up (the Remote Desktop pause rule). Dry mode posts and logs nothing.

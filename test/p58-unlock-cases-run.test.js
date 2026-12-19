@@ -3,7 +3,7 @@
 // lib/unlock-run.js with a fake helper (pattern test/p58-u6-unlock-run.test.js). Setup side: p58-unlock-cases-setup.test.js.
 // Wire side: p58-unlock-cases-ws.test.js. Helper side: native/hyprmux-bridge/Tests/.../UnlockCasesTests.swift.
 // Asserts per row: result code (config/unlock-results.json), attempt accounting (charged / refunded / strike), nothing
-// handed to the helper where the row says nothing is typed. `todo` = the row is not met by the code yet (gap named).
+// handed to the helper where the row says nothing is typed. U9b closed every gap: no `todo` is left.
 // Example values and made-up passwords only; the envelope is the U5 app-sealed fixture.
 const { test } = require('node:test');
 const assert = require('node:assert/strict');
@@ -61,11 +61,16 @@ test('F03 locked=false (fresh probe) → not_locked, nothing typed, refunded, ke
   assert.equal(r.state.enrolled, true);
 });
 
-test('F04 wake_failed with the helper before verification → charged nothing (refunded), enrolment kept', async () => {
-  const r = rig({ helper: () => ({ result: 'wake_failed', verified: false }) });
+test('F04 wake_failed after the OpenDirectory verify → charged to the rate limit (OD reached), never a strike, enrolment kept', async () => {
+  // Lead ruling U9b 1: the helper verifies BEFORE it wakes (UnlockRunner.run), so its wake_failed says verified:true.
+  const r = rig({ helper: () => ({ result: 'wake_failed', verified: true, charsPosted: 0, returnPosted: false }) });
   const out = await r.attempt();
   assert.equal(out.result, 'wake_failed'); assert.equal(out.removed, undefined);
-  assert.equal(r.tries(), 0); assert.deepEqual(r.strikes(), {});
+  assert.equal(r.tries(), 1, 'charged'); assert.deepEqual(r.strikes(), {}, 'never a strike');
+  assert.equal(r.removed.length, 0); assert.equal(r.state.enrolled, true);
+  // a helper that stopped before OD (verified false) is refunded
+  const r2 = rig({ helper: () => ({ result: 'wake_failed', verified: false }) });
+  assert.equal((await r2.attempt()).result, 'wake_failed'); assert.equal(r2.tries(), 0);
 });
 
 test('F05 field_not_ready → refunded even when the helper had already verified (ruling 6), never a strike', async () => {
@@ -174,20 +179,14 @@ test('F15 envelope expired or replayed → challenge_invalid, refused before ver
   assert.equal(r.frames.length, frames, 'helper never called'); assert.equal(r.tries(), tries); assert.equal(r.state.enrolled, true);
 });
 
-test('F16 display_off from the helper (lid closed): passed through, refunded unless OD reached, kept', async () => {
-  const r = rig({ helper: () => ({ result: 'display_off', verified: false }) });
+test('F16 lid closed / display dark: no display_off code; the dark display ends as wake_failed (charged when OD reached, never a strike), kept', async () => {
+  assert.ok(!CODES.has('display_off'), 'display_off dropped from the union (U9b)');
+  const r = rig({ helper: () => ({ result: 'wake_failed', verified: true }) });
   const out = await r.attempt();
-  assert.equal(out.result, 'display_off'); assert.equal(r.tries(), 0); assert.deepEqual(r.strikes(), {});
-});
-
-test('F16 helper emits display_off (U1 check, VM)', { todo: 'gap: no Swift code path answers display_off (only the UnlockResults list); a Mac with the display off ends as wake_failed / field_not_ready' }, () => {
-  const dir = path.join(__dirname, '..', 'native', 'hyprmux-bridge', 'Sources');
-  const hits = [];
-  (function walk(d) { for (const e of fs.readdirSync(d, { withFileTypes: true })) {
-    const p = path.join(d, e.name);
-    if (e.isDirectory()) walk(p); else if (e.name.endsWith('.swift')) { const s = fs.readFileSync(p, 'utf8'); if (/result\s*=\s*"display_off"|fail\("display_off"\)|refused\("display_off"\)/.test(s)) hits.push(p); }
-  } })(dir);
-  assert.ok(hits.length > 0, 'a helper path that answers display_off');
+  assert.equal(out.result, 'wake_failed'); assert.equal(r.tries(), 1); assert.deepEqual(r.strikes(), {}); assert.equal(r.state.enrolled, true);
+  // an old helper still answering display_off is outside the union: unknown, refunded
+  const old = rig({ helper: () => ({ result: 'display_off', verified: false }) });
+  assert.equal((await old.attempt()).result, 'unknown'); assert.equal(old.tries(), 0);
 });
 
 test('F17 other user at the window (helper wrong_user): refunded, kept', async () => {
@@ -196,9 +195,12 @@ test('F17 other user at the window (helper wrong_user): refunded, kept', async (
   assert.equal(out.result, 'wrong_user'); assert.equal(r.tries(), 0); assert.deepEqual(r.strikes(), {});
 });
 
-test('F17 unlock-time wrong user: helper answers wrong_user, not field_not_ready', { todo: 'gap: UnlockRunner maps a console user != enrolled account to field_not_ready (UnlockRunTests.testWrongUserIsTargetFailure); wrong_user comes only from the Bridge setup path' }, () => {
-  const src = fs.readFileSync(path.join(__dirname, '..', 'native', 'hyprmux-bridge', 'Sources', 'ScreenStreamCore', 'UnlockRun.swift'), 'utf8');
-  assert.match(src, /"wrong_user"/);
+test('F17 unlock-time wrong user after OD (helper wrong_user, verified:true): charged to the rate limit, never a strike, kept', async () => {
+  // Helper side: UnlockCasesTests.testF17_otherUserAtTheWindow (wrong_user before OD = verified false; after = true).
+  const r = rig({ helper: () => ({ result: 'wrong_user', verified: true, charsPosted: 0, returnPosted: false }) });
+  const out = await r.attempt();
+  assert.equal(out.result, 'wrong_user'); assert.equal(r.tries(), 1, 'charged'); assert.deepEqual(r.strikes(), {}, 'never a strike');
+  assert.equal(r.removed.length, 0); assert.equal(r.state.enrolled, true);
 });
 
 test('F18 malformed request: missing/oversize opId, non-integer version, bad envelope → bad_request, refunded, nothing typed', async () => {
@@ -231,6 +233,30 @@ test('F21 helper crash mid-burst → helper_crashed, charged once (fail safe), k
     assert.equal(out.result, 'helper_crashed'); assert.equal(r.tries(), 1, 'charged once'); assert.deepEqual(r.strikes(), {});
     assert.equal(r.removed.length, 0); assert.equal(r.run.busy(MAC), false, 'op slot released');
   }
+});
+
+test('F21 helper dies mid-op: the Bridge resolves helper_crashed AND releases modifiers itself (lib/screen-stream.js unlockHelperGone → blockAndRelease)', async () => {
+  const { EventEmitter } = require('events');
+  const S = require('../lib/screen-stream');
+  let proc = null, opened = 0, released = 0;
+  const spawn = () => {
+    const p = new EventEmitter(); p.stdout = new EventEmitter(); p.stderr = new EventEmitter(); p.kill = () => {};
+    let buf = '';
+    p.stdin = { destroyed: false, on() {}, write(s) { buf += s; let i; while ((i = buf.indexOf('\n')) >= 0) { const j = JSON.parse(buf.slice(0, i)); buf = buf.slice(i + 1); if (j.op === 'unlock_open') opened++; } return true; } };
+    proc = p; return p;
+  };
+  const ss = S.createScreenStream({ spawn, lookup: () => ({ bin: '/example/hm-screen-stream' }), flags: { view: true, control: true },
+    log: () => {}, stopAfterMs: 50, jxaRelease: async () => { released++; return 'ok'; } });
+  ss.attach(1, 1, { write: () => {} });
+  const pending = ss.unlockOpen({ opId: 'op-f21', envelope: CASE.envelope, machineId: MAC, deviceId: 'example-ipad-1' });
+  await tick();
+  assert.equal(opened, 1, 'unlock_open reached the helper'); assert.equal(ss.held.empty(), true, 'nothing in the Bridge input tracker');
+  proc.emit('exit', null, 'SIGSEGV');                     // helper crashes mid-burst
+  assert.deepEqual(await pending, { result: 'helper_crashed', bridgeSide: true });
+  await sleep(20);
+  assert.ok(released >= 1, 'Bridge released modifiers (JXA) although its own held set was empty');
+  assert.equal(ss.unlockPending(), 0);
+  ss.stopAll();
 });
 
 test('F23 unsupported macOS (13, or no passing U1 row) → unsupported_mac_os, nothing typed, no try', async () => {
@@ -277,7 +303,7 @@ test('F26 control stale during biometry (Bridge part): control lost between begi
   refused(r, out, 'not_controller');
 });
 
-test('F27 transport lost after typing → charged; unlock_status {opId} reconciles the final result for a new session', async () => {
+test('F27 transport lost after typing → charged; unlock_status {opId} reconciles the final result for a new session of the same device only', async () => {
   let release;
   const r = rig({ helper: () => new Promise((res) => { release = res; }) });
   const p = r.attempt(); await tick(); await tick();
@@ -287,6 +313,17 @@ test('F27 transport lost after typing → charged; unlock_status {opId} reconcil
   assert.equal(r.tries(), 1, 'charged');
   const back = r.run.status({ opId: 'op1' }, { ...r.conn, sessionId: 's2' });   // reconnect: new session
   assert.equal(back.result, 'unknown'); assert.equal(back.opId, 'op1');
+  // U9b: another device (identity from its connection) gets the unknown-op answer, final or running
+  const other = { ...r.conn, deviceId: 'example-ipad-2', sessionId: 's3' };
+  assert.deepEqual(r.run.status({ opId: 'op1' }, other), { t: 'unlock_result', opId: 'op1', result: 'unknown_op' });
+  assert.equal(r.run.status({ opId: 'op1' }).result, 'unknown_op', 'no connection identity = unknown op');
+  let rel2;
+  const r2 = rig({ helper: () => new Promise((res) => { rel2 = res; }) });
+  const p2 = r2.attempt(); await tick(); await tick();
+  assert.equal(r2.run.status({ opId: 'op1' }, r2.conn).result, 'running');
+  assert.equal(r2.run.status({ opId: 'op1' }, { ...r2.conn, deviceId: 'example-ipad-2' }).result, 'unknown_op', 'running op hidden from other devices');
+  assert.equal(r2.run.status({ opId: 'op-other' }, r2.conn).result, 'unknown_op', 'another op id is not "running"');
+  rel2({ result: 'ok', verified: true }); await p2;
 });
 
 test('F28 unlock key gone / keyId not the one sealed to / envelope does not open → key_changed, refused before verification, refunded, kept', async () => {
@@ -342,12 +379,12 @@ test('F31 this iPad is not enrolled for this Mac (or the enrolment has no layout
 test('F33 unlock_status while the op is still running → running; then the final result; unknown_op when idle', async () => {
   let release;
   const r = rig({ helper: () => new Promise((res) => { release = res; }) });
-  assert.equal(r.run.status({ opId: 'op1' }).result, 'unknown_op', 'idle');
+  assert.equal(r.run.status({ opId: 'op1' }, r.conn).result, 'unknown_op', 'idle');
   const p = r.attempt(); await tick(); await tick();
-  assert.equal(r.run.status({ opId: 'op1' }).result, 'running');
+  assert.equal(r.run.status({ opId: 'op1' }, r.conn).result, 'running');
   assert.equal(r.tries(), 1, 'status never charges'); assert.equal(r.frames.length, 1);
   release({ result: 'ok', verified: true });
   await p;
-  assert.equal(r.run.status({ opId: 'op1' }).result, 'ok');
-  assert.equal(r.run.status({ opId: 'nope' }).result, 'unknown_op');
+  assert.equal(r.run.status({ opId: 'op1' }, r.conn).result, 'ok');
+  assert.equal(r.run.status({ opId: 'nope' }, r.conn).result, 'unknown_op');
 });

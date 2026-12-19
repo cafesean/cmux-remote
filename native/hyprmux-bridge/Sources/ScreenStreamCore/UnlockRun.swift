@@ -61,6 +61,12 @@ public protocol UnlockTarget {
   /// (UnlockTargetCheck.fieldReady). Every failed U1 cycle had secure input off before typing (keys took the unicode
   /// path and never reached the field); every unlock had it on.
   func fieldReady() -> Bool
+  /// F17 (U9b): the user name on the console now (IOConsoleUsers entry with kCGSSessionOnConsoleKey); nil = unreadable
+  /// or nobody. Only used to NAME a failed target check (wrong_user vs field_not_ready); it never passes one.
+  func consoleUser() -> String?
+}
+public extension UnlockTarget {
+  func consoleUser() -> String? { nil }
 }
 public protocol UnlockKeyPoster {
   func wake() -> Bool
@@ -115,6 +121,8 @@ public final class UnlockRunner {
     if let bad = UnlockPlan.validate(password) { out.result = bad; return out }
     if isCancelled { out.result = "cancelled"; return out }
     guard target.locked() == true else { out.result = "not_locked"; return out }
+    // F17: another user on the console = wrong_user before OpenDirectory (not charged).
+    if otherUser(user) { out.result = "wrong_user"; return out }
     out.verified = true
     switch verifier.verify(user: user, password: password) {
     case .ok: break
@@ -133,7 +141,8 @@ public final class UnlockRunner {
       if isCancelled { poster.releaseModifiers(); out.result = "cancelled"; return out }
       guard poster.wake() else { poster.releaseModifiers(); out.result = "wake_failed"; return out }
       tries += 1
-      guard target.ready(user: user) else { poster.releaseModifiers(); out.result = "field_not_ready"; return out }
+      // F17: the user switched after OpenDirectory = wrong_user (charged: OD reached; never a strike).
+      guard target.ready(user: user) else { poster.releaseModifiers(); out.result = otherUser(user) ? "wrong_user" : "field_not_ready"; return out }
       poster.clearField()
       if target.fieldReady() { break }
       if tries >= timing.rewakeMax { poster.releaseModifiers(); out.result = "field_not_ready"; return out }
@@ -160,6 +169,11 @@ public final class UnlockRunner {
     out.returnPosted = true
     if poll(timing.resultWaitMs) || poll(timing.reconcileMs) { out.result = "ok" } else { out.result = "unknown" }
     return out
+  }
+
+  private func otherUser(_ user: String) -> Bool {
+    guard let cu = target.consoleUser(), !cu.isEmpty else { return false }
+    return cu != user
   }
 
   /// Cancel after typing started: release modifiers, then empty the field ONLY when the § 13.2 check still passes
