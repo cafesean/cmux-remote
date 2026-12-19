@@ -134,6 +134,19 @@ const LIMITS = Object.freeze({
     // LIMITS.md row: congestedResHoldMs.
     congestedResHoldMs: 15000,
   }),
+  screenUdp: Object.freeze({
+    // p57 RD-3: video over UDP with FEC on the direct path (lib/screen-fec.js). Datagram layout and the
+    // Reed-Solomon code are in that file's header; the app's decoder must match it byte for byte.
+    shardBytes: 1152,             // video bytes per datagram; 16 header + 1152 + AEAD 28 = 1196 <= 1200 (Tailscale MTU 1280)
+    groupData: 10,                // k: data shards per FEC group
+    groupParity: 2,               // m: parity shards per group (any m of k+m lost in a group recover; 20% overhead)
+    groupParityKey: 3,            // m for keyframes (a lost keyframe costs a full IDR resend)
+    maxGroupData: 64,             // receiver refuses k above this
+    maxGroupParity: 16,           // receiver refuses m above this
+    maxFrameBytes: 4 * 1024 * 1024, // = helper MAX_PACKET; larger frameLen -> datagram dropped
+    frameTimeoutMs: 250,          // an incomplete frame older than this is lost (caller acks it + asks a keyframe)
+    maxFramesInFlight: 8,         // frames held for reassembly / ordering; older ones are declared lost
+  }),
   heapSnapshot: Object.freeze({
     // HMX28-02: SIGUSR2 writes one heap snapshot (heap-<time>.heapsnapshot) into the Bridge logs dir. With this many
     // heap files already there the signal is refused (`heap-snapshot skipped reason=limit`): no disk fill. Delete
