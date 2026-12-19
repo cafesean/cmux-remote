@@ -73,12 +73,49 @@ const planPolicy = process.env.HMX_PLAN_STATE_DIR
   ? planPolicyLib.createPolicy({ stateDir: process.env.HMX_PLAN_STATE_DIR,
     hub: planPolicyLib.createHubClient({ base: process.env.HMX_HUB_URL || 'https://hub.appmatic.io' }) })
   : null;
+// p57 RD1 R4: Tailscale entries in a paired device's record whenever the direct path is on (HMX_LAN_DIRECT=1 on a
+// Bridge Mac, SERVER_TOKEN set) and Tailscale is logged in. No port: the door opens on demand and its port arrives
+// only in the lan-ticket mint reply. Off = no entry and no exec. HMX_TAILSCALE_BIN replaces the CLI lookup (tests).
+const tailscaleReachLib = require('./lib/tailscale-reach');
+const tailscaleReach = tailscaleReachLib.createTailscaleReach({
+  enabled: () => process.env.HMX_LAN_DIRECT === '1' && !!process.env.HMX_PLAN_STATE_DIR && !!SERVER_TOKEN,
+  exec: (o) => tailscaleReachLib.defaultExec({ ...o, ...(process.env.HMX_TAILSCALE_BIN ? { bins: [process.env.HMX_TAILSCALE_BIN] } : {}) }) });
+tailscaleReach.prime();
 const pairing = require('./lib/pairing').createPairing({ serverToken: SERVER_TOKEN, publicUrl: process.env.PUBLIC_URL || '', policy: planPolicy,
+  direct: () => tailscaleReach.entries(),
   confirm: String(process.env.PAIR_LOCAL || '').toLowerCase() === 'off' ? confirmDialog.disabledConfirm : confirmDialog.createConfirm(),
   localMachine: () => { const m = MACHINES.find((x) => x.socketPath || loopbackHttp(x.baseUrl)); return m ? m.id : null; },
   // D296: an opaque id of this Mac for /api/pair/hello (sha256 of the hostname; the hostname itself is not sent).
   localMac: () => require('crypto').createHash('sha256').update('hyprmux-mac:' + require('os').hostname()).digest('hex').slice(0, 16) });
 const { parseUnixBaseUrl, unixFetch, streamRequest: nodeStreamTo } = require('./lib/unix-fetch');
+// f1b-L1/L2 (p57 RD1): the direct listener's cert (Bridge state dir, 0600) and its single-use tickets, minted over
+// the tunnel for a device key only. On only with HMX_LAN_DIRECT=1 on a Bridge Mac; off removes the key, so the next
+// enable makes a new one. The door itself (f1b-L3, lib/lan-door.js) opens on a mint and closes when idle.
+const LAN_STATE_DIR = process.env.HMX_PLAN_STATE_DIR || '';
+const LAN_DIRECT = process.env.HMX_LAN_DIRECT === '1' && !!LAN_STATE_DIR;
+const lanCert = LAN_STATE_DIR ? require('./lib/lan-cert').createLanCert({ dir: LAN_STATE_DIR }) : null;
+if (lanCert && !LAN_DIRECT) lanCert.disable();
+const lanTickets = require('./lib/lan-ticket').createLanTickets({ bootId: require('crypto').randomBytes(8).toString('hex'),
+  byId: (id) => pairing.byId(id), owner: () => (planPolicy ? planPolicy.owner() : { ownerSub: null, ownerEpoch: 0 }) });
+// f1b-L3: the direct door. Redeem -> { kind: 'device', dev } -> the same plan policy (failClosed) and the same
+// handlers as the tunnel path for the ticket's scope; each admitted connection is a tracked plan session, so a
+// revoke, pause or downgrade closes it. It dials the server's own inner loopback listener; a server with none
+// (a Unix-socket listener) has no direct path (the door answers 503).
+const lanDoorLib = require('./lib/lan-door');
+const LAN_POLICY_PATH = { rd: '/api/cmux/screen/ws', sessions: '/api/sessions' };
+const lanDoor = LAN_DIRECT && planPolicy && lanCert ? lanDoorLib.createLanDoor({
+  enabled: () => LAN_DIRECT, serverToken: () => SERVER_TOKEN, cert: lanCert, tickets: lanTickets,
+  authorize: (cred, rec) => planPolicy.authorize({ headers: {}, socket: {} }, new URL('http://x' + LAN_POLICY_PATH[rec.scope]), { op: 'api', method: 'GET',
+    path: LAN_POLICY_PATH[rec.scope], cred, local: false, machineId: rec.machine, machineIds: machineOrder(), keys: pairing.list(), failClosed: true }),
+  track: ({ cred, rec, close }) => planPolicy.track({ cred, machineId: rec.machine, local: false, keys: () => pairing.list(),
+    currentDev: () => pairing.byId(cred.dev.id),
+    credOk: () => !!pairing.byId(cred.dev.id) && pairing.byId(cred.dev.id).keyHash === cred.dev.keyHash, close }),
+  target: (scope) => lanInnerTarget(scope),
+  // Tests only: HMX_LAN_DOOR_LOOPBACK=1 binds the door on 127.0.0.1 alone (never wider) so a boot test can reach it.
+  bindHosts: process.env.HMX_LAN_DOOR_LOOPBACK === '1' ? ['127.0.0.1'] : undefined,
+  log: (m) => console.log(`${new Date().toISOString()} ${m}`) }) : null;
+// The door's session a request arrived on, or null. Its credential is the redeemed device's CURRENT record.
+const lanSession = (req) => (lanDoor ? lanDoor.sessionFor(req) : null);
 // Under Bun the node:http client reads a body ahead without bound, so the download relay dials a raw
 // socket there (lib/raw-get.js) to keep the client's backpressure; under Node it keeps http.request.
 const streamTo = typeof Bun !== 'undefined' ? require('./lib/raw-get').rawGet : nodeStreamTo;
@@ -424,6 +461,11 @@ const sendQueue = sendQueueLib.createSendQueue({
   },
 });
 
+const lanRoutes = require('./lib/lan-routes').createLanRoutes({ enabled: () => LAN_DIRECT, serverToken: () => SERVER_TOKEN,
+  planCred: (req, u) => planCred(req, u), policy: planPolicy, pairing, findMachine, ensureMachine, machineOrder: () => machineOrder(),
+  cert: lanCert || { spki: () => null }, tickets: lanTickets, door: lanDoor, sendJson: (res, c, obj) => sendJson(res, c, obj),
+  log: (m) => console.log(`${new Date().toISOString()} ${m}`) });
+
 const readBody = require('./lib/read-body').createReadBody({ ensureMachine, sendJson,
   checkMachine: async (mid) => { if (!planPolicy) return null; const m = findMachine(mid); return m && !planAllowed(m) ? machinesRefusal() : null; } });
 
@@ -544,6 +586,11 @@ async function relayDownload(req, res, u) {
 
 // p42: which credential authenticated (sync), for the plan policy. Mirrors authed().
 function planCred(req, u) {
+  const ds = lanSession(req);
+  if (ds) {   // f1b-L3: a door request is only its redeemed device; nothing it presents in headers counts
+    const dev = pairing.byId(ds.cred.dev.id);
+    return dev && dev.keyHash === ds.cred.dev.keyHash ? { kind: 'device', dev } : { kind: 'none' };
+  }
   const h = req.headers['authorization'] || '';
   const slots = [h.startsWith('Bearer ') ? h.slice(7) : '', req.headers['x-app-token'] || '', u.searchParams.get('token') || ''];
   if (SERVER_TOKEN && slots.some((c) => c && safeEqual(c, SERVER_TOKEN))) return { kind: 'server' };
@@ -553,6 +600,8 @@ function planCred(req, u) {
 
 // Client -> server auth. If SERVER_TOKEN is empty, the UI is open (only safe on a trusted LAN).
 function authed(req, u) {
+  const ds = lanSession(req);
+  if (ds) return !!SERVER_TOKEN && lanDoorLib.pathAllowed(ds.scope, u.pathname) && planCred(req, u).kind === 'device';
   if (!SERVER_TOKEN) return true;
   const h = req.headers['authorization'] || '';
   const bearer = h.startsWith('Bearer ') ? h.slice(7) : '';
@@ -710,6 +759,8 @@ async function handleApi(req, res, u) {
   // p41 pairing: each route has its own rule (start: SERVER_TOKEN or local-only; claim: the one-time
   // code is the credential), so it is dispatched before the SERVER_TOKEN gate and checks for itself.
   if (p.startsWith('/api/pair/')) return pairing.handle(req, res, u);
+  // f1b-L2: the direct-path mint + pin-fail report check their own credential (device key only, never authed()).
+  if (lanRoutes.handles(p)) return lanRoutes.handle(req, res, u);
   // p54 V-4: an Assistant read key is handled on its own path (never falls through to authed()).
   if (p === '/api/assistant/host') return handleAssistantHost(req, res);
   if (p.startsWith('/api/') && assistantHost.presentsAssistantKey(req, u)) return handleAssistantKey(req, res, u);
@@ -1473,6 +1524,13 @@ async function handleApi(req, res, u) {
 
 if (planPolicy) planPolicy.startPoll({ machineIds: () => machineOrder() });
 const httpServer = http.createServer((req, res) => {
+  // f1b-L3: a request that came through the direct door reaches only its ticket scope's paths, and is never local.
+  const lanS = lanSession(req);
+  if (lanS) {
+    req.headers.host = 'lan-door.invalid';
+    let lp = ''; try { lp = new URL(req.url, 'http://x').pathname; } catch (_) { lp = ''; }
+    if (!lanDoorLib.pathAllowed(lanS.scope, lp)) return sendJson(res, 404, { error: 'not_found' });
+  }
   if (req.url === '/healthz') return graceful.health(res);
   // p42 HMXB-003: unauthenticated Bridge version for the app's update check; no other fields.
   if (req.method === 'GET' && req.url === '/api/version') return sendJson(res, 200, { bridge: PKG_VERSION, protocol: 1, minClient: null });
@@ -1582,7 +1640,17 @@ const FRONT = frontDoor.isBun();
 // Under Node, node:http owns upgrades. Under Bun the front door routes a first-head screen upgrade to its own
 // Bun.serve socket and its node-side 'upgrade' listener answers every later one 404; a second listener here
 // would write to the same socket.
-if (!FRONT) httpServer.on('upgrade', (req, socket, head) => screenWs.handleUpgrade(req, socket, head));
+if (!FRONT) httpServer.on('upgrade', (req, socket, head) => { if (lanSession(req)) req.headers.host = 'lan-door.invalid'; screenWs.handleUpgrade(req, socket, head); });
+// f1b-L3: where the door hands an admitted connection: the screen socket listener for 'rd', node:http for
+// 'sessions' (one listener under Node). Loopback TCP only; none = no direct path.
+function lanInnerTarget(scope) {
+  if (FRONT) {
+    const port = front ? (scope === 'rd' ? front.wsPort : front.innerPort) : null;
+    return port ? { host: '127.0.0.1', port } : null;
+  }
+  const a = httpServer.address();
+  return a && typeof a === 'object' && a.port ? { host: '127.0.0.1', port: a.port } : null;
+}
 let front = null;
 // The screen socket under Bun: the front door runs screenWs.gate (auth, plan, machine, display) before any 101,
 // then the Bun adapter (lib/bun-ws.js: lib/ws.js limits, hello deadline) hands the socket to screenWs.attach.
