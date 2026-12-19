@@ -7,6 +7,9 @@ public enum MenuBarStatus {
   public static let iconName = "StatusBarIconTemplate"
   public static let onlineText = "Online"
 
+  /// p57 H6: the status item title beside the logo: a warning sign while setup problems exist (no coloured dot).
+  public static func problemTitle(count: Int) -> String { count > 0 ? "⚠︎" : "" }
+
   public static func toolTip(_ status: String) -> String { "HyprMux Bridge: \(status)" }
 
   /// Anything but Online draws the logo dimmed.

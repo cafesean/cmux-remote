@@ -13,6 +13,8 @@ public enum MenuAction: Equatable, Sendable {
   case openLoginItems
   /// p56 S4: reopen the setup checklist window.
   case openSetup
+  /// p57 H6: the Setup Problems window (lines + Install / Show Steps) and the redacted diagnostics.
+  case openSetupProblems, copyDiagnostics
 }
 
 public indirect enum MenuItem: Equatable, Sendable {
@@ -52,16 +54,19 @@ public struct MenuInput: Equatable, Sendable {
   public var tasksFolderSet: Bool
   /// p56 S3: the start-at-login step; nil = not read (no line).
   public var startAtLogin: StartAtLoginStep?
+  /// p57 H6: count of health checks not ok (GET /api/health); 0 = no item.
+  public var setupProblems: Int
 
   public init(status: String, hostname: String? = nil, signInVisible: Bool = true, signedIn: Bool = false, email: String? = nil,
               plan: String? = nil, canManagePlan: Bool = false, problems: [String] = [], notice: String? = nil,
               noticeOpens: Bool = false, remoteAccessOn: Bool = false, version: String, optionHeld: Bool = false,
               permissions: PermissionStatus? = nil, tasksFolderSet: Bool = false,
-              startAtLogin: StartAtLoginStep? = nil) {
+              startAtLogin: StartAtLoginStep? = nil, setupProblems: Int = 0) {
     self.status = status; self.hostname = hostname; self.signInVisible = signInVisible; self.signedIn = signedIn
     self.email = email; self.plan = plan; self.canManagePlan = canManagePlan; self.problems = problems; self.notice = notice
     self.noticeOpens = noticeOpens; self.remoteAccessOn = remoteAccessOn; self.version = version; self.optionHeld = optionHeld
     self.permissions = permissions; self.tasksFolderSet = tasksFolderSet; self.startAtLogin = startAtLogin
+    self.setupProblems = setupProblems
   }
 }
 
@@ -98,6 +103,7 @@ public enum MenuModel {
 
   public static func items(_ i: MenuInput) -> [MenuItem] {
     var out: [MenuItem] = [.info(statusLine(i), tooltip: i.hostname ?? (i.remoteAccessOn ? nil : "Remote access is off"))]
+    if let t = SetupProblems.menuTitle(count: i.setupProblems) { out += [.separator, .action(t, .openSetupProblems), .separator] }
     let loginItems = StartAtLogin.menuItems(i.startAtLogin)
     if !loginItems.isEmpty { out += loginItems + [.separator] }
     if let p = i.permissions, !p.allGranted { out += RemoteDesktopPermissions.menuItems(p) + [.separator] }
@@ -117,6 +123,7 @@ public enum MenuModel {
     if let n = i.notice { out.append(i.noticeOpens ? .action(n, .openNotice) : .info(n)) }
     out.append(.action(connectTitle, .connectDevice))
     if signedIn { out.append(.action("Devices…", .devices)) }
+    out.append(.action(SetupProblems.copyTitle, .copyDiagnostics))
     out.append(.separator)
     out.append(.action(remoteAccessTitle, .toggleRemoteAccess, checked: i.remoteAccessOn))
     out.append(.separator)

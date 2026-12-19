@@ -18,7 +18,7 @@ final class MenuSettings23Tests: XCTestCase {
   func testMenuMatchesMockupOrder() {
     let m = MenuModel.items(MenuInput(status: "Online", signedIn: true, email: "user@example.test", plan: "pro",
                                       remoteAccessOn: true, version: "0.6.4"))
-    XCTAssertEqual(titles(m), ["(HyprMux · Online)", "user@example.test · Pro>", "Connect a Device…", "Devices…", "-",
+    XCTAssertEqual(titles(m), ["(HyprMux · Online)", "user@example.test · Pro>", "Connect a Device…", "Devices…", "Copy Diagnostics", "-",
                                "✓Allow Remote Access", "-", "Set Up…", "Settings…", "Check for Updates…", "-", "Quit HyprMux Bridge"])
   }
 

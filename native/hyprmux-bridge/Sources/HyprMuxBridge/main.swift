@@ -214,6 +214,12 @@ final class MenuController: NSObject, NSApplicationDelegate, NSMenuDelegate, NSW
   var screenRecheck = ScreenGrantRecheck()
   /// p56 S4: the bridge's capture truth from the last checkPermissions() (the checklist ticks Screen Recording on it).
   var lastScreenTruth: BridgeScreenTruth?
+  // p57 H6: health problems from GET /api/health (SetupProblemsWindow.swift).
+  var setupProblemList: [HealthCheck] = []
+  var allHealthChecks: [HealthCheck] = []
+  var problemsWindow: NSWindow?
+  var problemsView: SetupProblemsView?
+  var healthAskedAt = Date.distantPast
   // p56 S4: setup checklist window state (SetupWindow.swift).
   var setupWindow: NSWindow?
   var setupRows: NSStackView?
@@ -404,6 +410,7 @@ final class MenuController: NSObject, NSApplicationDelegate, NSMenuDelegate, NSW
   }
 
   func apply(_ r: PollOutcome) {
+    refreshHealth()
     startAtLogin = r.startAtLogin
     switch r.phase {
     case .waitingForLegacy:
@@ -432,6 +439,7 @@ final class MenuController: NSObject, NSApplicationDelegate, NSMenuDelegate, NSW
     b.toolTip = MenuBarStatus.toolTip(statusText)
     b.appearsDisabled = MenuBarStatus.dimmed(statusText)
     if statusIcon == nil { b.title = MenuBarStatus.fallbackTitle(statusText) }
+    else { b.title = MenuBarStatus.problemTitle(count: setupProblemList.count); b.imagePosition = .imageLeft }
   }
 
   /// Launching the app again while it runs (Finder, Spotlight, `open`) opens the menu, so it is reachable even
@@ -527,7 +535,8 @@ final class MenuController: NSObject, NSApplicationDelegate, NSMenuDelegate, NSW
                      canManagePlan: s?.canManagePlan ?? false, problems: problems, notice: core?.text, noticeOpens: core?.url != nil,
                      remoteAccessOn: state.phoneAccessOn, version: bundleVersion,
                      optionHeld: NSEvent.modifierFlags.contains(.option), permissions: permissions,
-                     tasksFolderSet: state.tasksDir() != nil, startAtLogin: startAtLogin)
+                     tasksFolderSet: state.tasksDir() != nil, startAtLogin: startAtLogin,
+                     setupProblems: setupProblemList.count)
   }
 
   func menuNeedsUpdate(_ menu: NSMenu) {
@@ -568,6 +577,8 @@ final class MenuController: NSObject, NSApplicationDelegate, NSMenuDelegate, NSW
     case .openSettings: showSettings()
     case .openLoginItems: mainAppLoginItem.openSystemSettingsLoginItems()
     case .openSetup: showSetup()
+    case .openSetupProblems: showSetupProblems()
+    case .copyDiagnostics: copyDiagnostics()
     }
   }
 
