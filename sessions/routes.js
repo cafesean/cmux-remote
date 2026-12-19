@@ -334,6 +334,7 @@ function createSessionRoutes(deps) {
   // HMXL-002: per-row immutable pre-enrichment data by tab id (bounded by the live tree: pruned each build) and
   // the row ids explicitly dirtied (rename, choose) until their next successful describe.
   const rowRecs = new Map();
+  let lastStatusSource = null;   // p57 H1: set at the end of each successful list build
   const dirtyRows = new Set();
   let lastCalls = { initial: 0, redo: 0 };
   // The full Session (CONTRACT.md) for one tab, plus its join for the caller.
@@ -506,6 +507,7 @@ function createSessionRoutes(deps) {
     s.preview = st.preview || '';
     if (st.contextPct !== undefined) s.contextPct = st.contextPct;
     s.subagents = sub;
+    if (d.statusSrc) d.statusSrc.set(s.id, statusSourceOf(rec.events));   // p57 H1: health status-source counts
     if (computeStatusLine) { await timed(d, 'rows.statusline', () => addStatusLine(s, join, tab, d)); rec.statusLine = s.statusLine; }
     else if (rec.statusLine) s.statusLine = { ...rec.statusLine };
     if (choice.WAITING.has(s.status)) {
@@ -795,6 +797,7 @@ function createSessionRoutes(deps) {
     const counter = { n: 0 };
     d.counter = counter;
     d.rowKeys = new Set();   // HMX24-07: the row-cache keys this build used (rowCache.retain)
+    d.statusSrc = new Map(); // p57 H1: row id -> 'hook' | 'transcript' | 'none' (finishRow), counted below
     // k254c: a waiting row's live menu comes from the last completed screen read (never awaited here).
     d.choicePeek = require('../config/limits').get('listBuild', 'choicePeek');
     // k254c: unread does not depend on the tree; both run at once. Keys seeded so the log line keeps its order.
@@ -887,7 +890,16 @@ function createSessionRoutes(deps) {
       rows.set(r.session.id, ent);
       for (const a of r.session.aliases || []) if (!rows.has(a)) rows.set(a, ent);
     }
+    // p57 H1: per build, how many Claude rows have hook events, only transcript turn records, or neither.
+    const src = { claude: 0, hook: 0, transcript: 0, none: 0, at: d.now() };
+    for (const s of sessions) { const k = d.statusSrc.get(s.id); if (k) { src.claude++; src[k]++; } }
+    lastStatusSource = src;
     return { code: 200, body: { machineId, sessions, ...(screen ? { screen } : {}) }, rows };
+  }
+  // p57 H1: where a row's status events came from (rec.events: hook events, else sessions/status.js transcriptEvents).
+  function statusSourceOf(events) {
+    if (!events || !events.length) return 'none';
+    return events.some((e) => e && e.source !== 'transcript') ? 'hook' : 'transcript';
   }
 
   async function thread(res, entry, u) {
@@ -1316,7 +1328,9 @@ function createSessionRoutes(deps) {
   const cacheSizes = () => ({ listStreams: listClients.size, kindMemo: kindMemo.size, rowCache: rowCache.size, rowRecs: rowRecs.size, calls: { ...lastCalls } });
   // HMX216 G: procSnapshot = the shared ps+tmux snapshot (LIMITS.procSnapshotTtlMs), so bridge.js reads tmux
   // session <-> surface from it instead of its own list-sessions + show-environment per session.
-  return { handle, tmuxTarget, tmuxKeyTarget, choose, rename, invalidateList, cacheSizes, procSnapshot: sharedSnapshot };
+  // p57 H1: the newest list build's status-source counts (lib/health.js status-source), null before the first build.
+  const statusSource = () => (lastStatusSource ? { ...lastStatusSource } : null);
+  return { handle, tmuxTarget, tmuxKeyTarget, choose, rename, invalidateList, cacheSizes, procSnapshot: sharedSnapshot, statusSource };
 }
 
 module.exports = { createSessionRoutes, LIMITS, accountErrorOf };

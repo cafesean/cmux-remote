@@ -46,6 +46,12 @@ const LIMITS = Object.freeze({
     // sessions). A surface id changed by hand outside the Bridge (a pane moved to another surface) shows within this window.
     tmuxSurfaceIdRefreshMs: 60000,
   }),
+  // p57 H1: the health list (lib/health.js). Rows in _context/LIMITS.md.
+  health: Object.freeze({
+    runEveryMs: 300000,           // checks re-run this often after the boot run (cmux ping + a settings.json read; version per its own TTL)
+    cmuxProbeTimeoutMs: 5000,     // `cmux ping` slower than this = cmux not reachable
+    relayTimeoutMs: 10000,        // server.js GET /api/health waits this long for the daemon's /cmux/health
+  }),
   // p54 V-4: the read-only Assistant session (lib/assistant.js, assistant/hmx-assist.js). Rows in _context/LIMITS.md.
   assistant: Object.freeze({
     readyMs: 45000,               // assistantReadyMs: start waits this long for the init probe + hmx-assist ready handshake, else 504 assistant_not_ready
