@@ -115,7 +115,7 @@ test('/screen/info unlock capability (§ 13.18-A): unsupported macOS, helper, pe
   assert.equal(macOsMajor('25.5.0'), 26); assert.equal(macOsMajor('24.1.0'), 15); assert.equal(macOsMajor('23.0.0'), 14);
   assert.equal(unlockCapability({ stateDir: dir, darwinRelease: '23.1.0', helperPresent: true, axTrusted: true }).reason, 'unsupported_mac_os');
   assert.equal(unlockCapability({ stateDir: dir, darwinRelease: '25.5.0', helperPresent: true, axTrusted: true }).reason, 'helper_unavailable');
-  fs.writeFileSync(path.join(dir, 'unlock-key.pub.json'), JSON.stringify({ v: 1, keyId: '0123456789abcdef', publicKey: 'AAAA' }));
+  fs.writeFileSync(path.join(dir, 'unlock-key.pub.json'), JSON.stringify({ v: 1, keyId: '0123456789abcdef', publicKey: Buffer.alloc(32).toString('base64') }));
   assert.equal(unlockCapability({ stateDir: dir, darwinRelease: '25.5.0', helperPresent: true, axTrusted: false }).reason, 'route_permission_missing');
   const c = unlockCapability({ stateDir: dir, darwinRelease: '25.5.0', helperPresent: true, axTrusted: true });
   assert.deepEqual(c, { v: 1, ready: true, macSwitch: 'unset', keyId: '0123456789abcdef' }, 'one schema: no support field');

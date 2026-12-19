@@ -33,6 +33,7 @@ const FAKE_SIPS = fake("const a = process.argv.slice(2); fs.copyFileSync(a[a.ind
 // Helper: records its pid; answers start with meta, each input item with posted; a type item 'EXIT' kills it
 // (a helper death while a forwarded press is still held). Never exits on stdin EOF: an orphan stays alive.
 const FAKE_HELPER = fake(String.raw`
+if (process.argv.includes('--unlock-key')) { process.stdout.write('{"outcome":"unknown"}\n'); process.exit(5); }   // p58-U6g Bridge-start pass: Keychain untouched
 fs.appendFileSync(D + '/helper.pid', process.pid + '\n');
 const pkt = (gen, obj) => { const p = Buffer.from(JSON.stringify(obj)); const b = Buffer.alloc(46 + p.length); b.writeUInt32BE(42 + p.length, 0); b[4] = 5; b.writeUInt32BE(gen >>> 0, 6); b.writeUInt32BE(p.length, 42); p.copy(b, 46); return b; };
 let buf = ''; process.stdin.setEncoding('utf8');

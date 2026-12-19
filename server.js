@@ -1618,6 +1618,7 @@ const fitLib = require('./lib/fit-watchdog');
 // p58 U6 unlock run (specs §§ 3, 13.3, 13.18-G/I). This server holds the device record, so it gates and accounts;
 // the machine's bridge relays the sealed envelope to its helper (POST /cmux/screen/unlock/open) and answers one
 // result. State (attempts, Mac switch, enrolments, public key record) lives in the Bridge support folder.
+// p58-U6g R2: same path rule as bridge.js UNLOCK_PUB_PATH (one home; the Bridge's helper writes it).
 const unlockStateDir = path.dirname(require('./lib/hm-home').statePath('unlock-key.pub.json', path.join(require('os').homedir(), '.config', 'cmux-remote', 'unlock-key.pub.json')));
 const unlockOps = new Map();   // opId -> machine (cancel goes to the bridge that holds the helper)
 const unlockLib = require('./lib/unlock');

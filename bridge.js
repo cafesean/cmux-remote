@@ -2779,7 +2779,12 @@ const fitWatchdog = require('./lib/fit-watchdog').createFitWatchdog({
   lookup: () => require('./lib/screen-stream').helperLookup({ run: () => { throw new Error('no build'); } }) });
 fitWatchdog.check('bridge_start').catch(() => {});
 fitWatchdog.availability().catch(() => {});   // RD2-h: gate known before the first video open (non-blocking)
-const UNLOCK_STATE_DIR = path.dirname(require('./lib/hm-home').statePath('unlock-key.pub.json', path.join(os.homedir(), '.config', 'cmux-remote', 'unlock-key.pub.json')));
+// p58-U6g R2: one home for the unlock public record. Node owns the path (hm-home statePath, legacy fallback, same rule as
+// the RD-2 journal) and passes it to the helper; R1: the helper creates the key in its `--unlock-key` pass at Bridge start.
+const UNLOCK_PUB_PATH = require('./lib/hm-home').statePath(require('./lib/unlock').PUB_FILE, path.join(os.homedir(), '.config', 'cmux-remote', require('./lib/unlock').PUB_FILE));
+const UNLOCK_STATE_DIR = path.dirname(UNLOCK_PUB_PATH);
+require('./lib/unlock').ensureUnlockKey({ pubPath: UNLOCK_PUB_PATH,
+  lookup: () => require('./lib/screen-stream').helperLookup({ run: () => { throw new Error('no build'); } }) }).catch(() => {});
 const macScreen = require('./lib/mac-screen').createMacScreen({ childEnv: () => secretsIn.childEnv(),
   fitAvailability: () => fitWatchdog.availability(),
   // p58 U6 (§ 13.18-A): unlock capability in /cmux/screen/info (ready/reason, switch, keyId; never a secret).

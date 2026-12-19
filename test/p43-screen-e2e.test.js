@@ -29,6 +29,7 @@ process.stdin.on('end', () => {
 const FAKE_CAFF = fake('');
 // Helper: logs each stdin line; start -> ready meta; grant -> one type-1 video packet carrying that grantId.
 const FAKE_HELPER = fake(String.raw`
+if (process.argv.includes('--unlock-key')) { process.stdout.write('{"outcome":"unknown"}\n'); process.exit(5); }   // p58-U6g Bridge-start pass: Keychain untouched
 const { encodePacket } = require(process.env.SCREEN_LIB);
 const out = (p) => { const b = Buffer.alloc(4); b.writeUInt32BE(p.length, 0); process.stdout.write(Buffer.concat([b, p])); };
 let buf = ''; process.stdin.setEncoding('utf8');
