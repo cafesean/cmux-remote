@@ -457,6 +457,15 @@ const health = require('./lib/health').createHealth({
     catch (_) { return null; }
   },
   inAppBundle: IN_APP_BUNDLE,
+  // p58 U10: unlock readiness from the same capability /cmux/screen/info carries (read even while locked) + enrolments.
+  unlock: async () => {
+    if (!macScreen.flags.view || !macScreen.flags.control) return { rdOff: true };   // unlock types through RD control
+    const r = await macScreen.info();
+    const cap = r && r.status === 200 && r.body ? r.body.unlock : null;
+    if (!cap || typeof cap !== 'object') return null;
+    return { ready: cap.ready === true, reason: cap.reason, macSwitch: cap.macSwitch,
+      enrolled: require('./lib/unlock-run').countEnrolments(UNLOCK_STATE_DIR) };
+  },
   ...(IN_APP_BUNDLE ? {
     agentExePaths: () => require('./lib/single-copy').agentExePaths(),
     reconcile: reconcileBridge,
