@@ -204,6 +204,7 @@ class Normaliser {
     this.lastTs = 0;
     this.queuedText = null;  // D55: the queued message just shown, until anything else is shown
     this.peers = new Set();  // D60: sender + body of every peer message shown
+    this.turnEnd = null;     // HMX-216: ts of the newest turn_duration record (Claude Code writes one when a turn ends)
   }
 
   add(msg, off, changed) {
@@ -243,6 +244,13 @@ class Normaliser {
       return changed;
     }
     if (rec.isSidechain && !this.sidechain) return changed;
+    // HMX-216: a turn_duration record marks the end of a turn (the Stop hook moment). No message; the time
+    // stands in for a Stop event on a Mac whose radar hooks are missing (sessions/status.js transcriptEvents).
+    if (rec.type === 'system' && rec.subtype === 'turn_duration') {
+      const t = Date.parse(rec.timestamp);
+      if (Number.isFinite(t) && !(this.turnEnd >= t)) this.turnEnd = t;
+      return changed;
+    }
     if (rec.type === 'attachment' || (rec.type === 'user' && rec.origin && rec.origin.kind === 'peer')) {
       if (!this.peer(off, rec, changed)) this.queued(off, rec, changed);
       return changed;
@@ -451,7 +459,7 @@ function parseLines(buf, base) {
       try {
         const rec = JSON.parse(buf.toString('utf8', s, e));
         if (rec && (rec.type === 'user' || rec.type === 'assistant' || rec.type === 'custom-title' ||
-          rec.type === 'agent-color' || (rec.type === 'system' && rec.subtype === 'local_command') || (rec.type === 'attachment' && (isQueuedHuman(rec.attachment) || peerOf(rec))))) entries.push({ off: base + s, rec });
+          rec.type === 'agent-color' || (rec.type === 'system' && (rec.subtype === 'local_command' || rec.subtype === 'turn_duration')) || (rec.type === 'attachment' && (isQueuedHuman(rec.attachment) || peerOf(rec))))) entries.push({ off: base + s, rec });
       } catch { /* half-written or foreign line */ }
     }
     s = e + 1;
@@ -678,6 +686,7 @@ async function readThreadOn(h, size, opts) {
     const thread = withEnd({ title, messages, cursor }, br, size);
     // D130: the session's /color name (allowed names only); not part of the thread JSON reply.
     Object.defineProperty(thread, 'color', { value: color || null, enumerable: false });
+    Object.defineProperty(thread, 'turnEndTs', { value: norm.turnEnd, enumerable: false });
     return thread;
   }
 }
@@ -754,6 +763,7 @@ async function readThreadDelta(p, prev, opts = {}) {
     const thread = { title, messages, cursor };
     Object.defineProperty(thread, 'endOffset', { value: end, enumerable: false });
     Object.defineProperty(thread, 'color', { value: color || null, enumerable: false });
+    Object.defineProperty(thread, 'turnEndTs', { value: norm.turnEnd, enumerable: false });
     // Trim to the chunk this walk stopped at: every record starting after `start` is still kept.
     return { thread, state: { ino: st.ino, size, end, pos: start, entries: used, sig: Buffer.from(sig), head: head || null, chunkSize } };
   } finally {

@@ -30,7 +30,7 @@ const codexT = require('./transcript-codex');
 const uploads = require('./uploads');
 const thumbs = require('./thumbs');
 const { transcriptFor, watchJoin, isAllowedTranscriptPath, WATCH_POLL_MS } = require('./join');
-const { statusFor, contextUsageDelta } = require('./status');
+const { statusFor, transcriptEvents, contextUsageDelta } = require('./status');
 const eventlog = require('../radar/eventlog');
 const tmuxIds = require('../lib/tmux-ids');
 const procs = require('./procs');
@@ -485,7 +485,9 @@ function createSessionRoutes(deps) {
     if (accountError) s.accountError = accountError;
     if (cu && cu.model) s.model = cu.model;
     if (cu && cu.at) s.modelAt = cu.at;   // D145: last model response (prompt-cache age); lastActivity stays file mtime
-    const rec = { sig, base: s, lastMsgs, events, marker, running: running || false, cu, unread: unreadV, rowKeys: mine, statusLine: undefined };
+    // HMX-216: no hook event for this session (radar hooks missing on this Mac): the transcript's turn records stand in.
+    const rowEvents = events.length ? events : transcriptEvents(lastMsgs, thread && thread.turnEndTs, join.sessionId);
+    const rec = { sig, base: s, lastMsgs, events: rowEvents, marker, running: running || false, cu, unread: unreadV, rowKeys: mine, statusLine: undefined };
     const session = await finishRow(rec, d, tab, join, sub, true);
     // Cached only after a complete read: a failed thread/usage read leaves the row dirty (re-described next build).
     if (d.rowReuse && sig && thread && o2) { rowRecs.set(id, rec); dirtyRows.delete(id); } else rowRecs.delete(id);

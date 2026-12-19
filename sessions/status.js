@@ -247,4 +247,18 @@ function statusFor(input) {
   return out('idle', idlePreview);
 }
 
-module.exports = { statusFor, tailOf, contextPct, contextUsage, contextUsageDelta, CONTEXT_WINDOWS, LIMITS, PREVIEW_MAX };
+// HMX-216: stand-in hook events from the transcript, for a session with no radar hook events (hooks not
+// installed on that Mac, or the session started before they were). The newest human message is the prompt,
+// Claude Code's own turn_duration record (thread.turnEndTs) is the Stop. Without them every waiting row
+// reads 'idle'. Only used when the event log has nothing for the session: real hook events always win.
+function transcriptEvents(lastMsgs, turnEndTs, sessionId) {
+  const out = [];
+  if (!Number.isFinite(turnEndTs)) return out;   // no turn record (older Claude Code): keep the old answer
+  let prompt = -Infinity;
+  for (const m of lastMsgs || []) if ((m.kind === 'user' || m.kind === 'peer') && Number(m.ts) > prompt) prompt = Number(m.ts);
+  if (prompt > -Infinity) out.push({ event: 'UserPromptSubmit', ts: prompt, sessionId, source: 'transcript' });
+  out.push({ event: 'Stop', ts: turnEndTs, sessionId, source: 'transcript' });
+  return out;
+}
+
+module.exports = { statusFor, transcriptEvents, tailOf, contextPct, contextUsage, contextUsageDelta, CONTEXT_WINDOWS, LIMITS, PREVIEW_MAX };
