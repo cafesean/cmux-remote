@@ -36,6 +36,7 @@
     {"code": "running", "src": "F33"},
     {"code": "layout_unsupported", "src": "F34"},
     {"code": "committed", "src": "13.18-D"},
-    {"code": "setup_unknown", "src": "F35 13.18-D"}
+    {"code": "setup_unknown", "src": "F35 13.18-D"},
+    {"code": "revoked", "src": "13.10 U7 unlock_revoke"}
   ]
 }

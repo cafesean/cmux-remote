@@ -86,7 +86,9 @@ const pairing = require('./lib/pairing').createPairing({ serverToken: SERVER_TOK
   confirm: String(process.env.PAIR_LOCAL || '').toLowerCase() === 'off' ? confirmDialog.disabledConfirm : confirmDialog.createConfirm(),
   localMachine: () => { const m = MACHINES.find((x) => x.socketPath || loopbackHttp(x.baseUrl)); return m ? m.id : null; },
   // D296: an opaque id of this Mac for /api/pair/hello (sha256 of the hostname; the hostname itself is not sent).
-  localMac: () => require('crypto').createHash('sha256').update('hyprmux-mac:' + require('os').hostname()).digest('hex').slice(0, 16) });
+  localMac: () => require('crypto').createHash('sha256').update('hyprmux-mac:' + require('os').hostname()).digest('hex').slice(0, 16),
+  // p58 U7 (§ 13.10): a revoked/unpaired device loses its unlock enrolment (every Mac) and its pending unlock state.
+  onRevoke: (id) => onDeviceRevokedUnlock(id) });
 const { parseUnixBaseUrl, unixFetch, streamRequest: nodeStreamTo } = require('./lib/unix-fetch');
 // f1b-L1/L2 (p57 RD1): the direct listener's cert (Bridge state dir, 0600) and its single-use tickets, minted over
 // the tunnel for a device key only. The direct path is the only path (no switch): it runs on every Bridge Mac with
@@ -1619,7 +1621,13 @@ const fitLib = require('./lib/fit-watchdog');
 // the machine's bridge relays the sealed envelope to its helper (POST /cmux/screen/unlock/open) and answers one
 // result. State (attempts, Mac switch, enrolments, public key record) lives in the Bridge support folder.
 // p58-U6g R2: same path rule as bridge.js UNLOCK_PUB_PATH (one home; the Bridge's helper writes it).
-const unlockStateDir = path.dirname(require('./lib/hm-home').statePath('unlock-key.pub.json', path.join(require('os').homedir(), '.config', 'cmux-remote', 'unlock-key.pub.json')));
+function unlockStateDirOf() { return path.dirname(require('./lib/hm-home').statePath('unlock-key.pub.json', path.join(require('os').homedir(), '.config', 'cmux-remote', 'unlock-key.pub.json'))); }
+const unlockStateDir = unlockStateDirOf();
+// p58 U7: pairing (created above) calls this on revoke. Before the unlock run exists (TDZ) only the record goes.
+function onDeviceRevokedUnlock(id) {
+  try { return void unlockRun.forgetDevice(id, null); } catch (e) { if (!(e instanceof ReferenceError)) throw e; }
+  require('./lib/unlock-run').removeEnrolments(unlockStateDirOf(), { deviceId: id });
+}
 const unlockOps = new Map();   // opId -> machine (cancel goes to the bridge that holds the helper)
 const unlockLib = require('./lib/unlock');
 const unlockRunLib = require('./lib/unlock-run');
@@ -1660,6 +1668,13 @@ const unlockRun = unlockRunLib.createUnlockRun({
   },
   log: (msg) => console.log(`${new Date().toISOString()} ${msg}`),
 });
+// p58 U7: the Bridge menu writes the Mac switch file; moving to off_by_owner clears pending setups and cancels the
+// in-flight op at once (every gate also re-reads it, so a missed event still clears before the next use).
+unlockRun.switchChanged();
+try {
+  const w = fs.watch(unlockStateDir, (ev, name) => { if (name === unlockRunLib.SWITCH_FILE) { try { unlockRun.switchChanged(); } catch (_) {} } });
+  w.on('error', () => {}); if (w.unref) w.unref();
+} catch (_) { /* no state folder yet: the gate re-read covers it */ }
 const screenWs = require('./lib/screen-ws').createScreenWs({
   serverToken: () => SERVER_TOKEN, authed, findMachine, accept: wsLib.accept, refuse: wsLib.refuse,
   // p58 U6: unlock messages; the device id is rebuilt from the connection's credential on every call, never the body.

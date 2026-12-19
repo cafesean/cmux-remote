@@ -110,7 +110,7 @@ public enum UnlockResults {
     "not_locked", "wake_failed", "field_not_ready", "unknown", "not_controller", "unlock_off_on_mac", "bad_chars",
     "too_short", "bridge_too_old", "challenge_invalid", "display_off", "wrong_user", "bad_request", "verify_unavailable",
     "helper_crashed", "unsupported_mac_os", "rate_limited", "route_permission_missing", "key_changed",
-    "helper_unavailable", "busy", "not_enrolled", "running", "layout_unsupported", "committed", "setup_unknown",
+    "helper_unavailable", "busy", "not_enrolled", "running", "layout_unsupported", "committed", "setup_unknown", "revoked",
   ]
 }
 
