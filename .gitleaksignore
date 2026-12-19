@@ -1,0 +1,3 @@
+# Example key in the RD-3 golden vectors (bytes 0x00..0x1f), not a secret.
+627805bec8a87e64611acfd9e1a43507e992aaf6:test/fixtures/p57-rd3-udp-golden.json:generic-api-key:27
+627805bec8a87e64611acfd9e1a43507e992aaf6:test/fixtures/p57-rd3-udp-golden.json:generic-api-key:36
