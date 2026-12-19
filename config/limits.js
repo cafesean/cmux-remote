@@ -67,6 +67,11 @@ const LIMITS = Object.freeze({
     ticketsTotal: 32,             // unspent tickets across all devices; over -> 429
     maxEndpoints: 4,              // endpoints in one mint reply
     eventBodyMax: 256,            // bytes of a POST /api/cmux/screen/lan-event body; more -> 413
+    // f1b-L3 door (lib/lan-door.js)
+    doorDeadlineMs: 3000,         // TCP accept -> TLS + first head + redeem done, else the socket is dropped
+    doorPreUpgradeMax: 16,        // connections not yet admitted, all peers; over -> dropped at accept, before TLS
+    doorPerPeerMax: 2,            // the same, per peer IP
+    doorHeadMax: 16384,           // bytes of the first request head; more -> 431
   }),
   // p54 V-4: the read-only Assistant session (lib/assistant.js, assistant/hmx-assist.js). Rows in _context/LIMITS.md.
   assistant: Object.freeze({

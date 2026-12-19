@@ -184,7 +184,7 @@ test('route: device mint -> {v:1, ticket, exp, endpoints, spki}; the ticket rede
   const { r, w, logs } = routes();
   const out = await call(r, 'POST', TICKET_PATH + '?machine=m1&display=1', dev);
   assert.strictEqual(out.status, 200);
-  assert.deepStrictEqual(Object.keys(out.body).sort(), ['endpoints', 'exp', 'spki', 'ticket', 'v']);
+  assert.deepStrictEqual(Object.keys(out.body).sort(), ['endpoints', 'exp', 'scope', 'spki', 'ticket', 'v']);
   assert.strictEqual(out.body.v, 1);
   assert.deepStrictEqual(out.body.endpoints, []);
   assert.strictEqual(out.body.spki, SPKI);
