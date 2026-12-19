@@ -1,0 +1,7 @@
+{
+  "note": "f1b-L1/L5 golden vector: a public test cert only (no key). spki = base64url(sha256(SPKI DER)); SPKI DER = the fixed 26-byte P-256 header + the 65-byte uncompressed point (what the app rebuilds from SecKeyCopyExternalRepresentation). spki computed independently with openssl x509 -pubkey | openssl pkey -pubin -outform der | sha256.",
+  "certDerB64": "MIIBXzCCAQagAwIBAgIRAJwzDKB9tWLuL5MAaC87R/8wCgYIKoZIzj0EAwIwFjEUMBIGA1UEAwwLaHlwcm11eC1sYW4wHhcNMjYxMjE5MDg1NDAyWhcNMjkwMzIzMDg1NDAyWjAWMRQwEgYDVQQDDAtoeXBybXV4LWxhbjBZMBMGByqGSM49AgEGCCqGSM49AwEHA0IABNIhplaL5eQRm+nOkArEpdtr7glz5WAjJMGYSTJ0XZXWybrtHBGX+7USqfLhghZN+EAlX01Iz2FsJvQUC5vpVeijNTAzMAwGA1UdEwEB/wQCMAAwDgYDVR0PAQH/BAQDAgCAMBMGA1UdJQQMMAoGCCsGAQUFBwMBMAoGCCqGSM49BAMCA0cAMEQCICKrXFnsJOy7lnw+M55eWFQCveRvUNpM+5T/vh4gKU8eAiAsEthRZ2D6dG88VEbocGa8dWG2J0uk7L1WN4ZA3cbb1w==",
+  "p256SpkiHeaderHex": "3059301306072a8648ce3d020106082a8648ce3d030107034200",
+  "pointHex": "04d221a6568be5e4119be9ce900ac4a5db6bee0973e5602324c1984932745d95d6c9baed1c1197fbb512a9f2e182164df840255f4d48cf616c26f4140b9be955e8",
+  "spki": "vlYUyt_eqsEIJ5u_fcH5q97NZP1MwlyH_YhQMLNra6w"
+}
