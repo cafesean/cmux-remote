@@ -27,8 +27,10 @@ final class UnlockRunTests: XCTestCase {
     var keys: [(UInt16, Bool)] = []
     var released = 0, cleared = 0
     var wakeOK = true
+    var wakes = 0
+    var wakeHook: (() -> Bool)?
     var onKey: (() -> Void)?
-    func wake() -> Bool { wakeOK }
+    func wake() -> Bool { wakes += 1; if let h = wakeHook { return h() }; return wakeOK }
     func clearField() { cleared += 1 }
     func key(_ code: UInt16, shift: Bool) { keys.append((code, shift)); onKey?() }
     func releaseModifiers() { released += 1 }
@@ -236,19 +238,58 @@ final class UnlockRunTests: XCTestCase {
     XCTAssertEqual(o.charsPosted, 0)
     XCTAssertFalse(o.returnPosted)
     XCTAssertTrue(p.keys.isEmpty, "no key posted, no Return")
-    XCTAssertEqual(p.cleared, 1, "field prep only")
+    XCTAssertEqual(p.cleared, UnlockTiming().rewakeMax, "field prep once per wake")
+    XCTAssertEqual(p.wakes, UnlockTiming().rewakeMax, "re-woke up to rewakeMax, no more")
     XCTAssertEqual(p.released, 1)
-    XCTAssertEqual(t.fieldCalls, UnlockTiming().wakeMs / UnlockTiming().pollMs + 1, "waited wakeMs, polled every pollMs")
+    XCTAssertEqual(t.fieldCalls, UnlockTiming().rewakeMax, "one check per wake")
     XCTAssertTrue(b.allSatisfy { $0 == 0 })
   }
 
   func testRuling6SecureInputComesOnWithinWakeMsThenTypes() {
     let (r, _, t, p) = make()
-    t.secureSeq = [false, false, true]
+    t.secureSeq = [false, false, true]   // not ready for 2 tries, ready on the 3rd
     var b = pw("Ex4mple!")
     let o = r.run(user: "example-user", password: &b)
     XCTAssertEqual(o.result, "ok")
+    XCTAssertEqual(p.wakes, 3, "wake, re-wake, re-wake")
+    XCTAssertEqual(p.cleared, 3, "field prep re-run after each wake")
     XCTAssertEqual(p.keys.count, 9)
+  }
+
+  /// p58-u6f: never ready = field_not_ready after rewakeMax wakes; the only key traffic is the prep, never a password key.
+  func testRewakeNeverReadyPostsNoPasswordKeys() {
+    let (r, _, t, p) = make()
+    t.secureSeq = [false]
+    p.onKey = { XCTFail("no key may be posted by the fake poster (clearField is a counter here)") }
+    var b = pw("Ex4mple!")
+    let o = r.run(user: "example-user", password: &b)
+    XCTAssertEqual(o.result, "field_not_ready")
+    XCTAssertEqual(p.wakes, 4)
+    XCTAssertEqual(o.charsPosted, 0)
+    XCTAssertFalse(o.returnPosted)
+    XCTAssertTrue(p.keys.isEmpty)
+  }
+
+  /// A re-wake that finds the lock UI gone (ready false) or the wake failing stops with nothing typed.
+  func testRewakeStopsWhenTargetLostOrWakeFails() {
+    do {
+      let (r, _, t, p) = make()
+      t.secureSeq = [false]; t.failAfterChecks = 2   // first ready() ok, second (after re-wake) fails
+      var b = pw("Ex4mple!")
+      let o = r.run(user: "example-user", password: &b)
+      XCTAssertEqual(o.result, "field_not_ready"); XCTAssertEqual(p.wakes, 2); XCTAssertTrue(p.keys.isEmpty)
+    }
+    do {
+      let (r, _, t, p) = make()
+      t.secureSeq = [false]
+      p.onKey = nil
+      var b = pw("Ex4mple!")
+      p.wakeOK = true
+      var n = 0
+      p.wakeHook = { n += 1; return n < 2 }   // second wake fails
+      let o = r.run(user: "example-user", password: &b)
+      XCTAssertEqual(o.result, "wake_failed"); XCTAssertEqual(p.wakes, 2); XCTAssertTrue(p.keys.isEmpty)
+    }
   }
 
   func testRuling6SecureInputLostMidTypingStops() {

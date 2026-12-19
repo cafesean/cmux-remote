@@ -108,6 +108,6 @@ test('helper UnlockKeyMap source maps every byte exactly as config/unlock-ascii.
 test('helper UnlockTiming / UnlockPlan defaults equal config/limits.js unlock', () => {
   const U = LIMITS.unlock;
   const num = (name) => { const m = SWIFT.match(new RegExp('\\b' + name + ' = (\\d+)')); assert.ok(m, name); return Number(m[1]); };
-  for (const k of ['keyGapMs', 'settleMs', 'resultWaitMs', 'reconcileMs', 'clearDeletes', 'wakeMs']) assert.equal(num(k), U[k], k);
+  for (const k of ['keyGapMs', 'settleMs', 'resultWaitMs', 'reconcileMs', 'clearDeletes', 'wakeMs', 'rewakeMax']) assert.equal(num(k), U[k], k);
   assert.equal(num('minChars'), U.passwordMinChars); assert.equal(num('maxChars'), U.passwordMaxChars);
 });

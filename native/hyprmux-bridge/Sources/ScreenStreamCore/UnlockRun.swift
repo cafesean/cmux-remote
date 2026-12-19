@@ -79,11 +79,11 @@ public struct UnlockOutcome: Equatable {
   public var layout: String? = nil
 }
 
-/// Defaults equal config/limits.js `unlock` (keyGapMs, settleMs, resultWaitMs, reconcileMs, clearDeletes, wakeMs);
+/// Defaults equal config/limits.js `unlock` (keyGapMs, settleMs, resultWaitMs, reconcileMs, clearDeletes, wakeMs, rewakeMax);
 /// test/p58-u6-unlock-ascii.test.js reads this source and asserts it. pollMs is helper-only.
 public struct UnlockTiming {
   public var keyGapMs = 20, settleMs = 1000, resultWaitMs = 4000, reconcileMs = 2000, pollMs = 100
-  public var clearDeletes = 40, wakeMs = 1500
+  public var clearDeletes = 40, wakeMs = 1500, rewakeMax = 4
   public init() {}
 }
 
@@ -123,15 +123,20 @@ public final class UnlockRunner {
     case .unavailable: out.verified = false; out.result = "verify_unavailable"; return out
     }
     if isCancelled { out.result = "cancelled"; return out }
-    guard poster.wake() else { out.result = "wake_failed"; return out }
-    guard target.ready(user: user) else { out.result = "field_not_ready"; return out }
-    poster.clearField()
-    // Ruling 6: after the field prep and before the first key, wait up to wakeMs for the field-ready signal; none =
-    // field_not_ready (F05), nothing typed, no Return, not charged (the Bridge refunds field_not_ready).
-    switch waitFieldReady() {
-    case .cancelled: poster.releaseModifiers(); out.result = "cancelled"; return out
-    case .timedOut: poster.releaseModifiers(); out.result = "field_not_ready"; return out
-    case .ready: break
+    // Ruling 6 + p58-u6f re-wake loop (U1-ext macOS 26.6.2): the first wake or first keys can take focus from the lock
+    // field (secure input 1 -> 0); a later wake gets it back. So: wake, field prep, check the field-ready signal; not
+    // ready -> wake again and redo the prep, at most rewakeMax wakes in all. Still not ready = field_not_ready (F05),
+    // nothing typed, no Return, not charged (the Bridge refunds field_not_ready). The password is never typed before
+    // the check passes; the prep (delete only) is the only key traffic in the loop.
+    var tries = 0
+    while true {
+      if isCancelled { poster.releaseModifiers(); out.result = "cancelled"; return out }
+      guard poster.wake() else { poster.releaseModifiers(); out.result = "wake_failed"; return out }
+      tries += 1
+      guard target.ready(user: user) else { poster.releaseModifiers(); out.result = "field_not_ready"; return out }
+      poster.clearField()
+      if target.fieldReady() { break }
+      if tries >= timing.rewakeMax { poster.releaseModifiers(); out.result = "field_not_ready"; return out }
     }
     for b in password {
       if isCancelled { abort(user, out.charsPosted); out.result = "cancelled"; return out }
@@ -165,7 +170,8 @@ public final class UnlockRunner {
   }
 
   enum FieldWait { case ready, timedOut, cancelled }
-  /// Ruling 6: poll the field-ready signal every pollMs for at most timing.wakeMs (unlock.wakeMs).
+  /// Ruling 6 (mid-typing rechecks and before Return only; the first check is the re-wake loop in run): poll the
+  /// field-ready signal every pollMs for at most timing.wakeMs (unlock.wakeMs).
   func waitFieldReady() -> FieldWait {
     var waited = 0
     while true {
