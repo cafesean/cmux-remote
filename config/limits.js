@@ -54,6 +54,7 @@ const LIMITS = Object.freeze({
     tunnelTimeoutMs: 5000,        // p57 H4: GET https://<tunnel host>/healthz slower than this = Remote access not reachable
     tunnelFixCooldownMs: 600000,  // p57 H4: health fix('tunnel') restarts the Bridge's tunnel agent at most once per this window
     fixTimeoutMs: 20000,          // p57 H2: server.js POST /api/health/fix waits this long (install + a fresh check pass)
+    symptomDebounceMs: 120000,    // p57 H3: a list build with every Claude row terminal (or idle) runs the list at most once per this window
   }),
   // p54 V-4: the read-only Assistant session (lib/assistant.js, assistant/hmx-assist.js). Rows in _context/LIMITS.md.
   assistant: Object.freeze({

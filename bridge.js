@@ -362,6 +362,7 @@ console.log(`tasks: dir ${tasks.enabled ? 'set' : 'unset'}`);
 const sessionRoutes = require('./sessions/routes').createSessionRoutes({
   lineage: tasks.enabled ? tasks.lineage : undefined,   // p45 S2: taskName/spawnedBy/continues on list rows
   machineId: MACHINE_ID,
+  onSymptom: (kind) => health.onSymptom(kind),   // p57 H3: health is declared below; called only after a list build
   screenStatus: () => rdSetup.cached() || rdSetup.status(),   // p41 D189: stale-while-revalidate; awaits only the first probe (rdSetup is built below; per request only)
   privateCheck: (refs) => privacy.verdict(refs),
   backend: BACKEND,
@@ -425,10 +426,15 @@ const health = require('./lib/health').createHealth({
   tunnelFixCooldownMs: cfgLimits.get('health', 'tunnelFixCooldownMs'),
   // 'auto' fix only inside the app bundle: restart ONLY its own tunnel agent (never bootout, never sign out).
   ...(IN_APP_BUNDLE ? { tunnelRestart: restartTunnelAgent } : {}),
+  panes: () => sessionRoutes.panes(),                    // p57 H3
+  relinkPanes: (list) => sessionRoutes.relinkPanes(list),
+  symptomDebounceMs: cfgLimits.get('health', 'symptomDebounceMs'),
+  log: (line) => console.log(line),
 });
 // p57 H2: POST /cmux/health/fix {id}. Button/auto fixes run on request only:
 //   hooks  -> lib/hooks-install.js (the person pressed Install; spec D1, never silently)
 //   tunnel -> health.fix('tunnel') (H4: restart only this Bridge's tunnel agent, with its cooldown)
+//   panes  -> health.fix('panes') (H3: re-link tmux sessions to their live cmux pane; session env only)
 // Runs the fix, re-runs the checks and answers the fixed check. One fix per id at a time. Unknown id = 400.
 const fixInFlight = new Map();   // id -> Promise<{ ok, refused?|reason?, ... }>
 function runFix(id) {
@@ -439,7 +445,7 @@ function runFix(id) {
   }
   return health.fix(id).then((r) => (r && r.ok ? { ok: true, result: { reason: r.reason } } : { ok: false, reason: (r && r.reason) || 'fix_failed' }));
 }
-const FIX_IDS = new Set(['hooks', 'tunnel']);
+const FIX_IDS = new Set(['hooks', 'tunnel', 'panes']);   // p57 H3: panes -> health.fix('panes') (tmux session env re-link)
 function cmuxHealthFix(req, res) {
   cmuxReadBody(req, (b) => {
     const id = b && typeof b.id === 'string' ? b.id : '';

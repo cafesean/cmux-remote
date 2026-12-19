@@ -38,7 +38,7 @@ async function runWith(over) { return byId(await createHealth(fakeDeps(over)).ru
 test('all ok: every check answers ok with fix null and the shape', async () => {
   const h = createHealth(fakeDeps());
   const checks = await h.run();
-  assert.deepEqual(checks.map((c) => c.id), ['cmux', 'cmux-version', 'status-source', 'hooks', 'tunnel', 'single-copy']);
+  assert.deepEqual(checks.map((c) => c.id), ['cmux', 'cmux-version', 'panes', 'status-source', 'hooks', 'tunnel', 'single-copy']);
   for (const c of checks) {
     assert.equal(c.state, 'ok', c.id);
     assert.equal(c.fix, null, c.id);

@@ -151,21 +151,25 @@ async function batchSurfaceIds(tmux, socket, list) {
   // A section counts only once its end marker printed: a chain cut short inside it proves nothing about it.
   let cur = null;
   let id = null;
+  let wid = null;
   let next = 0;
   for (const line of out.split('\n')) {
     if (line.startsWith(ENV_MARK)) {
       const i = Number(line.slice(ENV_MARK.length));
       cur = i === next ? list[i] : null;
       id = null;
+      wid = null;
       continue;
     }
     if (line.startsWith(ENV_END)) {
-      if (cur && Number(line.slice(ENV_END.length)) === next) { cur.surfaceId = id; done.add(cur); next++; }
+      if (cur && Number(line.slice(ENV_END.length)) === next) { cur.surfaceId = id; cur.workspaceId = wid; done.add(cur); next++; }
       cur = null;
       continue;
     }
     const m = cur && /^CMUX_SURFACE_ID=(\S+)/.exec(line);
     if (m) id = m[1];
+    const w = cur && /^CMUX_WORKSPACE_ID=(\S+)/.exec(line);   // p57 H3: a session that had a cmux pane
+    if (w) wid = w[1];
   }
   return { done, failed: ok ? null : (list[next] || null) };
 }
@@ -187,10 +191,10 @@ async function tmuxSurfaceIds(tmux, socket, all, now) {
   let due = [];
   for (const s of all) {
     const c = cache.get(s.name);
-    if (c && c.created === s.created && now - c.at < refreshMs) s.surfaceId = c.surfaceId;
+    if (c && c.created === s.created && now - c.at < refreshMs) { s.surfaceId = c.surfaceId; s.workspaceId = c.workspaceId || null; }
     else due.push(s);
   }
-  const keep = (s) => cache.set(s.name, { created: s.created, surfaceId: s.surfaceId || null, at: now });
+  const keep = (s) => cache.set(s.name, { created: s.created, surfaceId: s.surfaceId || null, workspaceId: s.workspaceId || null, at: now });
   const alone = [];
   for (let round = 0; due.length && round < LIMITS.envBatchRounds; round++) {
     const { done, failed } = await batchSurfaceIds(tmux, socket, due);
@@ -744,6 +748,74 @@ async function orphanTmuxTabs(liveIds, deps) {
   return out;
 }
 
+// ---- p57 H3: the health `panes` check and its auto re-link -----------------------------------------
+//
+// After a cmux restart the re-attached tmux clients carry no CMUX_SURFACE_ID, and the session env still names
+// the dead pane, so every Claude pane draws as a terminal. unlinkedPanes finds the tmux sessions that run
+// claude, are shown by a cmux-app client, and that no live surface links to (neither the session env nor a
+// client env names a live surface). For each, the live surface that shows it (attach title, or the D264
+// screen match) is its re-link target. live = [{ id, title, workspace }] (the cmux tree tabs).
+// -> [{ socket, name, hadPane, surface: id|null, workspace: id|null }]
+const up = (x) => String(x || '').toUpperCase();
+async function unlinkedPanes(live, deps) {
+  const d = deps || {};
+  const snap = await (d.procSnapshot ? d.procSnapshot() : snapshot(d));
+  if (!snap || !snap.table) return [];
+  const tabs = (live || []).filter((t) => t && t.id);
+  const liveIds = new Set(tabs.map((t) => up(t.id)));
+  let clients;
+  try { clients = await clientOwners(snap, d); } catch (_) { clients = new Map(); }
+  const linked = new Set();
+  const claimed = new Set();   // live surfaces some session already answers to
+  for (const s of snap.sessions || []) {
+    if (s.surfaceId && liveIds.has(up(s.surfaceId)) && ownerOf(snap.sessions, s.surfaceId) === s) { linked.add(s); claimed.add(up(s.surfaceId)); }
+  }
+  for (const [k, s] of clients) if (liveIds.has(up(k))) { linked.add(s); claimed.add(up(k)); }
+  const found = [];
+  for (const s of snap.sessions || []) {
+    if (linked.has(s)) continue;
+    if (!(s.clientPids || []).some((pid) => underCmuxApp(snap.table, pid))) continue;   // detached: a tmux-only row, not a lost link
+    const p = activePane(s);
+    const a = p ? findAgent(snap.table, p.pid) : null;
+    if (!a || a.kind !== 'claude') continue;
+    found.push({ socket: s.socket, name: s.name, hadPane: !!(s.surfaceId || s.workspaceId), surface: null, workspace: null, session: s });
+  }
+  if (!found.length) return [];
+  // The live surface that shows each one: unclaimed tabs only, attach title first, then the screen match.
+  for (const t of tabs) {
+    if (claimed.has(up(t.id))) continue;
+    let owner = attachedSession(snap, t);
+    if (!owner) { try { owner = await screenOwner(snap, t.id, d); } catch (_) { owner = null; } }
+    const f = owner && found.find((x) => x.session === owner && !x.surface);
+    if (f) { f.surface = t.id; f.workspace = t.workspace || null; }
+  }
+  return found.map(({ session, ...rest }) => rest);
+}
+
+// Re-link: write the live pane's ids into the tmux session env (Bridge-owned state, D3). Only sessions that HAD a
+// pane and whose live pane was found; never opens or closes a cmux pane, never sends keys. One log line per fix.
+// -> number of sessions re-linked.
+async function relinkPanes(found, deps) {
+  const d = deps || {};
+  const tmux = d.tmuxAt || defaultTmux;
+  const log = d.log || (() => {});
+  let n = 0;
+  for (const f of found || []) {
+    if (!f || !f.hadPane || !f.surface || !f.socket || !f.name) continue;
+    const t = `=${f.name}`;   // exact-name target; passed as one argv entry (no shell), so no zsh EQUALS expansion
+    const args = ['set-environment', '-t', t, 'CMUX_SURFACE_ID', String(f.surface)];
+    if (f.workspace) args.push(';', 'set-environment', '-t', t, 'CMUX_WORKSPACE_ID', String(f.workspace));
+    try {
+      await site('procs.relink', () => tmux(f.socket, args));
+      const c = surfaceIdCache.get(f.socket);
+      if (c) c.delete(f.name);   // next snapshot re-reads this session's env
+      n++;
+      log(`health panes relink session=${f.name} ok`);
+    } catch (_) { log(`health panes relink session=${f.name} fail`); }
+  }
+  return n;
+}
+
 // A minted tmux-only surface id (orphanTmuxTabs) -> {socket, pane} when that pane still exists on a
 // server with the id's epoch; anything else (a cmux uuid, a stale id) -> null.
 async function tmuxTargetFor(surfaceId, deps) {
@@ -846,4 +918,4 @@ async function tmuxGrid(target, deps) {
   return { seq, grid: redactGrid(grid) };
 }
 
-module.exports = { resetSurfaceIdCache, attachedSession, envOwner, surfaceOwner, screenOwner, matchScreen, gridLines, resetScreenCache, clientOwners, directAgents, underCmuxApp, tmuxNameFor, agentFor, orphanTmuxTabs, tmuxTargetFor, tmuxKeyTargetFor, tmuxSend, tmuxScreenText, tmuxGrid, snapshot, findAgent, findHarness, parsePs, claudeTranscriptOf, codexTranscriptOf, defaultSockets, ownerOf, LIMITS };
+module.exports = { resetSurfaceIdCache, attachedSession, envOwner, surfaceOwner, screenOwner, matchScreen, gridLines, resetScreenCache, clientOwners, directAgents, underCmuxApp, tmuxNameFor, agentFor, orphanTmuxTabs, unlinkedPanes, relinkPanes, tmuxTargetFor, tmuxKeyTargetFor, tmuxSend, tmuxScreenText, tmuxGrid, snapshot, findAgent, findHarness, parsePs, claudeTranscriptOf, codexTranscriptOf, defaultSockets, ownerOf, LIMITS };
