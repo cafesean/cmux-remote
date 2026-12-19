@@ -73,7 +73,11 @@ const planPolicy = process.env.HMX_PLAN_STATE_DIR
   ? planPolicyLib.createPolicy({ stateDir: process.env.HMX_PLAN_STATE_DIR,
     hub: planPolicyLib.createHubClient({ base: process.env.HMX_HUB_URL || 'https://hub.appmatic.io' }) })
   : null;
+// p57 RD1: Tailscale entries in a paired device's record. No direct (pinned TLS) listener exists yet, so the
+// port is null and no entry is ever sent or exec run; the listener story supplies its port here.
+const tailscaleReach = require('./lib/tailscale-reach').createTailscaleReach({ port: () => null });
 const pairing = require('./lib/pairing').createPairing({ serverToken: SERVER_TOKEN, publicUrl: process.env.PUBLIC_URL || '', policy: planPolicy,
+  direct: () => tailscaleReach.entries(),
   confirm: String(process.env.PAIR_LOCAL || '').toLowerCase() === 'off' ? confirmDialog.disabledConfirm : confirmDialog.createConfirm(),
   localMachine: () => { const m = MACHINES.find((x) => x.socketPath || loopbackHttp(x.baseUrl)); return m ? m.id : null; },
   // D296: an opaque id of this Mac for /api/pair/hello (sha256 of the hostname; the hostname itself is not sent).

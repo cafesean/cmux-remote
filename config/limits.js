@@ -52,6 +52,12 @@ const LIMITS = Object.freeze({
     cmuxProbeTimeoutMs: 5000,     // `cmux ping` slower than this = cmux not reachable
     relayTimeoutMs: 10000,        // server.js GET /api/health waits this long for the daemon's /cmux/health
   }),
+  // p57 RD1: the Tailscale entry in a paired device's record (lib/tailscale-reach.js). Rows in _context/LIMITS.md.
+  direct: Object.freeze({
+    tailscaleExecTimeoutMs: 2000, // `tailscale status --json` slower than this = no entry (killed, SIGKILL)
+    tailscaleOutMax: 1048576,     // bytes of status output read; more = no entry
+    tailscaleCacheMs: 60000,      // a status result is reused this long; a stale read starts one refresh (single-flight)
+  }),
   // p54 V-4: the read-only Assistant session (lib/assistant.js, assistant/hmx-assist.js). Rows in _context/LIMITS.md.
   assistant: Object.freeze({
     readyMs: 45000,               // assistantReadyMs: start waits this long for the init probe + hmx-assist ready handshake, else 504 assistant_not_ready
