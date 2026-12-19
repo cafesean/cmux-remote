@@ -249,10 +249,9 @@ const pollCmuxP = (args, timeout) => new Promise((resolve) =>
 // p41 S2p: every JSON body passes the private-surface gate here. handleCmux records each request's
 // `res` (privateRes) so a body naming a private surface/pane/workspace answers 423 `private` before
 // any route sees it — no caller changes, and a route added later is covered by construction.
+// p58-U6h: an oversize body answers 413 `{result:'bad_request'}` before the close (lib/read-body.js readCapped).
 function cmuxReadBody(req, cb, cap = 256 * 1024) {
-  let body = '';
-  req.on('data', (c) => { body += c; if (body.length > cap) req.destroy(); });
-  req.on('end', () => {
+  readCapped(req, privateRes.get(req), cap, (body) => {
     let b;
     try { b = JSON.parse(body || '{}'); } catch (_) { return cb(null); }
     const run = () => { try { cb(b); } catch (_) { cb(null); } };
@@ -263,6 +262,7 @@ function cmuxReadBody(req, cb, cap = 256 * 1024) {
       .then((code) => (code ? gateRefuse(res, code) : run()));
   });
 }
+const { readCapped } = require('./lib/read-body');
 
 // ---------- filesystem browse (p4) ------------------------------------------
 // Roots come from cmux's OPEN WORKSPACES when FS_ROOTS is `workspace-cwds` (the default).
