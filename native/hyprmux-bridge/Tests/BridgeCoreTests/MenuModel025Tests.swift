@@ -17,21 +17,21 @@ final class MenuModel025Tests: XCTestCase {
 
   func testSignedOut() {
     let m = MenuModel.items(MenuInput(status: "Online", hostname: "abc1.hyprmux.com", version: "0.2.5"))
-    XCTAssertEqual(titles(m), ["(HyprMux · Online)", "Sign In…", "Connect a Device…", "Copy Diagnostics", "-", "Allow Remote Access", "-", "Set Up…", "Settings…", "Check for Updates…", "-",
+    XCTAssertEqual(titles(m), ["(HyprMux Bridge 0.2.5)", "Sign In…", "Connect a Device…", "Copy Diagnostics", "-", "Allow Remote Access", "-", "Set Up…", "Settings…", "Check for Updates…", "-",
                                "Quit HyprMux Bridge"])
-    XCTAssertEqual(m[0], .info("HyprMux · Online", tooltip: "abc1.hyprmux.com"))
+    XCTAssertEqual(m[0], .info("HyprMux Bridge 0.2.5", tooltip: "abc1.hyprmux.com"))
   }
 
   func testSignedInPro() {
     let m = MenuModel.items(MenuInput(status: "Online", signedIn: true, email: "user@example.test", plan: "pro",
                                       canManagePlan: true, remoteAccessOn: true, version: "0.2.5"))
-    XCTAssertEqual(titles(m), ["(HyprMux · Online)", "user@example.test · Pro>[Manage Plan…,Sign Out]", "Connect a Device…",
+    XCTAssertEqual(titles(m), ["(HyprMux Bridge 0.2.5)", "user@example.test · Pro>[Manage Plan…,Sign Out]", "Connect a Device…",
                                "Devices…", "Copy Diagnostics", "-", "✓Allow Remote Access", "-", "Set Up…", "Settings…", "Check for Updates…", "-", "Quit HyprMux Bridge"])
   }
 
   func testSignedInFreeShowsProminentUpgradeUnderAccount() {
     let m = MenuModel.items(MenuInput(status: "Online", signedIn: true, email: "user@example.test", plan: "free", version: "0.2.5"))
-    XCTAssertEqual(titles(m), ["(HyprMux · Online)", "user@example.test · Free>[Sign Out]", "*Upgrade to Pro…",
+    XCTAssertEqual(titles(m), ["(HyprMux Bridge 0.2.5)", "user@example.test · Free>[Sign Out]", "*Upgrade to Pro…",
                                "Connect a Device…", "Devices…", "Copy Diagnostics", "-", "Allow Remote Access", "-", "Set Up…", "Settings…", "Check for Updates…", "-", "Quit HyprMux Bridge"])
     XCTAssertEqual(m[2], .prominent("Upgrade to Pro…", .upgrade))
     XCTAssertTrue(titles(m).contains("Check for Updates…"), "k195: Check for Updates always visible")
@@ -59,9 +59,9 @@ final class MenuModel025Tests: XCTestCase {
   func testOfflineAndProblems() {
     let m = MenuModel.items(MenuInput(status: "Stopped", signedIn: true, email: "a@b.test", plan: "pro",
                                       problems: ["Couldn't reach hub"], version: "0.2.5"))
-    XCTAssertEqual(Array(titles(m).prefix(3)), ["(HyprMux · Offline)", "a@b.test · Pro>[Sign Out]", "(Couldn't reach hub)"])
-    XCTAssertEqual(m[0], .info("HyprMux · Offline", tooltip: "Remote access is off"))
-    XCTAssertEqual(MenuModel.statusLine(MenuInput(status: "Needs approval", version: "1")), "HyprMux · Needs approval")
+    XCTAssertEqual(Array(titles(m).prefix(3)), ["(HyprMux Bridge 0.2.5)", "a@b.test · Pro>[Sign Out]", "(Couldn't reach hub)"])
+    XCTAssertEqual(m[0], .info("HyprMux Bridge 0.2.5", tooltip: "Remote access is off"))
+    XCTAssertEqual(MenuModel.statusLine(MenuInput(status: "Needs approval", version: "1")), "HyprMux Bridge 1")
   }
 
   func testNoticeOnlyWhenReal() {
@@ -82,6 +82,6 @@ final class MenuModel025Tests: XCTestCase {
 
   func testHiddenSignIn() {
     let m = MenuModel.items(MenuInput(status: "Online", signInVisible: false, version: "0.2.5"))
-    XCTAssertEqual(titles(m), ["(HyprMux · Online)", "Connect a Device…", "Copy Diagnostics", "-", "Allow Remote Access", "-", "Set Up…", "Settings…", "Check for Updates…", "-", "Quit HyprMux Bridge"])
+    XCTAssertEqual(titles(m), ["(HyprMux Bridge 0.2.5)", "Connect a Device…", "Copy Diagnostics", "-", "Allow Remote Access", "-", "Set Up…", "Settings…", "Check for Updates…", "-", "Quit HyprMux Bridge"])
   }
 }

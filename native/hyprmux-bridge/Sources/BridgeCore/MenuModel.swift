@@ -92,7 +92,9 @@ public enum MenuModel {
   /// "Stopped" reads as Offline; every other status word is shown as is.
   public static func statusWord(_ status: String) -> String { status == "Stopped" ? "Offline" : status }
 
-  public static func statusLine(_ i: MenuInput) -> String { "HyprMux · \(statusWord(i.status))" }
+  /// p57 H6 (mockups/health-lines.html): the first line names the app and its version; the status stays in the
+  /// status item tooltip and the dimmed logo.
+  public static func statusLine(_ i: MenuInput) -> String { "HyprMux Bridge \(i.version)" }
 
   /// Signed-in account line: the email, never the raw subject.
   public static func accountLine(email: String?, plan: String?) -> String {

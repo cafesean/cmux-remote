@@ -110,6 +110,14 @@ final class SetupProblemsP57H6Tests: XCTestCase {
     XCTAssertEqual(buttons, ["Install", "Show Steps", "Copy Diagnostics"])
     let labels = v.allLabels()
     XCTAssertEqual(labels, ["Session status hooks are missing", "Phone alerts are not set up"])
+    // Mockup sizes (Chrome render of health-lines.html .win): <button> is border-box, so Install = min-width 84
+    // and Show Steps = its text + 26 (about 99, wider than Install, as drawn); row 10 + 26.2 + 10 (+1 hairline).
+    let w = v.allButtons().map { $0.intrinsicContentSize.width }
+    XCTAssertEqual(w[0], 84, accuracy: 0.5)
+    XCTAssertEqual(w[1], 99, accuracy: 3, "Show Steps as the mockup draws it")
+    XCTAssertEqual(v.allButtons()[0].intrinsicContentSize.height, 26.2, accuracy: 0.5)
+    XCTAssertEqual(MockStyle.rowHeight + 1, 47.2, accuracy: 0.5)
+    XCTAssertEqual(v.frame.height, (MockStyle.rowHeight + 1) * 2 + MockStyle.rowHeight, accuracy: 1.5)
     let png = try XCTUnwrap(v.pngData())
     XCTAssertGreaterThan(png.count, 1000)
     if let out = ProcessInfo.processInfo.environment["H6_PNG_OUT"] {

@@ -47,7 +47,7 @@ final class Permissions027Tests: XCTestCase {
 
   func testMenuPutsPermissionBlockUnderStatus() {
     let items = MenuModel.items(input(none))
-    XCTAssertEqual(items[0], .info("HyprMux · Online", tooltip: "Remote access is off"))
+    XCTAssertEqual(items[0], .info("HyprMux Bridge 0.2.7", tooltip: "Remote access is off"))
     XCTAssertEqual(items[1], .info(RemoteDesktopPermissions.needsPermissionText))
     XCTAssertEqual(items[2], .action("Allow Screen Recording…", .allowScreenRecording))
     XCTAssertEqual(items[3], .action("Allow Accessibility…", .allowAccessibility))
