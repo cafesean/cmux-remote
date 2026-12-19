@@ -93,9 +93,11 @@ test('no allowlisted interface: the door does not open (fake interface list, not
   w.done();
 });
 
-test('scope paths: rd = screen socket only; sessions = list, thread reads, send', () => {
+test('scope paths: rd = screen socket + own screen prefs (p57 Q4); sessions = list, thread reads, send', () => {
   assert.ok(pathAllowed('rd', '/api/cmux/screen/ws'));
-  assert.ok(!pathAllowed('rd', '/api/sessions'));
+  assert.ok(pathAllowed('rd', '/api/screen/prefs'));
+  for (const p of ['/api/sessions', '/api/screen/prefs/x', '/api/screen/prefsx', '/api/screen', '/api/cmux/screen/info', '/api/pair/devices']) assert.ok(!pathAllowed('rd', p), p);
+  assert.ok(!pathAllowed('sessions', '/api/screen/prefs'));
   for (const p of ['/api/sessions', '/api/sessions-stream', '/api/sessions/s1/thread', '/api/sessions/s1/thread-stream', '/api/cmux/send']) assert.ok(pathAllowed('sessions', p), p);
   for (const p of ['/api/cmux/screen/ws', '/api/pair/devices', '/api/cmux/fs/read', '/api/cmux/accounts', '/', '/api/cmux/screen/mouse']) assert.ok(!pathAllowed('sessions', p), p);
 });

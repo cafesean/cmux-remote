@@ -221,6 +221,29 @@ test('p57 RD1 door on the real server.js under bun: a-e', { skip: !BUN && 'bun n
     s.destroy();
   });
 
+  await t.test('(a2) p57 Q4: /api/screen/prefs GET + POST through the pinned door on an rd ticket, as the device', async () => {
+    const m = await mint('rd');
+    const s = await pinned(m.endpoints[0], m.spki);
+    s.write(head('GET', '/api/screen/prefs?scope=rd&machine=m1&display=1', { 'x-hmx-lan-ticket': m.ticket }));
+    const g = await readResponse(s);
+    assert.strictEqual(g.status, 200, fail(JSON.stringify(g)));
+    assert.deepStrictEqual(JSON.parse(g.body), { fitToDevice: false }, 'off on a new pairing');
+    // Same admitted connection: the redeemed device sets its own pref; a header token is not what counts.
+    const body = JSON.stringify({ fitToDevice: true });
+    s.write(`POST /api/screen/prefs HTTP/1.1\r\nhost: lan.example.test\r\ncontent-type: application/json\r\ncontent-length: ${Buffer.byteLength(body)}\r\n\r\n${body}`);
+    const p = await readResponse(s);
+    assert.strictEqual(p.status, 200, fail(JSON.stringify(p)));
+    assert.deepStrictEqual(JSON.parse(p.body), { fitToDevice: true });
+    const rec = JSON.parse(fs.readFileSync(path.join(tmp, 'devices.json'), 'utf8')).devices.find((d) => d.id === DEV);
+    assert.strictEqual(rec.fitToDevice, true, 'stored on the presenting device record');
+    // rd scope still reaches nothing else on that connection.
+    s.write(head('GET', '/api/sessions', {}));
+    assert.strictEqual((await readResponse(s)).status, 404);
+    s.destroy();
+    // The tunnel path answers the same record.
+    assert.deepStrictEqual((await req(P, 'GET', '/api/screen/prefs', { headers: { authorization: `Bearer ${KEY}` } })).json, { fitToDevice: true });
+  });
+
   let ws = null;
   const wsMsgs = [];
   await t.test('(b) WS upgrade with scope rd to the screen route -> 101 and the welcome frame', async () => {

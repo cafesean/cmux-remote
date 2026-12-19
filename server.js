@@ -110,7 +110,7 @@ const lanDoor = LAN_DIRECT && planPolicy && lanCert ? lanDoorLib.createLanDoor({
   track: ({ cred, rec, close }) => planPolicy.track({ cred, machineId: rec.machine, local: false, keys: () => pairing.list(),
     currentDev: () => pairing.byId(cred.dev.id),
     credOk: () => !!pairing.byId(cred.dev.id) && pairing.byId(cred.dev.id).keyHash === cred.dev.keyHash, close }),
-  target: (scope) => lanInnerTarget(scope),
+  target: (scope, p) => lanInnerTarget(scope, p),
   // Tests only: HMX_LAN_DOOR_LOOPBACK=1 binds the door on 127.0.0.1 alone (never wider) so a boot test can reach it.
   bindHosts: process.env.HMX_LAN_DOOR_LOOPBACK === '1' ? ['127.0.0.1'] : undefined,
   log: (m) => console.log(`${new Date().toISOString()} ${m}`) }) : null;
@@ -784,6 +784,21 @@ async function handleApi(req, res, u) {
       machineId: cm ? cm.id : null, machineIds: machineOrder(), keys: pairing.list() });
     if (refusal) return planPolicyLib.respond(res, refusal);
     trackPlanSession(req, res, u, planCred(req, u), cm ? cm.id : null);
+  }
+
+  // RD2-d1 (p57 § 6.3.1): this device's Remote Desktop prefs, on its own record. Only a paired device's own
+  // credential (tunnel key or door session, via planCred) sets them; a revoked key fails authed() above, a plan
+  // refusal (downgrade, pause) is answered by the policy above. The server token or an open server is not a device.
+  if (p === '/api/screen/prefs' && (req.method === 'GET' || req.method === 'POST')) {
+    const cred = planCred(req, u);
+    if (cred.kind !== 'device') return sendJson(res, 403, { error: 'device_only' });
+    if (req.method === 'GET') { const r = pairing.screenPrefs(cred.dev.id); return r ? sendJson(res, 200, r) : sendJson(res, 404, { error: 'not_found' }); }
+    return readBody(req, (b) => {
+      if (!b || typeof b !== 'object' || typeof b.fitToDevice !== 'boolean' || Object.keys(b).some((k) => k !== 'fitToDevice')) return sendJson(res, 400, { error: 'bad_request' });
+      const r = pairing.setScreenPrefs(cred.dev.id, { fitToDevice: b.fitToDevice });
+      if (r === 'ok') return sendJson(res, 200, pairing.screenPrefs(cred.dev.id));
+      return sendJson(res, r === 'not_found' ? 404 : 500, { error: r });
+    });
   }
 
   // ----- radar (p5) — mounted only when RADAR_ENABLED is set; `radar &&` is the whole switch -----
@@ -1599,9 +1614,18 @@ const { screenInfoFromBridge } = require('./lib/screen-ws');
 const keyCapture = require('./lib/key-capture').createKeyCapture({ log: (m) => console.log(`${new Date().toISOString()} ${m}`) });
 // lib/screen-ws.js owns gates, the grant ledger and input epochs; the Bun front door can call screenWs.attach().
 const wsLib = require('./lib/ws');
+const fitLib = require('./lib/fit-watchdog');
 const screenWs = require('./lib/screen-ws').createScreenWs({
   serverToken: () => SERVER_TOKEN, authed, findMachine, accept: wsLib.accept, refuse: wsLib.refuse,
   udp: screenUdp ? { offer: (req, hooks) => screenUdp.offer(lanSession(req), hooks) } : null,
+  // RD2-f (p57 § 6.3.1): this server holds the device record. A device with fitToDevice on whose hello carries
+  // points gets a fit want (serial Q5, stored at first fit); the Bridge adds its gate, journal and limits.
+  fitWant: (ctx, hello) => {
+    const cred = planCred(ctx.req, ctx.u);
+    const dev = cred.kind === 'device' ? pairing.byId(cred.dev.id) : null;
+    if (!dev || dev.fitToDevice !== true || dev.keyHash !== cred.dev.keyHash) return null;
+    return fitLib.fitWant(dev, hello, pairing.fitSerial(dev.id));
+  },
   policy: planPolicy ? {
     authorize: async (req, u, ctx) => { const r = await planPolicy.authorize(req, u, ctx); return r ? { status: r.status, body: r.body } : null; },
     plan: () => planPolicy.planCode(),
@@ -1616,9 +1640,9 @@ const screenWs = require('./lib/screen-ws').createScreenWs({
     },
   } : null,
   bridge: {
-    open(m, { display, displayId, gen, epoch }, onChunk, onEnd) {
+    open(m, { display, displayId, gen, epoch, fit }, onChunk, onEnd) {
       const ctrl = new AbortController();
-      const qs = new URLSearchParams({ displayId: String(displayId != null ? displayId : display), gen: String(gen), epoch: String(epoch) });
+      const qs = new URLSearchParams({ displayId: String(displayId != null ? displayId : display), gen: String(gen), epoch: String(epoch), ...fitLib.wantToQuery(fit) });
       upstream(m, `/cmux/screen/video?${qs}`, { headers: { 'x-bridge-secret': m.secret, ...accessHeaders(m) }, signal: ctrl.signal }).then(async (up) => {
         if (!up.ok || !up.body) return onEnd(up.status || 502);
         const reader = up.body.getReader();
@@ -1648,9 +1672,10 @@ const FRONT = frontDoor.isBun();
 if (!FRONT) httpServer.on('upgrade', (req, socket, head) => { if (lanSession(req)) req.headers.host = 'lan-door.invalid'; screenWs.handleUpgrade(req, socket, head); });
 // f1b-L3: where the door hands an admitted connection: the screen socket listener for 'rd', node:http for
 // 'sessions' (one listener under Node). Loopback TCP only; none = no direct path.
-function lanInnerTarget(scope) {
+function lanInnerTarget(scope, p) {
   if (FRONT) {
-    const port = front ? (scope === 'rd' ? front.wsPort : front.innerPort) : null;
+    // p57 Q4: an rd ticket also reaches /api/screen/prefs, a plain request: only the screen socket goes to the WS listener.
+    const port = front ? (scope === 'rd' && (p === undefined || p === lanDoorLib.WS_PATH) ? front.wsPort : front.innerPort) : null;
     return port ? { host: '127.0.0.1', port } : null;
   }
   const a = httpServer.address();

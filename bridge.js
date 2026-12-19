@@ -2772,7 +2772,14 @@ const BROWSER_SHOT_MIN_MS = Math.max(0, Number(process.env.BROWSER_SHOT_MIN_MS) 
 const BROWSER_SHOT_MAX_BYTES = Math.max(1, Number(process.env.BROWSER_SHOT_MAX_BYTES) || 1536 * 1024);
 const browserShotLimiter = require('./lib/shot-limiter').createShotLimiter({ minMs: BROWSER_SHOT_MIN_MS });
 // p41 D97: Mac screen — lib/mac-screen.js owns flags, TCC errors, limits; text rides osascript stdin.
+// RD-2 (p57 § 6.3.1): fit-to-device watchdog + SPI gate. Journal lives in the Bridge state dir.
+const fitWatchdog = require('./lib/fit-watchdog').createFitWatchdog({
+  journalPath: require('./lib/hm-home').statePath(require('./lib/fit-watchdog').JOURNAL_NAME,
+    path.join(os.homedir(), '.config', 'cmux-remote', require('./lib/fit-watchdog').JOURNAL_NAME)),
+  lookup: () => require('./lib/screen-stream').helperLookup({ run: () => { throw new Error('no build'); } }) });
+fitWatchdog.check('bridge_start').catch(() => {});
 const macScreen = require('./lib/mac-screen').createMacScreen({ childEnv: () => secretsIn.childEnv(),
+  fitAvailability: () => fitWatchdog.availability(),
   secret: SECRET, host: HOST, socket: SOCKET, captureGranted: () => screenRecordingTruth(), probeCapture: false,
   refreshGrant: () => rdSetup.status({ fresh: true }) });   // p56 S4f: no capture-based grant probe
 // p43: video Remote Desktop helper owner. Same flags (insecure-LAN force-off included) and D253 guard as the
@@ -2780,7 +2787,7 @@ const macScreen = require('./lib/mac-screen').createMacScreen({ childEnv: () => 
 const screenStream = require('./lib/screen-stream').createScreenStream({ flags: macScreen.flags,
   captureBlocked: () => screenRecordingTruth() === false, jxaRelease: () => macScreen.jxaRelease(),
   jpegIdle: () => macScreen.jpegIdle(), focusSecure: (o) => macScreen.focusSecure(o),
-  lockState: (o) => macScreen.lockState(o) });
+  lockState: (o) => macScreen.lockState(o), onHelperExit: () => { fitWatchdog.check('helper_exit').catch(() => {}); } });
 macScreen.setInputGate(() => screenStream.jpegInputAllowed());
 macScreen.setViewerActive(() => screenStream.viewerCount() > 0);   // p56 S4f: dialog OCR only while a viewer streams
 // GET /cmux/screen/video?displayId=&gen=&epoch= -> chunked body of framed helper packets until the client goes.
@@ -2791,7 +2798,10 @@ function cmuxScreenVideo(req, res, u) {
   if (!Number.isInteger(displayId) || displayId < 1 || displayId > 0xffffffff) return send(res, 400, { error: 'bad_display' });
   if (!Number.isInteger(gen) || gen < 0 || gen > 0xffffffff || !Number.isInteger(epoch) || epoch < 0) return send(res, 400, { error: 'bad_gen' });
   const sink = { write: (b) => { if (!res.writableEnded && !res.destroyed) res.write(b); } };
-  const a = screenStream.attach(displayId, gen, sink);
+  // RD2-f: the server's fit want (fitW/fitH/fitScale/fitSerial) + this Bridge's gate, journal and limits. Every
+  // open states its start opts, so a viewer without fit never inherits an earlier viewer's fit.
+  const fit = fitWatchdog.finish(require('./lib/fit-watchdog').wantFromQuery(u.searchParams));
+  const a = screenStream.attach(displayId, gen, sink, { start: fit ? { fit } : {} });
   if (!a.ok) return send(res, a.status || 503, { error: a.error, ...(a.flag ? { flag: a.flag } : {}), ...(a.need ? { need: a.need } : {}), ...(a.fallback ? { fallback: true } : {}) });
   res.writeHead(200, { 'content-type': 'application/octet-stream', 'cache-control': 'no-store', 'x-accel-buffering': 'no' });
   if (typeof res.flushHeaders === 'function') res.flushHeaders();
