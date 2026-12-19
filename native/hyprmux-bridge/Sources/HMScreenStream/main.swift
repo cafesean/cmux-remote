@@ -622,7 +622,7 @@ final class Streamer: NSObject, SCStreamOutput, SCStreamDelegate {
     kbps = c.int("kbps") ?? kbps; fps = c.int("fps") ?? fps
     // RD2-b: a fit request makes (or keeps) the virtual display and captures it; none ends a running fit.
     lastFit = c.fields["fit"]
-    let fitId = synthetic ? nil : fit.begin(FitRequest.from(c.fields), locked: sessionLocked())
+    let fitId = synthetic ? nil : fit.begin(fields: c.fields, locked: sessionLocked())
     let descs = screenDescs()
     let want = fitId ?? c.uint("displayId")
     let n = want.flatMap { id in descs.firstIndex { $0.displayId == id }.map { $0 + 1 } } ?? (want == nil ? 1 : nil)
@@ -800,9 +800,9 @@ final class Streamer: NSObject, SCStreamOutput, SCStreamDelegate {
 }
 
 /// CGSSessionScreenIsLocked from the console session dictionary (public CGSessionCopyCurrentDictionary).
+// Fit-only lock read (its one caller is the fit start). Fails closed: no session dictionary = locked (HMX-216 Q6).
 func sessionLocked() -> Bool {
-  guard let d = CGSessionCopyCurrentDictionary() as? [String: Any] else { return false }
-  return (d["CGSSessionScreenIsLocked"] as? Bool) ?? ((d["CGSSessionScreenIsLocked"] as? NSNumber)?.boolValue ?? false)
+  fitLocked(CGSessionCopyCurrentDictionary() as? [String: Any])
 }
 
 func runHelper(synthetic: Bool, dryInput: Bool) -> Never {

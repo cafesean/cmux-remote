@@ -34,7 +34,7 @@ public struct LiveVirtualDisplayFactory: VirtualDisplayFactory {
     guard let d = CGVirtualDisplay(descriptor: desc) else { return nil }
     let settings = CGVirtualDisplaySettings()
     settings.hiDPI = size.hiDPI ? 1 : 0
-    settings.modes = [CGVirtualDisplayMode(width: UInt(size.ptsW), height: UInt(size.ptsH), refreshRate: FitLimits.refreshHz)]
+    settings.modes = [CGVirtualDisplayMode(width: UInt(size.ptsW), height: UInt(size.ptsH), refreshRate: size.refreshHz)]
     guard d.apply(settings) else { return nil }   // d released here -> display removed
     return LiveVirtualDisplayHandle(d)
   }

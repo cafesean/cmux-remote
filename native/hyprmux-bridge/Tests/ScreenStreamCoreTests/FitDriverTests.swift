@@ -17,8 +17,12 @@ final class FitDriverTests: XCTestCase {
   let path = "/example/state/rd2-journal.json"
 
   func req(_ w: Double = 1194, _ h: Double = 834, scale: Double = 2, serial: UInt32 = 7) -> FitRequest {
-    FitRequest(ptsW: w, ptsH: h, scale: scale, serial: serial, journalPath: path)
+    FitRequest(ptsW: w, ptsH: h, scale: scale, serial: serial, journalPath: path,
+               minShortEdgePt: 768, maxLongEdgePt: 3072, refreshHz: 60)
   }
+  // Example limits as the Bridge sends them in the fit object (config/limits.js screenFit).
+  let lim: [String: Any] = ["minShortEdgePt": 768, "maxLongEdgePt": 3072, "refreshHz": 60]
+  func fit(_ f: [String: Any]) -> [String: Any] { ["fit": f.merging(lim) { a, _ in a }] }
 
   func makeDriver(factory: FakeFactory, config: FakeConfig, store: FakeStore, lines: @escaping (String) -> Void) -> FitDriver {
     FitDriver(make: { s in FitSession(factory: factory, config: config, store: s, pid: 42, now: { 1 }) },
@@ -26,12 +30,49 @@ final class FitDriverTests: XCTestCase {
   }
 
   func testFitRequestParse() {
-    let ok = FitRequest.from(["fit": ["ptsW": 1194, "ptsH": 834, "scale": 2, "serial": 3, "journal": "/x/j.json"]])
-    XCTAssertEqual(ok, FitRequest(ptsW: 1194, ptsH: 834, scale: 2, serial: 3, journalPath: "/x/j.json"))
+    let ok = FitRequest.from(fit(["ptsW": 1194, "ptsH": 834, "scale": 2, "serial": 3, "journal": "/x/j.json"]))
+    XCTAssertEqual(ok, FitRequest(ptsW: 1194, ptsH: 834, scale: 2, serial: 3, journalPath: "/x/j.json",
+                                  minShortEdgePt: 768, maxLongEdgePt: 3072, refreshHz: 60))
     XCTAssertNil(FitRequest.from([:]))
-    XCTAssertNil(FitRequest.from(["fit": ["ptsW": 1194, "ptsH": 834, "journal": "relative.json"]]))
-    XCTAssertNil(FitRequest.from(["fit": ["ptsW": 1194, "ptsH": 834, "journal": "/x", "serial": 0]]))
-    XCTAssertEqual(FitRequest.from(["fit": ["ptsW": 10, "ptsH": 20, "journal": "/x"]])?.scale, 1)
+    XCTAssertNil(FitRequest.from(fit(["ptsW": 1194, "ptsH": 834, "journal": "relative.json"])))
+    XCTAssertNil(FitRequest.from(fit(["ptsW": 1194, "ptsH": 834, "journal": "/x", "serial": 0])))
+    XCTAssertEqual(FitRequest.from(fit(["ptsW": 10, "ptsH": 20, "journal": "/x"]))?.scale, 1)
+  }
+
+  func testFitWithoutLimitsRefused() {
+    // Q3: the limits have one home (Bridge config/limits.js); a fit object missing any of them is no fit.
+    let base: [String: Any] = ["ptsW": 1194, "ptsH": 834, "scale": 2, "serial": 3, "journal": "/x/j.json"]
+    XCTAssertNil(FitRequest.from(["fit": base]))
+    for k in ["minShortEdgePt", "maxLongEdgePt", "refreshHz"] {
+      var l = lim; l.removeValue(forKey: k)
+      XCTAssertNil(FitRequest.from(["fit": base.merging(l) { a, _ in a }]), "missing \(k)")
+    }
+    XCTAssertNil(FitRequest.from(["fit": base.merging(["minShortEdgePt": 4000, "maxLongEdgePt": 3072, "refreshHz": 60]) { a, _ in a }]))
+    XCTAssertNil(FitRequest.from(["fit": base.merging(["minShortEdgePt": 768, "maxLongEdgePt": 3072, "refreshHz": 0]) { a, _ in a }]))
+  }
+
+  func testBeginFieldsBadFitLogsAndRunsNoFit() {
+    let f = FakeFactory(), c = FakeConfig([builtIn]), s = FakeStore()
+    var lines: [String] = []
+    let d = makeDriver(factory: f, config: c, store: s) { lines.append($0) }
+    XCTAssertNil(d.begin(fields: ["fit": ["ptsW": 1194, "ptsH": 834, "scale": 2, "serial": 3, "journal": path]], locked: false))
+    XCTAssertTrue(f.made.isEmpty); XCTAssertTrue(s.writes.isEmpty)
+    XCTAssertEqual(lines, ["rd2 fit refused reason=bad_fit"])
+    lines = []
+    XCTAssertNil(d.begin(fields: [:], locked: false), "no fit key = no fit, nothing logged")
+    XCTAssertEqual(lines, [])
+    XCTAssertEqual(d.begin(fields: fit(["ptsW": 1194, "ptsH": 834, "scale": 2, "serial": 3, "journal": path]), locked: false), 9_000)
+    XCTAssertEqual(lines, ["rd2 fit start id=9000 1194x834 hidpi=1"])
+    XCTAssertEqual(f.made.count, 1)
+  }
+
+  func testFitLockedFailsClosed() {
+    XCTAssertTrue(fitLocked(nil), "no session dictionary = locked")
+    XCTAssertFalse(fitLocked([:]), "key absent = unlocked")
+    XCTAssertTrue(fitLocked(["CGSSessionScreenIsLocked": true]))
+    XCTAssertTrue(fitLocked(["CGSSessionScreenIsLocked": NSNumber(value: 1)]))
+    XCTAssertFalse(fitLocked(["CGSSessionScreenIsLocked": false]))
+    XCTAssertTrue(fitLocked(["CGSSessionScreenIsLocked": "garbage"]), "unreadable value = locked")
   }
 
   func testBeginStartsFitAndLogs() {

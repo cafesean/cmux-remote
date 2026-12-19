@@ -58,18 +58,14 @@ public enum FitPlacement: Equatable {
   case mirrorPhysical
 }
 
-public enum FitLimits {
-  /// Shorter edge of the virtual display, points. A phone's exact points (393 pt wide) leaves no room for the menu bar.
-  public static let minShortEdgePt = 768
-  /// Longer edge cap, points (pixels = 2x when HiDPI). Keeps the encoder inside its size.
-  public static let maxLongEdgePt = 3072
-  /// The virtual display's refresh rate.
-  public static let refreshHz = 60.0
-}
+// Limits (min short edge, max long edge, refresh) have ONE home: the Bridge's config/limits.js screenFit rows, sent
+// in every start-op fit object (FitRequest). No Swift copy (HMX-216 Q3).
 
 public struct FitSize: Equatable {
   public var ptsW: Int, ptsH: Int
   public var hiDPI: Bool
+  /// The virtual display's refresh rate (Hz), from the fit object's refreshHz.
+  public var refreshHz: Double
   public var pxW: Int { hiDPI ? ptsW * 2 : ptsW }
   public var pxH: Int { hiDPI ? ptsH * 2 : ptsH }
 
@@ -77,15 +73,16 @@ public struct FitSize: Equatable {
   /// shorter edge reaches minShortEdgePt, then down so the longer edge stays within maxLongEdgePt; even sizes.
   /// nil for an unusable request (non-finite, zero, negative).
   public static func compute(clientPtsW: Double, clientPtsH: Double, clientScale: Double,
-                             minShort: Int = FitLimits.minShortEdgePt, maxLong: Int = FitLimits.maxLongEdgePt) -> FitSize? {
+                             minShort: Int, maxLong: Int, refreshHz: Double) -> FitSize? {
     guard clientPtsW.isFinite, clientPtsH.isFinite, clientPtsW >= 1, clientPtsH >= 1 else { return nil }
+    guard minShort >= 1, maxLong >= minShort, refreshHz.isFinite, refreshHz > 0 else { return nil }
     var w = clientPtsW, h = clientPtsH
     let short = min(w, h)
     if short < Double(minShort) { let k = Double(minShort) / short; w *= k; h *= k }
     let long = max(w, h)
     if long > Double(maxLong) { let k = Double(maxLong) / long; w *= k; h *= k }
     let ew = max(Int(w.rounded()) & ~1, 2), eh = max(Int(h.rounded()) & ~1, 2)
-    return FitSize(ptsW: ew, ptsH: eh, hiDPI: clientScale.isFinite && clientScale >= 2)
+    return FitSize(ptsW: ew, ptsH: eh, hiDPI: clientScale.isFinite && clientScale >= 2, refreshHz: refreshHz)
   }
 }
 

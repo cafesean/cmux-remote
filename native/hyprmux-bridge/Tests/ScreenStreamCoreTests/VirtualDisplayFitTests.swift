@@ -48,33 +48,47 @@ final class VirtualDisplayFitTests: XCTestCase {
   let builtIn = SavedDisplay(displayId: 1, originX: 0, originY: 0, ptsW: 1512, ptsH: 982)
   let external = SavedDisplay(displayId: 2, originX: -1920, originY: -98, ptsW: 1920, ptsH: 1080)
   let mirror = SavedDisplay(displayId: 3, originX: 0, originY: 0, ptsW: 1512, ptsH: 982, mirrorOf: 1)
-  let ipad = FitSize(ptsW: 1194, ptsH: 834, hiDPI: true)
+  let ipad = FitSize(ptsW: 1194, ptsH: 834, hiDPI: true, refreshHz: 60)
+  // Example limits as the Bridge sends them (config/limits.js screenFit is the one home).
+  func size(_ w: Double, _ h: Double, _ sc: Double, minShort: Int = 768, maxLong: Int = 3072, hz: Double = 60) -> FitSize? {
+    FitSize.compute(clientPtsW: w, clientPtsH: h, clientScale: sc, minShort: minShort, maxLong: maxLong, refreshHz: hz)
+  }
 
   // MARK: size
 
   func testIPadPointsKeptAndHiDPI() {
-    XCTAssertEqual(FitSize.compute(clientPtsW: 1194, clientPtsH: 834, clientScale: 2), FitSize(ptsW: 1194, ptsH: 834, hiDPI: true))
+    XCTAssertEqual(size(1194, 834, 2), FitSize(ptsW: 1194, ptsH: 834, hiDPI: true, refreshHz: 60))
     XCTAssertEqual(ipad.pxW, 2388)
   }
 
   func testPhonePortraitScaledUpToMinShortEdgeAspectKept() {
-    let s = FitSize.compute(clientPtsW: 393, clientPtsH: 852, clientScale: 3)!
+    let s = size(393, 852, 3)!
     XCTAssertEqual(s.ptsW, 768)
     XCTAssertEqual(s.ptsH, 1664)   // 852 * 768/393 = 1665.0 -> even
     XCTAssertTrue(s.hiDPI)
   }
 
   func testHugeRequestCappedEvenSizes() {
-    let s = FitSize.compute(clientPtsW: 7001, clientPtsH: 3001, clientScale: 1)!
-    XCTAssertEqual(s.ptsW, FitLimits.maxLongEdgePt)
+    let s = size(7001, 3001, 1)!
+    XCTAssertEqual(s.ptsW, 3072)
     XCTAssertEqual(s.ptsH % 2, 0)
     XCTAssertFalse(s.hiDPI)
   }
 
   func testBadRequestsRefused() {
-    XCTAssertNil(FitSize.compute(clientPtsW: 0, clientPtsH: 800, clientScale: 2))
-    XCTAssertNil(FitSize.compute(clientPtsW: .nan, clientPtsH: 800, clientScale: 2))
-    XCTAssertNil(FitSize.compute(clientPtsW: 800, clientPtsH: -1, clientScale: 2))
+    XCTAssertNil(size(0, 800, 2))
+    XCTAssertNil(size(.nan, 800, 2))
+    XCTAssertNil(size(800, -1, 2))
+    XCTAssertNil(size(800, 600, 2, minShort: 2000, maxLong: 1000), "min short over max long")
+    XCTAssertNil(size(800, 600, 2, hz: 0))
+  }
+
+  func testLimitsFromTheRequestShapeTheSize() {
+    // Q3: the Bridge's numbers, not a Swift constant, decide the size and the refresh rate.
+    let s = size(393, 852, 3, minShort: 600, maxLong: 1000, hz: 30)!
+    XCTAssertEqual(s.ptsW, 460)    // 393 * 600/393 = 600 short -> 852*600/393 = 1300.8 long -> capped to 1000: 393*1000/852 = 461.3 -> even 460
+    XCTAssertEqual(s.ptsH, 1000)
+    XCTAssertEqual(s.refreshHz, 30)
   }
 
   // MARK: plans

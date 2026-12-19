@@ -2,12 +2,22 @@
 // pass the Bridge watchdog runs. Pure: the WindowServer sits behind the seams in VirtualDisplayFit.swift.
 import Foundation
 
-/// The `fit` object of a start op: the viewing device's points and scale, its display serial and the journal path
-/// (Bridge state dir). Sent by the Bridge only when the device pref fitToDevice is on.
+/// The `fit` object of a start op: the viewing device's points and scale, its display serial, the journal path
+/// (Bridge state dir) and the size limits. Sent by the Bridge only when the device pref fitToDevice is on.
+/// The limits (minShortEdgePt, maxLongEdgePt, refreshHz) have one home, the Bridge's config/limits.js screenFit;
+/// a fit object without them is refused (no fit), never filled from a Swift default.
 public struct FitRequest: Equatable {
   public var ptsW: Double, ptsH: Double, scale: Double
   public var serial: UInt32
   public var journalPath: String
+  public var minShortEdgePt: Int, maxLongEdgePt: Int
+  public var refreshHz: Double
+
+  public init(ptsW: Double, ptsH: Double, scale: Double, serial: UInt32, journalPath: String,
+              minShortEdgePt: Int, maxLongEdgePt: Int, refreshHz: Double) {
+    self.ptsW = ptsW; self.ptsH = ptsH; self.scale = scale; self.serial = serial; self.journalPath = journalPath
+    self.minShortEdgePt = minShortEdgePt; self.maxLongEdgePt = maxLongEdgePt; self.refreshHz = refreshHz
+  }
 
   public static func from(_ fields: [String: Any]) -> FitRequest? {
     guard let f = fields["fit"] as? [String: Any],
@@ -16,8 +26,23 @@ public struct FitRequest: Equatable {
     let scale = (f["scale"] as? NSNumber)?.doubleValue ?? 1
     let serialN = (f["serial"] as? NSNumber)?.doubleValue ?? 1
     guard serialN >= 1, serialN <= Double(UInt32.max) else { return nil }
-    return FitRequest(ptsW: w, ptsH: h, scale: scale, serial: UInt32(serialN), journalPath: path)
+    guard let minS = (f["minShortEdgePt"] as? NSNumber)?.doubleValue, let maxL = (f["maxLongEdgePt"] as? NSNumber)?.doubleValue,
+          let hz = (f["refreshHz"] as? NSNumber)?.doubleValue,
+          minS.isFinite, maxL.isFinite, hz.isFinite, minS > 0, maxL > 0, hz > 0, minS <= maxL,
+          maxL <= Double(Int32.max) else { return nil }
+    return FitRequest(ptsW: w, ptsH: h, scale: scale, serial: UInt32(serialN), journalPath: path,
+                      minShortEdgePt: Int(minS), maxLongEdgePt: Int(maxL), refreshHz: hz)
   }
+}
+
+/// Fit lock gate, fail closed (HMX-216 Q6): no session dictionary (missing / unreadable) = locked = no fit.
+/// A readable dictionary without CGSSessionScreenIsLocked = unlocked (macOS sets the key only while locked).
+public func fitLocked(_ session: [String: Any]?) -> Bool {
+  guard let d = session else { return true }
+  guard let v = d["CGSSessionScreenIsLocked"] else { return false }
+  if let b = v as? Bool { return b }
+  if let n = v as? NSNumber { return n.boolValue }
+  return true   // present but not a bool: cannot tell, treat as locked
 }
 
 /// The journal file in the Bridge state dir. Written atomically; read distinguishes absent (nil) from unreadable (throws).
@@ -53,9 +78,20 @@ public final class FitDriver {
 
   /// Start op -> the display id to capture: the virtual one when a fit runs, else nil (capture what was asked).
   /// The same size + serial on a new gen keeps the display (a gen restart is not a layout change).
+  /// Start-op fields -> begin. A `fit` key that does not parse (limits missing, bad journal, ...) logs
+  /// `rd2 fit refused reason=bad_fit` and runs no fit (a running one ends).
+  public func begin(fields: [String: Any], locked: Bool, placement: FitPlacement = .virtualMain) -> UInt32? {
+    let req = FitRequest.from(fields)
+    if req == nil, let f = fields["fit"], !(f is NSNull) {
+      end(reason: "bad_fit"); log("rd2 fit refused reason=bad_fit"); return nil
+    }
+    return begin(req, locked: locked, placement: placement)
+  }
+
   public func begin(_ req: FitRequest?, locked: Bool, placement: FitPlacement = .virtualMain) -> UInt32? {
     guard let req else { end(reason: "no_fit"); return nil }
-    guard let size = FitSize.compute(clientPtsW: req.ptsW, clientPtsH: req.ptsH, clientScale: req.scale) else {
+    guard let size = FitSize.compute(clientPtsW: req.ptsW, clientPtsH: req.ptsH, clientScale: req.scale,
+                                     minShort: req.minShortEdgePt, maxLong: req.maxLongEdgePt, refreshHz: req.refreshHz) else {
       end(reason: "bad_size"); log("rd2 fit refused reason=bad_size"); return nil
     }
     if let a = active, a.size == size, a.serial == req.serial, a.path == req.journalPath, let id = session?.handle?.displayId {
