@@ -18,7 +18,9 @@
 //   JSON line {"before":bool,"screenRecording":bool,"shareableContent":"ok|error:..|skipped","requested":bool}.
 import AppKit
 import ApplicationServices
+import BridgeCore
 import Carbon
+import CryptoKit
 import CoreMedia
 import CoreVideo
 import Foundation
@@ -444,6 +446,131 @@ final class InputPoster {
   }
 }
 
+// MARK: p58 U6c unlock run (live seams for ScreenStreamCore.UnlockRunner; specs §§ 13.2, 13.6, 13.18-B/E/G)
+// Nothing here logs a line, a field, a key code or the password. The password exists only as [UInt8] (zeroed by the
+// runner) plus the one transient String inside ODUnlockVerifier (§ 13.18-E).
+
+func currentInputSourceId() -> String? {
+  guard let s = TISCopyCurrentKeyboardLayoutInputSource()?.takeRetainedValue(),
+        let p = TISGetInputSourceProperty(s, kTISPropertyInputSourceID) else { return nil }
+  return Unmanaged<CFString>.fromOpaque(p).takeUnretainedValue() as String
+}
+func liveSession() -> [String: Any]? { CGSessionCopyCurrentDictionary() as? [String: Any] }
+
+struct LiveUnlockTarget: UnlockTarget {
+  func ready(user: String) -> Bool {
+    UnlockTargetCheck.ready(session: liveSession(), user: user, displayAsleep: CGDisplayIsAsleep(CGMainDisplayID()) != 0,
+                            inputSource: currentInputSourceId())
+  }
+  func locked() -> Bool? { UnlockTargetCheck.locked(session: liveSession()) }
+}
+
+/// One key = down, InputLimits.clickPauseMs, up (the Remote Desktop pause rule). Dry mode posts and logs nothing.
+final class LiveUnlockPoster: UnlockKeyPoster {
+  let timing: UnlockTiming, dry: Bool
+  init(timing: UnlockTiming, dry: Bool) { self.timing = timing; self.dry = dry }
+  private func pause() { usleep(UInt32(InputLimits.clickPauseMs) * 1000) }
+  func wake() -> Bool {
+    if dry { return true }
+    // `caffeinate -u` declares user activity (wakes the display); -t bounds it to wakeMs rounded up to whole seconds.
+    let p = Process()
+    p.executableURL = URL(fileURLWithPath: "/usr/bin/caffeinate")
+    p.arguments = ["-u", "-t", String((timing.wakeMs + 999) / 1000)]
+    p.standardOutput = FileHandle.nullDevice; p.standardError = FileHandle.nullDevice
+    guard (try? p.run()) != nil else { return false }
+    var waited = 0
+    while waited <= timing.wakeMs {
+      if CGDisplayIsAsleep(CGMainDisplayID()) == 0 { return true }
+      usleep(UInt32(timing.pollMs) * 1000); waited += timing.pollMs
+    }
+    return false
+  }
+  func key(_ code: UInt16, shift: Bool) {
+    if dry { return }
+    let f = shift ? KeyTable.shiftFlag : 0
+    _ = postStep(.key(code: code, down: true, flags: f), dry: false)
+    pause()
+    _ = postStep(.key(code: code, down: false, flags: f), dry: false)
+  }
+  /// Field preparation and abort clear: delete x clearDeletes, never Return.
+  func clearField() {
+    guard let del = KeyTable.keycodes["delete"] else { return }
+    for _ in 0..<timing.clearDeletes { key(del, shift: false); pause() }
+  }
+  func releaseModifiers() {
+    if dry { return }
+    for code in KeyTable.modifierKeycodes.sorted() { _ = postStep(.key(code: code, down: false, flags: 0), dry: false) }
+  }
+}
+
+/// One in-flight unlock op. `open` runs on its own queue (typing blocks it); `cancel` is answered from the stdin
+/// thread so it reaches a running burst at the next window.
+final class UnlockService {
+  let q = DispatchQueue(label: "unlock")
+  let ledger = UnlockNonceLedger()
+  let dry: Bool
+  var emit: ([String: Any]) -> Void = { _ in }
+  private let lock = NSLock()
+  private var running: (opId: String, runner: UnlockRunner?)?
+  init(dry: Bool) { self.dry = dry }
+
+  /// true = the line was an unlock line (handled here, never passed to ControlOp).
+  func handle(_ line: String) -> Bool {
+    guard let kind = UnlockWire.classify(line) else { return false }
+    switch kind {
+    case let .cancel(opId): cancel(opId)
+    case let .malformed(opId): emit(UnlockWire.result(opId: opId, fail("bad_request")))
+    case .open:
+      guard let it = UnlockWire.parseOpen(line) else { emit(UnlockWire.result(opId: nil, fail("bad_request"))); return true }
+      open(it)
+    }
+    return true
+  }
+
+  private func fail(_ r: String) -> UnlockOutcome { .refused(r) }
+
+  private func cancel(_ opId: String) {
+    lock.lock(); let r = running; lock.unlock()
+    guard let r, r.opId == opId else { return }
+    _ = r.runner?.cancel()   // "too_late" after Return: the result still arrives from the run
+  }
+
+  private func open(_ it: UnlockItem) {
+    lock.lock()
+    if running != nil { lock.unlock(); emit(UnlockWire.result(opId: it.opId, fail("busy"))); return }
+    let timing = UnlockTiming()
+    let runner = UnlockRunner(verifier: ODUnlockVerifier(), target: LiveUnlockTarget(),
+                              poster: LiveUnlockPoster(timing: timing, dry: dry), timing: timing)
+    running = (it.opId, runner)
+    lock.unlock()
+    q.async { [self] in
+      let out = run(it, runner)
+      lock.lock(); running = nil; lock.unlock()
+      emit(UnlockWire.result(opId: it.opId, out))
+    }
+  }
+
+  private func run(_ it: UnlockItem, _ runner: UnlockRunner) -> UnlockOutcome {
+    if it.unlockOp == "unlock", !dry, !AXIsProcessTrusted() { return fail("route_permission_missing") }
+    let key: Curve25519.KeyAgreement.PrivateKey
+    do {
+      guard let k = try UnlockKeyStore(store: LoginKeychain()).load() else { return fail("key_missing") }
+      key = k
+    } catch { return fail("key_unavailable") }
+    let nowMs = Date().timeIntervalSince1970 * 1000
+    switch UnlockOpen.open(envelopeB64: it.envelope, context: it.context, expectedKeyId: it.context.keyId, privateKey: key,
+                           ledger: ledger, expiresAtMs: it.expiresAtMs, nowMs: nowMs) {
+    case let .failure(e): return fail(UnlockWire.code(e))
+    case var .success(bytes):
+      defer { UnlockRunner.zero(&bytes) }
+      if it.unlockOp == "setup_verify" {
+        return UnlockRunner.verifyOnly(verifier: ODUnlockVerifier(), user: it.accountId, password: &bytes)
+      }
+      return runner.run(user: it.accountId, password: &bytes)
+    }
+  }
+}
+
 // MARK: helper mode (long-lived)
 //
 // stdin: JSON lines, ops exactly start|rate|grant|keyframe|time|input|release|stop.
@@ -523,6 +650,7 @@ final class Streamer: NSObject, SCStreamOutput, SCStreamDelegate {
   let synthetic: Bool
   var synthIndex = 0
   let input: InputPoster
+  let unlock: UnlockService
   var postedInput: UInt32 = 0
   // k220-P1 cursor (p43 §4.4): position up to 60 Hz, shape when it changes. No shape API -> SCStream draws the cursor.
   let cursorShapeAPI: Bool
@@ -540,11 +668,13 @@ final class Streamer: NSObject, SCStreamOutput, SCStreamDelegate {
   init(synthetic: Bool, dryInput: Bool) {
     self.synthetic = synthetic
     input = InputPoster(dry: dryInput)
+    unlock = UnlockService(dry: dryInput)
     cursorShapeAPI = NSCursor.currentSystem != nil
     super.init()
     startCursorTimer()
     input.display = { [weak self] in self?.q.sync { self?.geometry } ?? nil }
     input.emit = { [weak self] o in self?.q.async { self?.meta(o) } }
+    unlock.emit = { [weak self] o in self?.q.async { self?.meta(o) } }
     input.onPosted = { [weak self] s in self?.q.async { self?.postedInput = s } }
     input.startWatchdog()
   }
@@ -557,6 +687,8 @@ final class Streamer: NSObject, SCStreamOutput, SCStreamDelegate {
   }
 
   func handle(_ line: String) {
+    // p58 U6c: unlock lines are their own parse, handled before ControlOp (never InputItem, never the input engine).
+    if unlock.handle(line) { return }
     guard let c = ControlOp.parse(line) else { log("ignored line"); return }
     q.async { [self] in
       switch c.op {

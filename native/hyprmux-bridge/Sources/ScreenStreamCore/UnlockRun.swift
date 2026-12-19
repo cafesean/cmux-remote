@@ -22,6 +22,8 @@ public enum UnlockKeyMap {
     "_": "-", "+": "=", "{": "[", "}": "]", "|": "\\", ":": ";", "\"": "'", "<": ",", ">": ".", "?": "/", "~": "`",
   ]
   public static let returnKey: UInt16 = 36
+  /// Input sources the map is valid for (config/unlock-ascii.json `inputSources`; UnlockAsciiTests asserts equality).
+  public static let inputSources: Set<String> = ["com.apple.keylayout.US", "com.apple.keylayout.ABC"]
   public static func key(_ b: UInt8) -> (code: UInt16, shift: Bool)? {
     guard b >= 0x20, b <= 0x7E else { return nil }
     let c = Character(Unicode.Scalar(b))
@@ -70,8 +72,11 @@ public struct UnlockOutcome: Equatable {
   public var returnPosted: Bool
 }
 
+/// Defaults equal config/limits.js `unlock` (keyGapMs, settleMs, resultWaitMs, reconcileMs, clearDeletes, wakeMs);
+/// test/p58-u6-unlock-ascii.test.js reads this source and asserts it. pollMs is helper-only.
 public struct UnlockTiming {
   public var keyGapMs = 20, settleMs = 1000, resultWaitMs = 4000, reconcileMs = 2000, pollMs = 100
+  public var clearDeletes = 40, wakeMs = 1500
   public init() {}
 }
 
@@ -115,7 +120,7 @@ public final class UnlockRunner {
     guard target.ready(user: user) else { out.result = "field_not_ready"; return out }
     poster.clearField()
     for b in password {
-      if isCancelled { poster.releaseModifiers(); out.result = "cancelled"; return out }
+      if isCancelled { abort(user, out.charsPosted); out.result = "cancelled"; return out }
       guard target.ready(user: user), let k = UnlockKeyMap.key(b) else {
         poster.releaseModifiers(); out.result = "target_changed"; return out
       }
@@ -124,13 +129,20 @@ public final class UnlockRunner {
       sleepMs(timing.keyGapMs)
     }
     sleepMs(timing.settleMs)
-    if isCancelled { poster.releaseModifiers(); out.result = "cancelled"; return out }
+    if isCancelled { abort(user, out.charsPosted); out.result = "cancelled"; return out }
     guard target.ready(user: user) else { poster.releaseModifiers(); out.result = "target_changed"; return out }
     lock.lock(); returnPosted = true; lock.unlock()
     poster.key(UnlockKeyMap.returnKey, shift: false)
     out.returnPosted = true
     if poll(timing.resultWaitMs) || poll(timing.reconcileMs) { out.result = "ok" } else { out.result = "unknown" }
     return out
+  }
+
+  /// Cancel after typing started: release modifiers, then empty the field ONLY when the § 13.2 check still passes
+  /// (otherwise the deletes would go to an unknown target; § 13.18-B "posts nothing more"). Never Return.
+  private func abort(_ user: String, _ posted: Int) {
+    poster.releaseModifiers()
+    if posted > 0, target.ready(user: user) { poster.clearField() }
   }
 
   private func poll(_ ms: Int) -> Bool {

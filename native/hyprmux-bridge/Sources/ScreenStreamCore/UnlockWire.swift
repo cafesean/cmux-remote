@@ -1,0 +1,143 @@
+import Foundation
+
+// p58 U6c (specs §§ 3, 13.2, 13.6, 13.18-B/G/I): the helper's OWN parse of the two unlock stdin lines that
+// lib/screen-stream.js writes (`unlock_open`, `unlock_cancel`). Separate from ControlOp / InputItem: neither is
+// widened, and an unlock line never reaches the input engine. Nothing here logs a line, a field or the password.
+
+/// One parsed `unlock_open`. Carries the sealed envelope (ciphertext only) and the context fields the helper uses to
+/// rebuild the HPKE info (§ 13.18-I). `description` is fixed so no print/interpolation can leak a field.
+public struct UnlockItem: CustomStringConvertible, CustomDebugStringConvertible {
+  public let opId: String
+  public let unlockOp: String          // "unlock" | "setup_verify"
+  public let accountId: String         // enrolled account short name (the console user to verify and match)
+  public let envelope: String          // base64, opened only by UnlockOpen.open
+  public let expiresAtMs: Double
+  public let context: UnlockContext
+  public var description: String { "UnlockItem" }
+  public var debugDescription: String { "UnlockItem" }
+}
+
+public enum UnlockLine: Equatable {
+  case open(opId: String)              // the item itself comes from UnlockWire.parseOpen
+  case cancel(opId: String)
+  case malformed(opId: String?)        // an unlock op that failed the parse: answered `bad_request`, never echoed
+  public static func == (a: UnlockLine, b: UnlockLine) -> Bool {
+    switch (a, b) {
+    case let (.open(x), .open(y)), let (.cancel(x), .cancel(y)): return x == y
+    case let (.malformed(x), .malformed(y)): return x == y
+    default: return false
+    }
+  }
+}
+
+public enum UnlockWire {
+  public static let ops: Set<String> = ["unlock_open", "unlock_cancel"]
+
+  /// nil = not an unlock line (falls through to ControlOp.parse). Otherwise the line kind; for `.open` call parseOpen.
+  public static func classify(_ line: String) -> UnlockLine? {
+    guard let o = object(line), let op = o["op"] as? String, ops.contains(op) else { return nil }
+    let opId = nonEmpty(o["opId"])
+    if op == "unlock_cancel" { return opId.map { .cancel(opId: $0) } ?? .malformed(opId: nil) }
+    return parseOpen(line) != nil ? .open(opId: opId!) : .malformed(opId: opId)
+  }
+
+  /// The literal frame of lib/screen-stream.js unlockOpen: op, machineId, deviceId, credentialVersion, keyId,
+  /// challengeId, nonce (base64, 16 bytes), expiresAtMs, envelope, opId, accountId, unlockOp. nil on any bad field.
+  public static func parseOpen(_ line: String) -> UnlockItem? {
+    guard let o = object(line), o["op"] as? String == "unlock_open",
+          let opId = nonEmpty(o["opId"]), let unlockOp = nonEmpty(o["unlockOp"]), UnlockContext.ops.contains(unlockOp),
+          let accountId = nonEmpty(o["accountId"]), let envelope = nonEmpty(o["envelope"]),
+          let machineId = nonEmpty(o["machineId"]), let deviceId = nonEmpty(o["deviceId"]),
+          let keyId = nonEmpty(o["keyId"]), let challengeId = nonEmpty(o["challengeId"]),
+          let cv = integer(o["credentialVersion"]), cv >= 0,
+          let exp = number(o["expiresAtMs"]), exp.doubleValue > 0,
+          let nb64 = o["nonce"] as? String, let nonce = Data(base64Encoded: nb64) else { return nil }
+    let ctx = UnlockContext(machineId: machineId, deviceId: deviceId, op: unlockOp, credentialVersion: cv,
+                            keyId: keyId, challengeId: challengeId, nonce: [UInt8](nonce))
+    guard ctx.encoded() != nil else { return nil }
+    return UnlockItem(opId: opId, unlockOp: unlockOp, accountId: accountId, envelope: envelope,
+                      expiresAtMs: exp.doubleValue, context: ctx)
+  }
+
+  /// Type-5 meta body, exactly what lib/screen-stream.js onUnlockResult reads.
+  public static func result(opId: String?, _ o: UnlockOutcome) -> [String: Any] {
+    var m: [String: Any] = ["kind": "unlock_result", "result": o.result, "verified": o.verified,
+                            "charsPosted": o.charsPosted, "returnPosted": o.returnPosted]
+    if let opId { m["opId"] = opId }
+    return m
+  }
+
+  /// UnlockOpen failures -> result codes (never counted: verified false; nothing reached OpenDirectory).
+  public static func code(_ e: UnlockOpenError) -> String {
+    switch e {
+    case .unsupportedMacOS: return "unsupported_mac_os"
+    case .badContext, .malformed: return "bad_request"
+    case .keyIdMismatch: return "key_mismatch"
+    case .expired: return "expired"
+    case .replayed: return "replayed"
+    case .openFailed: return "open_failed"
+    case .badPlaintext: return "bad_chars"
+    }
+  }
+
+  static func object(_ line: String) -> [String: Any]? {
+    guard let d = line.data(using: .utf8) else { return nil }
+    return (try? JSONSerialization.jsonObject(with: d)) as? [String: Any]
+  }
+  static func nonEmpty(_ v: Any?) -> String? { (v as? String).flatMap { $0.isEmpty ? nil : $0 } }
+  /// A JSON number that is not a JSON boolean (`is Bool` is true for every bridged NSNumber, so check the CF type).
+  static func number(_ v: Any?) -> NSNumber? {
+    guard let n = v as? NSNumber, CFGetTypeID(n) != CFBooleanGetTypeID() else { return nil }
+    return n
+  }
+  static func integer(_ v: Any?) -> Int? {
+    guard let n = number(v), n.doubleValue == n.doubleValue.rounded(), abs(n.doubleValue) < 1e15 else { return nil }
+    return n.intValue
+  }
+}
+
+/// § 13.2 positive target check from values the helper reads (pure; main.swift passes the live reads). ALL must hold:
+/// display awake, session dictionary readable, on console, locked, console user == enrolled account, input source
+/// in UnlockKeyMap.inputSources. Anything unknown fails closed.
+public enum UnlockTargetCheck {
+  public static func ready(session: [String: Any]?, user: String, displayAsleep: Bool?, inputSource: String?) -> Bool {
+    guard let d = session, displayAsleep == false, let src = inputSource, UnlockKeyMap.inputSources.contains(src) else { return false }
+    guard flag(d["CGSSessionScreenIsLocked"]) == true, flag(d["kCGSSessionOnConsoleKey"]) == true else { return false }
+    return (d["kCGSSessionUserNameKey"] as? String) == user
+  }
+  /// nil = unreadable. A readable dictionary without the key = unlocked (macOS sets it only while locked).
+  public static func locked(session: [String: Any]?) -> Bool? {
+    guard let d = session else { return nil }
+    guard let v = d["CGSSessionScreenIsLocked"] else { return false }
+    return flag(v)
+  }
+  static func flag(_ v: Any?) -> Bool? {
+    if let b = v as? Bool { return b }
+    if let n = v as? NSNumber { return n.boolValue }
+    return nil
+  }
+}
+
+extension UnlockRunner {
+  /// setup_verify (§ 13.7a): OpenDirectory only, nothing typed, no lock needed. Zeroes the buffer on every exit.
+  public static func verifyOnly(verifier: UnlockVerifier, user: String, password: inout [UInt8]) -> UnlockOutcome {
+    defer { zero(&password) }
+    var out = UnlockOutcome(result: "unknown", verified: false, charsPosted: 0, returnPosted: false)
+    if let bad = UnlockPlan.validate(password) { out.result = bad; return out }
+    out.verified = true
+    switch verifier.verify(user: user, password: password) {
+    case .ok: out.result = "verified"
+    case .rejected: out.result = "rejected"
+    case .restricted: out.result = "restricted"
+    case .unavailable: out.verified = false; out.result = "verify_unavailable"
+    }
+    return out
+  }
+}
+
+extension UnlockOutcome {
+  /// The helper's own refusals (no OpenDirectory call, nothing typed).
+  public static func refused(_ result: String) -> UnlockOutcome {
+    UnlockOutcome(result: result, verified: false, charsPosted: 0, returnPosted: false)
+  }
+}
