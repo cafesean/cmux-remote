@@ -78,7 +78,7 @@ const planPolicy = process.env.HMX_PLAN_STATE_DIR
 // only in the lan-ticket mint reply. Off = no entry and no exec. HMX_TAILSCALE_BIN replaces the CLI lookup (tests).
 const tailscaleReachLib = require('./lib/tailscale-reach');
 const tailscaleReach = tailscaleReachLib.createTailscaleReach({
-  enabled: () => process.env.HMX_LAN_DIRECT === '1' && !!process.env.HMX_PLAN_STATE_DIR && !!SERVER_TOKEN,
+  enabled: () => require('./lib/lan-direct-on').lanDirectOn() && !!process.env.HMX_PLAN_STATE_DIR && !!SERVER_TOKEN,
   exec: (o) => tailscaleReachLib.defaultExec({ ...o, ...(process.env.HMX_TAILSCALE_BIN ? { bins: [process.env.HMX_TAILSCALE_BIN] } : {}) }) });
 tailscaleReach.prime();
 const pairing = require('./lib/pairing').createPairing({ serverToken: SERVER_TOKEN, publicUrl: process.env.PUBLIC_URL || '', policy: planPolicy,
@@ -92,7 +92,7 @@ const { parseUnixBaseUrl, unixFetch, streamRequest: nodeStreamTo } = require('./
 // the tunnel for a device key only. On only with HMX_LAN_DIRECT=1 on a Bridge Mac; off removes the key, so the next
 // enable makes a new one. The door itself (f1b-L3, lib/lan-door.js) opens on a mint and closes when idle.
 const LAN_STATE_DIR = process.env.HMX_PLAN_STATE_DIR || '';
-const LAN_DIRECT = process.env.HMX_LAN_DIRECT === '1' && !!LAN_STATE_DIR;
+const LAN_DIRECT = require('./lib/lan-direct-on').lanDirectOn() && !!LAN_STATE_DIR;   // p57 RD1: on by default; HMX_LAN_DIRECT=0 turns it off
 const lanCert = LAN_STATE_DIR ? require('./lib/lan-cert').createLanCert({ dir: LAN_STATE_DIR }) : null;
 if (lanCert && !LAN_DIRECT) lanCert.disable();
 const lanTickets = require('./lib/lan-ticket').createLanTickets({ bootId: require('crypto').randomBytes(8).toString('hex'),
