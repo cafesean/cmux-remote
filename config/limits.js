@@ -146,6 +146,13 @@ const LIMITS = Object.freeze({
     maxFrameBytes: 4 * 1024 * 1024, // = helper MAX_PACKET; larger frameLen -> datagram dropped
     frameTimeoutMs: 250,          // an incomplete frame older than this is lost (caller acks it + asks a keyframe)
     maxFramesInFlight: 8,         // frames held for reassembly / ordering; older ones are declared lost
+    // The lane (lib/screen-udp.js): sealing, hello, fallback. p57 spec 6.4.1 LIMITS table.
+    udpHelloMs: 1500,             // no bound + up lane this long after the offer -> stay on the WS (no visible wait)
+    udpLossDownPct: 10,           // frames lost after FEC over the window above this % -> lane down, video back on the WS
+    udpLossWindowMs: 5000,        // window for udpLossDownPct
+    udpLostStreak: 3,             // this many lost frames in a row -> lane down
+    udpRetryMs: 60000,            // after a lane went down, re-offer once this long has passed
+    replayWindow: 1024,           // AEAD replay window, counters per direction
   }),
   heapSnapshot: Object.freeze({
     // HMX28-02: SIGUSR2 writes one heap snapshot (heap-<time>.heapsnapshot) into the Bridge logs dir. With this many
