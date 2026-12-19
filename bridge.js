@@ -401,6 +401,15 @@ async function restartTunnelAgent() {
   return ok;
 }
 
+// p57 H8: the core's own --reconcile from the installed bundle (BundleOfRecord.reconcileArgument): it restarts every
+// required agent from /Applications through SMAppService. Never bootout. -> true when the hand-off started.
+const INSTALLED_BRIDGE_APP = '/Applications/HyprMux Bridge.app';
+function reconcileBridge() {
+  if (!fs.existsSync(INSTALLED_BRIDGE_APP)) return Promise.resolve(false);
+  return new Promise((resolve) => execFile('/usr/bin/open', ['-g', '-n', INSTALLED_BRIDGE_APP, '--args', '--reconcile'],
+    { timeout: 10000 }, (err) => resolve(!err)));
+}
+
 // p57 H1: the health list (lib/health.js). Runs at boot (afterListen) and every health.runEveryMs;
 // GET /cmux/health answers the newest run (server.js relays it as /api/health).
 const health = require('./lib/health').createHealth({
@@ -429,6 +438,30 @@ const health = require('./lib/health').createHealth({
   panes: () => sessionRoutes.panes(),                    // p57 H3
   relinkPanes: (list) => sessionRoutes.relinkPanes(list),
   symptomDebounceMs: cfgLimits.get('health', 'symptomDebounceMs'),
+  // p57 H8: the grant truth the core reads (/cmux/screen/info: canCapture, canControl). Lock first: a locked Mac
+  // is not a missing grant. info() never captures here (probeCapture false; refreshGrant = rd-setup window names).
+  permissions: async () => {
+    if (!macScreen.flags.view) return { view: false };
+    const ls = await macScreen.lockState();
+    if (ls && ls.locked === true) return { view: true, locked: true };
+    const r = await macScreen.info();
+    if (!r || r.status !== 200 || !r.body) return null;
+    const b = r.body;
+    return { view: true, locked: b.locked === true,
+      screenRecording: b.canCapture === true ? true : (b.canCapture === false ? false : null),
+      ...(macScreen.flags.control ? { accessibility: typeof b.canControl === 'boolean' ? b.canControl : null } : {}) };
+  },
+  // p57 H8: the core's per-grant asked/skipped memory (p56 SetupProgress, state dir). Unreadable = no skips.
+  setupProgress: () => {
+    try { return JSON.parse(fs.readFileSync(path.join(os.homedir(), 'Library', 'Application Support', 'HyprMux', 'setup-progress.json'), 'utf8')); }
+    catch (_) { return null; }
+  },
+  inAppBundle: IN_APP_BUNDLE,
+  ...(IN_APP_BUNDLE ? {
+    agentExePaths: () => require('./lib/single-copy').agentExePaths(),
+    reconcile: reconcileBridge,
+    reconcileCooldownMs: cfgLimits.get('health', 'reconcileCooldownMs'),
+  } : {}),
   log: (line) => console.log(line),
 });
 // p57 H2: POST /cmux/health/fix {id}. Button/auto fixes run on request only:
@@ -445,7 +478,7 @@ function runFix(id) {
   }
   return health.fix(id).then((r) => (r && r.ok ? { ok: true, result: { reason: r.reason } } : { ok: false, reason: (r && r.reason) || 'fix_failed' }));
 }
-const FIX_IDS = new Set(['hooks', 'tunnel', 'panes']);   // p57 H3: panes -> health.fix('panes') (tmux session env re-link)
+const FIX_IDS = new Set(['hooks', 'tunnel', 'panes', 'single-copy']);   // p57 H8: single-copy -> core --reconcile   // p57 H3: panes -> health.fix('panes') (tmux session env re-link)
 function cmuxHealthFix(req, res) {
   cmuxReadBody(req, (b) => {
     const id = b && typeof b.id === 'string' ? b.id : '';

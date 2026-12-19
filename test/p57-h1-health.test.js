@@ -38,12 +38,13 @@ async function runWith(over) { return byId(await createHealth(fakeDeps(over)).ru
 test('all ok: every check answers ok with fix null and the shape', async () => {
   const h = createHealth(fakeDeps());
   const checks = await h.run();
-  assert.deepEqual(checks.map((c) => c.id), ['cmux', 'cmux-version', 'panes', 'status-source', 'hooks', 'tunnel', 'single-copy']);
+  assert.deepEqual(checks.map((c) => c.id), ['cmux', 'cmux-version', 'panes', 'status-source', 'hooks', 'permissions', 'tunnel', 'single-copy']);
   for (const c of checks) {
     assert.equal(c.state, 'ok', c.id);
     assert.equal(c.fix, null, c.id);
     assert.equal(typeof c.reason, 'string');
     assert.equal(c.since, 1000);
+    assert.equal(typeof c.skipped, 'boolean', c.id);   // p57 H8
   }
   assert.deepEqual(h.last(), checks);
   assert.equal(h.at(), 1000);
@@ -107,11 +108,13 @@ test('receiverPathOf: bare, double and single quoted', () => {
   assert.equal(receiverPathOf('node other.js'), null);
 });
 
-test('single-copy: dev checkout not checked; app bundle in Applications ok, elsewhere warn/auto', async () => {
-  assert.equal((await runWith({}))['single-copy'].reason, 'not checked');
-  assert.equal((await runWith({ bundlePath: '/Applications/Example Bridge.app/Contents/Resources/app' }))['single-copy'].state, 'ok');
-  const w = (await runWith({ bundlePath: '/tmp/example/Example Bridge.app/Contents/Resources/app' }))['single-copy'];
-  assert.deepEqual([w.state, w.fix], ['warn', 'auto']);
+// p57 H8: a dev run is skipped; without an agent path reader the own bundle path decides (broken, steps without reconcile).
+test('single-copy: dev run skipped; own bundle in Applications ok, elsewhere broken', async () => {
+  const dev = (await runWith({}))['single-copy'];
+  assert.deepEqual([dev.reason, dev.skipped, dev.state], ['dev run', true, 'ok']);
+  assert.equal((await runWith({ bundlePath: '/Applications/HyprMux Bridge.app/Contents/Resources/app' }))['single-copy'].state, 'ok');
+  const w = (await runWith({ bundlePath: '/tmp/example/HyprMux Bridge.app/Contents/Resources/app' }))['single-copy'];
+  assert.deepEqual([w.state, w.fix], ['broken', 'steps']);
 });
 
 test('since holds while the state holds and moves when it changes; run() is single-flight', async () => {
