@@ -768,6 +768,17 @@ async function handleApi(req, res, u) {
     }));
   }
 
+  // ----- p57 H2 button fix: POST /api/health/fix {machine, id} -> the bridge's POST /cmux/health/fix {id} -----
+  if (req.method === 'POST' && p === '/api/health/fix') {
+    return readBody(req, (b) => {
+      if (!b) return sendJson(res, 400, { error: 'bad_json' });
+      const m = findMachine(b.machine);
+      if (!m) return sendJson(res, 404, { error: 'no_machine' });
+      relay(res, bridge(m, '/cmux/health/fix', { method: 'POST', headers: { 'content-type': 'application/json' },
+        body: JSON.stringify({ id: typeof b.id === 'string' ? b.id : '' }), timeout: require('./config/limits').get('health', 'fixTimeoutMs') }));
+    }, 4096);
+  }
+
   // ----- p41 D152 task file: GET ?machine=&name= ; POST/PATCH /item {machine, name, text|id,done,text} -----
   if (req.method === 'GET' && p === '/api/cmux/tasks') {
     const m = findMachine(u.searchParams.get('machine'));

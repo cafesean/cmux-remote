@@ -426,6 +426,36 @@ const health = require('./lib/health').createHealth({
   // 'auto' fix only inside the app bundle: restart ONLY its own tunnel agent (never bootout, never sign out).
   ...(IN_APP_BUNDLE ? { tunnelRestart: restartTunnelAgent } : {}),
 });
+// p57 H2: POST /cmux/health/fix {id}. Button/auto fixes run on request only:
+//   hooks  -> lib/hooks-install.js (the person pressed Install; spec D1, never silently)
+//   tunnel -> health.fix('tunnel') (H4: restart only this Bridge's tunnel agent, with its cooldown)
+// Runs the fix, re-runs the checks and answers the fixed check. One fix per id at a time. Unknown id = 400.
+const fixInFlight = new Map();   // id -> Promise<{ ok, refused?|reason?, ... }>
+function runFix(id) {
+  if (id === 'hooks') {
+    return require('./lib/hooks-install').install({ home: os.homedir() })
+      .then((r) => (r.ok ? { ok: true, result: { changed: r.changed, added: r.added, replaced: r.replaced, removed: r.removed, backup: r.backup } }
+        : { ok: false, reason: r.refused }));
+  }
+  return health.fix(id).then((r) => (r && r.ok ? { ok: true, result: { reason: r.reason } } : { ok: false, reason: (r && r.reason) || 'fix_failed' }));
+}
+const FIX_IDS = new Set(['hooks', 'tunnel']);
+function cmuxHealthFix(req, res) {
+  cmuxReadBody(req, (b) => {
+    const id = b && typeof b.id === 'string' ? b.id : '';
+    if (!FIX_IDS.has(id)) return send(res, 400, { error: 'unknown_fix' });
+    if (!fixInFlight.has(id)) {
+      fixInFlight.set(id, runFix(id).catch(() => ({ ok: false, reason: 'fix_failed' })).finally(() => fixInFlight.delete(id)));
+    }
+    fixInFlight.get(id).then(async (r) => {
+      let check = null;
+      try { check = (await health.runFresh()).find((c) => c.id === id) || null; } catch (_) { check = null; }
+      console.error(`health-fix id=${id} ok=${r.ok}${r.ok ? '' : ` reason=${String(r.reason).replace(/\s+/g, '_')}`}`);
+      if (!r.ok) return send(res, 409, { error: 'fix_refused', reason: r.reason, check });
+      send(res, 200, { id, result: r.result, check });
+    });
+  }, 4096);
+}
 function cmuxHealth(res) {
   const answer = () => send(res, 200, { checks: health.last(), at: health.at() });
   if (health.at() != null) return answer();
@@ -3302,6 +3332,7 @@ function dispatchCmux(req, res, u) {
 
   if (req.method === 'GET' && p === '/cmux/tree') return cmuxTree(res);
   if (req.method === 'GET' && p === '/cmux/health') return cmuxHealth(res);   // p57 H1
+  if (req.method === 'POST' && p === '/cmux/health/fix') return cmuxHealthFix(req, res);   // p57 H2
   if (req.method === 'GET' && p === '/cmux/completions') return cmuxCompletions(res, u);
   if (p.startsWith('/cmux/git/')) return cmuxGit(req, res, u, p.slice('/cmux/git/'.length));
   if (p.startsWith('/cmux/gitread/')) return cmuxGitRead(req, res, u, p.slice('/cmux/gitread/'.length));

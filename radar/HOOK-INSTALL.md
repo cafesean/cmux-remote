@@ -1,5 +1,10 @@
 # Radar hook install — HUMAN GATE
 
+> p57 H2: HyprMux Bridge installs these entries itself when the person presses **Install** on the hooks health line
+> (`POST /api/health/fix {id:'hooks'}`, `lib/hooks-install.js`): append-only, backup first, pointing at the receiver
+> inside the Bridge app (`Contents/Resources/server/radar/hook-receiver.js`, run by the bundled `node-compat/node`).
+> The manual steps below remain for dev checkouts.
+
 Radar's `blocked` detection is fed by three Claude Code hooks. Installing them edits
 `~/.claude/settings.json`, which is **global to every Claude session the operator runs on this machine**.
 The war-game designates this the mission's only human gate: **an agent must not apply it.** Everything
