@@ -318,3 +318,26 @@ Then in-flight non-stream requests get a drain window (`RESTART_DRAIN_MS`, defau
 exits 75 (EX_TEMPFAIL). Nonzero on purpose: the launchd plists use KeepAlive {SuccessfulExit=false}, so exit 0 would NOT be relaunched. Hint is `RESTART_RETRY_MS` (default 500). Defaults live in `lib/graceful.js` LIMITS.
 `GET /healthz` (no auth) returns `{ok,ready,draining}`: 200 once listening, 503 while draining.
 The server listens before any slow work; nothing blocks startup.
+
+## Direct path: LAN / Tailscale door (p57 RD1)
+
+Off unless the Bridge runs with `HMX_LAN_DIRECT=1` and a `SERVER_TOKEN`. The tunnel stays the default; the
+direct path is an extra route the app may try first.
+
+- **Pairing record.** The claim reply and `GET /api/pair/me` carry `direct: [{kind: 'tailscale', host}]` when the
+  direct path is on and the Mac is logged in to Tailscale (MagicDNS name first, then the 100.64.0.0/10
+  address). There is no port: the door opens only on demand. No entry = no `direct` key.
+- **Mint (over the tunnel, device key only).** `POST /api/cmux/screen/lan-ticket?machine=<id>&scope=rd|sessions`
+  (`&display=<n>` for `rd`) answers `{v: 1, ticket, exp, endpoints: [{host, port}], spki, scope}`. The door's
+  port is only here. `spki` is the base64url sha256 of the door certificate's SubjectPublicKeyInfo: the app
+  pins it and refuses any other key. A pin failure is reported with
+  `POST /api/cmux/screen/lan-event {event: 'lan_pin_fail', endpointIndex}`.
+- **Redeem (at the door).** TLS 1.3 to an endpoint; the connection's first request carries the ticket in the
+  header `x-hmx-lan-ticket` and the scope in the query `?scope=rd|sessions` (same value as the mint). A ticket
+  is single use, bound to one device, machine, scope (and display for `rd`), and expires unspent after
+  `lanDirect.ticketTtlMs`.
+- **Scopes.** `rd`: `WS /api/cmux/screen/ws` only. `sessions`: `GET /api/sessions`, `/api/sessions-stream`,
+  `/api/sessions/:id/thread|thread-stream|attachment/:n|upload/:rel` and `POST /api/cmux/send`, on the same
+  keep-alive connection. Any other path answers 404. A connection is the redeemed device: no header token
+  counts on it, and a revoke, pause or plan downgrade closes it.
+- **Refusals.** 401 no/bad ticket, 404 path outside the scope, 503 redeem error or door unavailable, 402 plan.

@@ -73,9 +73,14 @@ const planPolicy = process.env.HMX_PLAN_STATE_DIR
   ? planPolicyLib.createPolicy({ stateDir: process.env.HMX_PLAN_STATE_DIR,
     hub: planPolicyLib.createHubClient({ base: process.env.HMX_HUB_URL || 'https://hub.appmatic.io' }) })
   : null;
-// p57 RD1: Tailscale entries in a paired device's record. The port is the direct door's (f1b-L3) while it is open,
-// else null: no entry is sent and no exec runs.
-const tailscaleReach = require('./lib/tailscale-reach').createTailscaleReach({ port: () => (lanDoor ? lanDoor.port() : null) });
+// p57 RD1 R4: Tailscale entries in a paired device's record whenever the direct path is on (HMX_LAN_DIRECT=1 on a
+// Bridge Mac, SERVER_TOKEN set) and Tailscale is logged in. No port: the door opens on demand and its port arrives
+// only in the lan-ticket mint reply. Off = no entry and no exec. HMX_TAILSCALE_BIN replaces the CLI lookup (tests).
+const tailscaleReachLib = require('./lib/tailscale-reach');
+const tailscaleReach = tailscaleReachLib.createTailscaleReach({
+  enabled: () => process.env.HMX_LAN_DIRECT === '1' && !!process.env.HMX_PLAN_STATE_DIR && !!SERVER_TOKEN,
+  exec: (o) => tailscaleReachLib.defaultExec({ ...o, ...(process.env.HMX_TAILSCALE_BIN ? { bins: [process.env.HMX_TAILSCALE_BIN] } : {}) }) });
+tailscaleReach.prime();
 const pairing = require('./lib/pairing').createPairing({ serverToken: SERVER_TOKEN, publicUrl: process.env.PUBLIC_URL || '', policy: planPolicy,
   direct: () => tailscaleReach.entries(),
   confirm: String(process.env.PAIR_LOCAL || '').toLowerCase() === 'off' ? confirmDialog.disabledConfirm : confirmDialog.createConfirm(),
@@ -106,6 +111,8 @@ const lanDoor = LAN_DIRECT && planPolicy && lanCert ? lanDoorLib.createLanDoor({
     currentDev: () => pairing.byId(cred.dev.id),
     credOk: () => !!pairing.byId(cred.dev.id) && pairing.byId(cred.dev.id).keyHash === cred.dev.keyHash, close }),
   target: (scope) => lanInnerTarget(scope),
+  // Tests only: HMX_LAN_DOOR_LOOPBACK=1 binds the door on 127.0.0.1 alone (never wider) so a boot test can reach it.
+  bindHosts: process.env.HMX_LAN_DOOR_LOOPBACK === '1' ? ['127.0.0.1'] : undefined,
   log: (m) => console.log(`${new Date().toISOString()} ${m}`) }) : null;
 // The door's session a request arrived on, or null. Its credential is the redeemed device's CURRENT record.
 const lanSession = (req) => (lanDoor ? lanDoor.sessionFor(req) : null);

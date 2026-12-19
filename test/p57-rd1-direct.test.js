@@ -1,7 +1,8 @@
 'use strict';
 // p57 RD1: a paired device's record (GET /api/pair/me, the claim reply) carries
-// direct: [{ kind: 'tailscale', host, port }] only when `tailscale status --json` says logged in and a direct
-// listener port is known. Not installed / logged out / timeout / no listener = no `direct` key.
+// direct: [{ kind: 'tailscale', host }] (R4: no port; the door is on demand and its port comes only in the lan-ticket
+// mint reply) whenever the direct path is on and `tailscale status --json` says logged in. Off / not installed /
+// logged out / timeout = no `direct` key.
 // Fake tailscale exec only; every host and address here is an example (example.test, 100.64.0.0/10 docs range use).
 const test = require('node:test');
 const assert = require('node:assert');
@@ -13,7 +14,6 @@ const { createPairing } = require('../lib/pairing');
 const { createTailscaleReach, hostsFromStatus, defaultExec, cgnat, LIMITS } = require('../lib/tailscale-reach');
 
 const TOKEN = 'srv-token-for-tests';
-const PORT = 47443;
 const quiet = { info() {}, error() {} };
 
 const loggedIn = {
@@ -61,14 +61,14 @@ async function pairAndMe(base) {
   return { claim: c.json, me: me.json };
 }
 
-test('logged in + listener port -> claim and /me carry the tailscale entries (MagicDNS name first, then 100.x)', async () => {
-  const reach = createTailscaleReach({ exec: ok(loggedIn), port: () => PORT, log: quiet });
+test('logged in + direct path on -> claim and /me carry the tailscale entries, no port (MagicDNS name first, then 100.x)', async () => {
+  const reach = createTailscaleReach({ exec: ok(loggedIn), enabled: () => true, log: quiet });
   await reach.refresh();
   const m = await mount(reach);
   try {
     const { claim, me } = await pairAndMe(m.base);
-    const want = [{ kind: 'tailscale', host: 'mac-one.tailnet-example.ts.net', port: PORT },
-      { kind: 'tailscale', host: '100.101.102.103', port: PORT }];
+    const want = [{ kind: 'tailscale', host: 'mac-one.tailnet-example.ts.net' },
+      { kind: 'tailscale', host: '100.101.102.103' }];
     assert.deepStrictEqual(claim.direct, want);
     assert.deepStrictEqual(me.direct, want);
   } finally { await m.close(); }
@@ -82,7 +82,7 @@ for (const [name, exec] of [
   ['bad output', () => Promise.resolve({ stdout: 'not json' })],
 ]) {
   test(`${name} -> no direct key in claim or /me`, async () => {
-    const reach = createTailscaleReach({ exec, port: () => PORT, log: quiet });
+    const reach = createTailscaleReach({ exec, enabled: () => true, log: quiet });
     await reach.refresh();
     const m = await mount(reach);
     try {
@@ -93,9 +93,10 @@ for (const [name, exec] of [
   });
 }
 
-test('no direct listener (port null) -> no entry and tailscale is never run', async () => {
+test('direct path off (HMX_LAN_DIRECT unset or no SERVER_TOKEN) -> no entry and tailscale is never run', async () => {
   let runs = 0;
-  const reach = createTailscaleReach({ exec: () => { runs++; return ok(loggedIn)(); }, port: () => null, log: quiet });
+  const reach = createTailscaleReach({ exec: () => { runs++; return ok(loggedIn)(); }, enabled: () => false, log: quiet });
+  await reach.prime();
   assert.deepStrictEqual(reach.entries(), []);
   assert.strictEqual(runs, 0);
   const m = await mount(reach);
@@ -110,7 +111,7 @@ test('exec is bounded by LIMITS, single-flight, and cached for tailscaleCacheMs'
   const clock = { t: 1_000_000 };
   const seen = [];
   let release;
-  const reach = createTailscaleReach({ now: () => clock.t, port: () => PORT, log: quiet,
+  const reach = createTailscaleReach({ now: () => clock.t, enabled: () => true, log: quiet,
     exec: (o) => { seen.push(o); return new Promise((r) => { release = () => r({ stdout: JSON.stringify(loggedIn) }); }); } });
   assert.deepStrictEqual(reach.entries(), []);      // first read starts the refresh, answers the empty cache
   reach.entries(); reach.refresh();                  // in flight: no second exec
@@ -125,9 +126,18 @@ test('exec is bounded by LIMITS, single-flight, and cached for tailscaleCacheMs'
   assert.strictEqual(seen.length, 2);                // stale -> one refresh
 });
 
+test('R4: entries need no door port; prime() warms the cache so the first claim already lists them', async () => {
+  let runs = 0;
+  const reach = createTailscaleReach({ exec: () => { runs++; return ok(loggedIn)(); }, enabled: () => true, log: quiet });
+  await reach.prime();
+  assert.strictEqual(runs, 1);
+  const e = reach.entries();
+  assert.deepStrictEqual(e.map((x) => Object.keys(x).sort()), [['host', 'kind'], ['host', 'kind']]);
+});
+
 test('a Mac that logs out drops its entries on the next refresh', async () => {
   let status = loggedIn;
-  const reach = createTailscaleReach({ exec: () => ok(status)(), port: () => PORT, log: quiet });
+  const reach = createTailscaleReach({ exec: () => ok(status)(), enabled: () => true, log: quiet });
   await reach.refresh();
   assert.strictEqual(reach.entries().length, 2);
   status = loggedOut;
