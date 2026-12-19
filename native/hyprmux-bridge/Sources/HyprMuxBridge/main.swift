@@ -52,10 +52,16 @@ func makeSessionThrowing() throws -> BridgeSession {
 /// CoreLog sink for BridgeCore helpers that take a logger.
 func coreLog(_ event: String, _ fields: [(String, String?)]) { CoreLog.append(event, fields, logsDir: paths.logsDir) }
 
-func prepareState() {
+/// State dir + first-launch retire: no Keychain access.
+func prepareFiles() {
   try? state.ensure()
   try? state.retireC3IfFirstLaunch()
-  _ = try? InstallKeyStore(store: LoginKeychain()).loadOrCreate()
+}
+/// RD2-h: the install-key read never shows UI; a read that would need it is unknown (logged, nothing minted).
+func loadInstallKey() { InstallKeyStore(store: LoginKeychain()).loadLogged(log: coreLog) }
+func prepareState() {
+  prepareFiles()
+  loadInstallKey()
 }
 
 /// HMX-212: the installed bundle is the bundle of record; a process that is not that copy never registers agents.
@@ -79,19 +85,11 @@ func updateCheckCurrent() -> String {
 }
 
 if CommandLine.arguments.contains(BundleOfRecord.reconcileArgument) {
-  // One shot from the installed bundle: every required agent restarted from here, core last.
-  prepareState()
-  guard !bundleRecord.selfIsStale(), legacy.loadedLabels().isEmpty else {
-    CoreLog.append("reconcile", [("result", "skipped")], logsDir: paths.logsDir)
-    exit(1)
-  }
-  let phase = coordinator.reconcileFromInstalled()
-  if case .failed(let why) = phase {
-    CoreLog.append("reconcile", [("result", "failed"), ("agent", AgentCoordinator.failedAgent(why) ?? "-")], logsDir: paths.logsDir)
-    exit(1)
-  }
-  CoreLog.append("reconcile", [("result", "ok"), ("version", bundleVersion)], logsDir: paths.logsDir)
-  exit(0)
+  // One shot from the installed bundle: every required agent restarted from here, core last. RD2-h: agents first,
+  // the Keychain (install key) only after them.
+  exit(ReconcileRun.run(prepareFiles: prepareFiles, stale: { bundleRecord.selfIsStale() },
+                        legacyLoaded: { !legacy.loadedLabels().isEmpty }, reconcile: { coordinator.reconcileFromInstalled() },
+                        loadKey: loadInstallKey, version: bundleVersion, log: coreLog))
 }
 
 if CommandLine.arguments.contains("--core") {
