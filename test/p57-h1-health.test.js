@@ -38,7 +38,7 @@ async function runWith(over) { return byId(await createHealth(fakeDeps(over)).ru
 test('all ok: every check answers ok with fix null and the shape', async () => {
   const h = createHealth(fakeDeps());
   const checks = await h.run();
-  assert.deepEqual(checks.map((c) => c.id), ['cmux', 'cmux-version', 'status-source', 'hooks', 'single-copy']);
+  assert.deepEqual(checks.map((c) => c.id), ['cmux', 'cmux-version', 'status-source', 'hooks', 'tunnel', 'single-copy']);
   for (const c of checks) {
     assert.equal(c.state, 'ok', c.id);
     assert.equal(c.fix, null, c.id);
@@ -169,7 +169,9 @@ test('GET /cmux/health: 200 with checks behind x-bridge-secret, 403 without; /ap
     assert.equal(no.status, 401);
     const yes = await call(server.base, 'GET', '/api/health', { token: TOKEN });
     assert.equal(yes.status, 200);
-    assert.deepEqual(yes.json.checks.map((x) => x.id), ids);
+    // p57 H4: this server sends the phone alerts, so its own Mac's answer gains the push row before single-copy.
+    const withPush = ids.filter((x) => x !== 'single-copy').concat(['push', 'single-copy']);
+    assert.deepEqual(yes.json.checks.map((x) => x.id), withPush);
   } finally {
     if (server) await server.stop();
     await b.stop();

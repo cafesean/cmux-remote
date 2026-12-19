@@ -296,6 +296,10 @@ if (!/^(0|false|no|off)$/i.test(String(process.env.PUSH_ENABLED || '').trim())) 
   }
 }
 
+// p57 H4: the push row of the health list: the newest Expo send batch of this server (since kept across runs).
+const pushHealth = require('./lib/health').createHealth({ checks: [require('./lib/health').pushCheck],
+  pushLast: () => require('./lib/expo-push').lastBatch() });
+
 // p27: each machine's Chrome "Allow remote debugging?" dialog, polled every 8s. A dialog that appears
 // pushes a phone alert; the page shows an Allow / Deny banner from /api/cmux/chrome-prompt.
 const chromePrompts = new Map();
@@ -748,7 +752,20 @@ async function handleApi(req, res, u) {
   if (req.method === 'GET' && p === '/api/health') {
     const m = findMachine(u.searchParams.get('machine'));
     if (!m) return sendJson(res, 404, { error: 'no_machine' });
-    return relay(res, bridge(m, '/cmux/health', { timeout: require('./config/limits').get('health', 'relayTimeoutMs') }));
+    const up = bridge(m, '/cmux/health', { timeout: require('./config/limits').get('health', 'relayTimeoutMs') });
+    // p57 H4: phone alerts are sent by THIS server (lib/alerts.js -> lib/expo-push.js), so the push row joins
+    // only the answer for this server's own Mac, placed before single-copy (specs §2.1 order).
+    if (!alerts || !(m.socketPath || loopbackHttp(m.baseUrl))) return relay(res, up);
+    return relay(res, up.then(async (r) => {
+      if (r.status !== 200) return r;
+      const body = await r.json().catch(() => null);
+      if (!body || !Array.isArray(body.checks)) return { status: r.status, json: async () => body || { error: 'bad_upstream' } };
+      const [push] = await pushHealth.run();
+      const checks = body.checks.filter((c) => c && c.id !== 'push');
+      const at = checks.findIndex((c) => c.id === 'single-copy');
+      if (push) checks.splice(at < 0 ? checks.length : at, 0, push);
+      return { status: 200, json: async () => ({ ...body, checks }) };
+    }));
   }
 
   // ----- p41 D152 task file: GET ?machine=&name= ; POST/PATCH /item {machine, name, text|id,done,text} -----

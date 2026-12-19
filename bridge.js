@@ -381,6 +381,25 @@ const sessionRoutes = require('./sessions/routes').createSessionRoutes({
 // list reader is live; a hook receiver in another process is covered by the list timer).
 eventlog.addAppendListener(() => sessionRoutes.invalidateList({ ifRead: true }));
 
+// p57 H4: the native Bridge's own tunnel agent (Contents/Library/LaunchAgents, see BridgeCore Agents.swift).
+// The core restarts it with SMAppService unregister+register; this process cannot reach SMAppService, so it
+// uses `launchctl kickstart -k` on the same label: the same job relaunched from the same bundle plist.
+const IN_APP_BUNDLE = /\.app\/Contents\//.test(__dirname);
+const TUNNEL_AGENT_LABEL = 'com.hyprmux.bridge.tunnel';
+const launchctlTarget = () => `gui/${process.getuid()}/${TUNNEL_AGENT_LABEL}`;
+function tunnelAgentLoaded() {
+  return new Promise((resolve) => execFile('/bin/launchctl', ['print', launchctlTarget()], { timeout: 5000 }, (err) => resolve(!err)));
+}
+async function restartTunnelAgent() {
+  if (!(await tunnelAgentLoaded())) return false;   // not loaded = Phone access off: the core owns starting it
+  const ok = await new Promise((resolve) => execFile('/bin/launchctl', ['kickstart', '-k', launchctlTarget()], { timeout: 10000 }, (err) => resolve(!err)));
+  try {
+    require('./lib/tunnel-reason').append(path.join(os.homedir(), 'Library', 'Application Support', 'HyprMux', 'logs'),
+      'agent-restart', [['agent', 'tunnel'], ['reason', 'health_fix'], ['caller', 'health'], ['result', ok ? 'ok' : 'failed']]);
+  } catch (_) {}
+  return ok;
+}
+
 // p57 H1: the health list (lib/health.js). Runs at boot (afterListen) and every health.runEveryMs;
 // GET /cmux/health answers the newest run (server.js relays it as /api/health).
 const health = require('./lib/health').createHealth({
@@ -395,6 +414,17 @@ const health = require('./lib/health').createHealth({
   }),
   statusSource: () => sessionRoutes.statusSource(),
   home: os.homedir(),
+  // p57 H4: tunnel = the host the Bridge pairs phones with (PUBLIC_URL, written by the core on ensure). In the
+  // app bundle a tunnel agent that is not loaded (Phone access off) means no tunnel is in use.
+  tunnelHost: async () => {
+    const host = require('./lib/health').tunnelHostOf(process.env.PUBLIC_URL);
+    if (!host || !IN_APP_BUNDLE) return host;
+    return (await tunnelAgentLoaded()) ? host : null;
+  },
+  tunnelTimeoutMs: cfgLimits.get('health', 'tunnelTimeoutMs'),
+  tunnelFixCooldownMs: cfgLimits.get('health', 'tunnelFixCooldownMs'),
+  // 'auto' fix only inside the app bundle: restart ONLY its own tunnel agent (never bootout, never sign out).
+  ...(IN_APP_BUNDLE ? { tunnelRestart: restartTunnelAgent } : {}),
 });
 function cmuxHealth(res) {
   const answer = () => send(res, 200, { checks: health.last(), at: health.at() });

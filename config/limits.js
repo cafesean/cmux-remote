@@ -51,6 +51,8 @@ const LIMITS = Object.freeze({
     runEveryMs: 300000,           // checks re-run this often after the boot run (cmux ping + a settings.json read; version per its own TTL)
     cmuxProbeTimeoutMs: 5000,     // `cmux ping` slower than this = cmux not reachable
     relayTimeoutMs: 10000,        // server.js GET /api/health waits this long for the daemon's /cmux/health
+    tunnelTimeoutMs: 5000,        // p57 H4: GET https://<tunnel host>/healthz slower than this = Remote access not reachable
+    tunnelFixCooldownMs: 600000,  // p57 H4: health fix('tunnel') restarts the Bridge's tunnel agent at most once per this window
   }),
   // p54 V-4: the read-only Assistant session (lib/assistant.js, assistant/hmx-assist.js). Rows in _context/LIMITS.md.
   assistant: Object.freeze({
