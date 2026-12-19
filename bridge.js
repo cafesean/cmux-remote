@@ -381,6 +381,27 @@ const sessionRoutes = require('./sessions/routes').createSessionRoutes({
 // list reader is live; a hook receiver in another process is covered by the list timer).
 eventlog.addAppendListener(() => sessionRoutes.invalidateList({ ifRead: true }));
 
+// p57 H1: the health list (lib/health.js). Runs at boot (afterListen) and every health.runEveryMs;
+// GET /cmux/health answers the newest run (server.js relays it as /api/health).
+const health = require('./lib/health').createHealth({
+  backend: BACKEND,
+  cmuxProbe: () => new Promise((resolve) => cli(['ping'], { timeout: cfgLimits.get('health', 'cmuxProbeTimeoutMs') }, (err, stdout, stderr) => {
+    if (!err) return resolve({ ok: true });
+    resolve({ ok: false, denied: /access denied/i.test(`${stdout || ''}${stderr || ''}${(err && err.message) || ''}`) });
+  })),
+  cmuxVersion: () => new Promise((resolve) => {
+    if (cmuxCompat && Date.now() - cmuxCompatAt <= CMUX_VERSION_TTL_MS) return resolve(cmuxCompat);
+    probeCmuxVersion((c) => resolve(c));
+  }),
+  statusSource: () => sessionRoutes.statusSource(),
+  home: os.homedir(),
+});
+function cmuxHealth(res) {
+  const answer = () => send(res, 200, { checks: health.last(), at: health.at() });
+  if (health.at() != null) return answer();
+  health.run().then(answer, () => send(res, 500, { error: 'health_failed' }));
+}
+
 // ---------- compose-box completions (p7 §6.2) --------------------------------
 // Off unless switched on, and off means off: no module required, no route registered.
 const COMPLETIONS_ENABLED = !/^(0|false|no|off)$/i.test(String(process.env.COMPLETIONS_ENABLED ?? '1').trim());
@@ -3250,6 +3271,7 @@ function dispatchCmux(req, res, u) {
   const surfaceParam = () => u.searchParams.get('surface') || '';
 
   if (req.method === 'GET' && p === '/cmux/tree') return cmuxTree(res);
+  if (req.method === 'GET' && p === '/cmux/health') return cmuxHealth(res);   // p57 H1
   if (req.method === 'GET' && p === '/cmux/completions') return cmuxCompletions(res, u);
   if (p.startsWith('/cmux/git/')) return cmuxGit(req, res, u, p.slice('/cmux/git/'.length));
   if (p.startsWith('/cmux/gitread/')) return cmuxGitRead(req, res, u, p.slice('/cmux/gitread/'.length));
@@ -3467,6 +3489,9 @@ require('./lib/held-requests').install(server);
 // What both listen paths print and do once the bridge is reachable.
 function afterListen() {
   graceful.markReady();
+  // p57 H1: health list at boot, then on its timer (config/limits.js health.runEveryMs). Never blocks start.
+  health.run().catch(() => {});
+  setInterval(() => { health.run().catch(() => {}); }, cfgLimits.get('health', 'runEveryMs')).unref();
   if (!SECRET) console.log('WARNING: BRIDGE_SECRET empty → /cmux/* is open. Only run on a trusted LAN.');
   console.log(`backend: ${BACKEND}`);
   if (!tmuxCli) {

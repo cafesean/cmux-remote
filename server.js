@@ -713,7 +713,7 @@ async function handleApi(req, res, u) {
   req.cmuxRes = res;   // lib/read-body.js answers 500 through it if a body handler throws
   // BUG2: GET/query routes carry ?machine=; same bridge-machineId learning as readBody does for bodies.
   // p42 R9: /api/sessions?machine=<alias> too, so a cold alias of a disallowed machine resolves (402, not 404).
-  if ((p.startsWith('/api/cmux/') && !p.startsWith('/api/cmux/fs/download')) || p === '/api/sessions' || p === '/api/sessions-stream' || p.startsWith('/api/sessions/')) {
+  if ((p.startsWith('/api/cmux/') && !p.startsWith('/api/cmux/fs/download')) || p === '/api/sessions' || p === '/api/sessions-stream' || p.startsWith('/api/sessions/') || p === '/api/health') {   // p57 H1: health too
     const qm = u.searchParams.get('machine');
     if (qm) await ensureMachine(qm).catch(() => {});
   }
@@ -743,6 +743,13 @@ async function handleApi(req, res, u) {
 
   // ----- p41 S2c Claude accounts (names only; the token never passes through here) -----
   if (p === '/api/cmux/accounts' || p.startsWith('/api/cmux/accounts/')) return accountsRelay(req, res, u, p);
+
+  // ----- p57 H1 health list: GET /api/health?machine= -> the bridge's /cmux/health ({ checks, at }) -----
+  if (req.method === 'GET' && p === '/api/health') {
+    const m = findMachine(u.searchParams.get('machine'));
+    if (!m) return sendJson(res, 404, { error: 'no_machine' });
+    return relay(res, bridge(m, '/cmux/health', { timeout: require('./config/limits').get('health', 'relayTimeoutMs') }));
+  }
 
   // ----- p41 D152 task file: GET ?machine=&name= ; POST/PATCH /item {machine, name, text|id,done,text} -----
   if (req.method === 'GET' && p === '/api/cmux/tasks') {
