@@ -117,6 +117,13 @@ const LIMITS = Object.freeze({
     proveNonceMinBytes: 16,       // decoded nonce length range (base64url, canonical)
     proveNonceMaxBytes: 64,
   }),
+  // RD-2 fit to this device (HMX-216 p57 § 6.3.1). The helper sizes the virtual display from these.
+  screenFit: Object.freeze({
+    fitMinShortEdgePt: 768,       // phone points leave no room for the menu bar
+    fitMaxLongEdgePt: 3072,       // encoder cap
+    fitRefreshHz: 60,             // matches maxFps
+    fitRestoreTimeoutMs: 3000,    // watchdog gives up and logs rd2-restore-failed
+  }),
   screenInput: Object.freeze({
     // HMX25-04: Remote Desktop input evidence. One `screen-input: refused` / `held_stuck` line per reason per viewer
     // (viewer = request gen, or 'jpeg' for the JPEG routes) at most this often.
