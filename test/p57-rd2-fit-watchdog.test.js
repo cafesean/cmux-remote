@@ -71,6 +71,8 @@ test('request only when the device pref is on (default off) and fit is available
   await w.availability();
   assert.strictEqual(w.request({}, view, 7), null, 'pref absent = off');
   assert.strictEqual(w.request({ fitToDevice: false }, view, 7), null);
-  assert.deepStrictEqual(w.request({ fitToDevice: true }, view, 7), { ptsW: 1194, ptsH: 834, scale: 2, serial: 7, journal: J });
+  assert.deepStrictEqual(w.request({ fitToDevice: true }, view, 7), { ptsW: 1194, ptsH: 834, scale: 2, serial: 7, journal: J,
+    minShortEdgePt: 768, maxLongEdgePt: 3072, refreshHz: 60 });
+  assert.strictEqual(w.request({ fitToDevice: true }, view, undefined), null, 'Q5: serial required, no default 1');
   assert.strictEqual(w.request({ fitToDevice: true }, { ptsW: 0, ptsH: 834 }, 7), null);
 });

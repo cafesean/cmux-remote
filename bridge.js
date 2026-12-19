@@ -2798,7 +2798,10 @@ function cmuxScreenVideo(req, res, u) {
   if (!Number.isInteger(displayId) || displayId < 1 || displayId > 0xffffffff) return send(res, 400, { error: 'bad_display' });
   if (!Number.isInteger(gen) || gen < 0 || gen > 0xffffffff || !Number.isInteger(epoch) || epoch < 0) return send(res, 400, { error: 'bad_gen' });
   const sink = { write: (b) => { if (!res.writableEnded && !res.destroyed) res.write(b); } };
-  const a = screenStream.attach(displayId, gen, sink);
+  // RD2-f: the server's fit want (fitW/fitH/fitScale/fitSerial) + this Bridge's gate, journal and limits. Every
+  // open states its start opts, so a viewer without fit never inherits an earlier viewer's fit.
+  const fit = fitWatchdog.finish(require('./lib/fit-watchdog').wantFromQuery(u.searchParams));
+  const a = screenStream.attach(displayId, gen, sink, { start: fit ? { fit } : {} });
   if (!a.ok) return send(res, a.status || 503, { error: a.error, ...(a.flag ? { flag: a.flag } : {}), ...(a.need ? { need: a.need } : {}), ...(a.fallback ? { fallback: true } : {}) });
   res.writeHead(200, { 'content-type': 'application/octet-stream', 'cache-control': 'no-store', 'x-accel-buffering': 'no' });
   if (typeof res.flushHeaders === 'function') res.flushHeaders();
