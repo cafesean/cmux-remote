@@ -24,6 +24,7 @@ import CoreVideo
 import Foundation
 import ScreenCaptureKit
 import ScreenStreamCore
+import VirtualDisplayLive
 import VideoToolbox
 
 let probeFrames = 60
@@ -530,6 +531,12 @@ final class Streamer: NSObject, SCStreamOutput, SCStreamDelegate {
   var shapeId: UInt16 = 0
   var cursorTimer: DispatchSourceTimer?
   static let shapeEveryTicks = 6 // shape read every 6th 60 Hz tick (~100 ms): PNG encode is the cost, not the read
+  // RD-2 fit to device (p57 § 6.3.1): at most one virtual display, owned by this helper; ended on every stop path.
+  lazy var fit = FitDriver(make: { store in
+    FitSession(factory: LiveVirtualDisplayFactory(), config: LiveDisplayConfigurator(), store: store, pid: getpid(),
+               now: { UInt64(Date().timeIntervalSince1970 * 1000) })
+  }, log: { log($0) })
+  var lastFit: Any?   // the start op's fit object, carried into a rate-driven gen restart
   init(synthetic: Bool, dryInput: Bool) {
     self.synthetic = synthetic
     input = InputPoster(dry: dryInput)
@@ -567,7 +574,7 @@ final class Streamer: NSObject, SCStreamOutput, SCStreamDelegate {
                                                   timeId: c.uint("id") ?? 0)))
       case "input": input.input(c)
       case "release": input.release(c)
-      case "stop": stopAll(); exit(0)
+      case "stop": stopAll(reason: "stop"); exit(0)
       default: break
       }
     }
@@ -613,8 +620,11 @@ final class Streamer: NSObject, SCStreamOutput, SCStreamDelegate {
     stopCapture()
     newGen(c.uint("gen") ?? gen &+ 1)
     kbps = c.int("kbps") ?? kbps; fps = c.int("fps") ?? fps
+    // RD2-b: a fit request makes (or keeps) the virtual display and captures it; none ends a running fit.
+    lastFit = c.fields["fit"]
+    let fitId = synthetic ? nil : fit.begin(FitRequest.from(c.fields), locked: sessionLocked())
     let descs = screenDescs()
-    let want = c.uint("displayId")
+    let want = fitId ?? c.uint("displayId")
     let n = want.flatMap { id in descs.firstIndex { $0.displayId == id }.map { $0 + 1 } } ?? (want == nil ? 1 : nil)
     guard let n, let g = DisplayMap.geometry(n: n, screens: descs) else { meta(["kind": "display_gone", "gen": gen]); return }
     geometry = g
@@ -662,6 +672,7 @@ final class Streamer: NSObject, SCStreamOutput, SCStreamDelegate {
       // A new gen may carry a new size: restart capture + encoder at it (never resize inside a gen).
       var f = c.fields; f["op"] = "start"; f["gen"] = g
       if f["displayId"] == nil, let id = geometry?.displayId { f["displayId"] = id }
+      if f["fit"] == nil, let lf = lastFit { f["fit"] = lf }   // RD2-b: a new gen keeps the fit (same size = same display)
       start(ControlOp.parse(String(data: try! JSONSerialization.data(withJSONObject: f), encoding: .utf8)!)!)
       return
     }
@@ -782,7 +793,16 @@ final class Streamer: NSObject, SCStreamOutput, SCStreamDelegate {
   func stopCapture() {
     if let s = stream { stream = nil; Task { try? await s.stopCapture() } }
   }
-  func stopAll() { stopCapture(); encoder = nil; timer?.cancel(); timer = nil; cursorTimer?.cancel() }
+  func stopAll(reason: String) {
+    stopCapture(); encoder = nil; timer?.cancel(); timer = nil; cursorTimer?.cancel()
+    fit.end(reason: reason)   // RD2-b: close the virtual display, replay + delete the journal
+  }
+}
+
+/// CGSSessionScreenIsLocked from the console session dictionary (public CGSessionCopyCurrentDictionary).
+func sessionLocked() -> Bool {
+  guard let d = CGSessionCopyCurrentDictionary() as? [String: Any] else { return false }
+  return (d["CGSSessionScreenIsLocked"] as? Bool) ?? ((d["CGSSessionScreenIsLocked"] as? NSNumber)?.boolValue ?? false)
 }
 
 func runHelper(synthetic: Bool, dryInput: Bool) -> Never {
@@ -790,10 +810,16 @@ func runHelper(synthetic: Bool, dryInput: Bool) -> Never {
   let s = Streamer(synthetic: synthetic, dryInput: dryInput)
   Thread.detachNewThread {
     while let line = readLine(strippingNewline: true) { if !line.isEmpty { s.handle(line) } }
-    s.q.sync { s.stopAll() }
+    s.q.sync { s.stopAll(reason: "eof") }
     exit(0)
   }
-  dispatchMain()
+  // RD2-b: SIGTERM (Bridge stop / quit) restores the layout before exit. SIGKILL is covered by the AppOnly
+  // config reverting at process exit plus the Bridge watchdog (--fit-restore).
+  signal(SIGTERM, SIG_IGN)
+  let term = DispatchSource.makeSignalSource(signal: SIGTERM, queue: .main)
+  term.setEventHandler { s.q.sync { s.stopAll(reason: "sigterm") }; exit(0) }
+  term.resume()
+  withExtendedLifetime(term) { dispatchMain() }
 }
 
 // MARK: --decode-check: framed packets on stdin -> decode every video packet with the probe's decoder path
@@ -848,6 +874,19 @@ if args.contains("--request") {
   let r: [String: Any] = ["screenRecording": CGPreflightScreenCaptureAccess(), "accessibility": AXIsProcessTrusted()]
   print(String(data: try! JSONSerialization.data(withJSONObject: r, options: [.sortedKeys]), encoding: .utf8)!)
   exit(0)
+} else if args.contains("--fit-probe") {
+  // RD2-e: does this macOS have the CGVirtualDisplay SPI? Introspection only, creates nothing.
+  print(LiveVirtualDisplayFactory().available() ? "{\"fit\":\"available\"}" : "{\"fit\":\"unsupported\"}")
+  exit(0)
+} else if let i = args.firstIndex(of: "--fit-restore") {
+  // RD2-c: Bridge watchdog pass over the journal at the next argument. Exit 0 = layout back or nothing to do,
+  // 3 = owner alive (wait), 4 = restore failed (journal kept). One JSON line on stdout.
+  let next = args.index(after: i)
+  guard next < args.endIndex, args[next].hasPrefix("/") else { print("{\"outcome\":\"bad_args\"}"); exit(2) }
+  let outcome = FitRestore.run(store: FileJournalStore(path: args[next]), config: LiveDisplayConfigurator(),
+                               helperAlive: { pid in kill(pid, 0) == 0 || errno == EPERM }, log: { log($0) })
+  print("{\"outcome\":\"\(outcome)\"}")
+  exit(outcome == .wait ? 3 : outcome == .restoreFailed ? 4 : 0)
 } else if args.contains("--probe") {
   _ = NSApplication.shared // NSScreen + NSCursor need an app object; no Dock icon (no activation policy change)
   let result = await runProbe()

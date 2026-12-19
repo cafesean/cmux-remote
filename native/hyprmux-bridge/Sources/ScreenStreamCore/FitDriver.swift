@@ -1,0 +1,110 @@
+// RD-2 wiring (HMX-216 p57 § 6.3.1, RD2-b / RD2-c): the helper side of "Fit to this device" and the restore
+// pass the Bridge watchdog runs. Pure: the WindowServer sits behind the seams in VirtualDisplayFit.swift.
+import Foundation
+
+/// The `fit` object of a start op: the viewing device's points and scale, its display serial and the journal path
+/// (Bridge state dir). Sent by the Bridge only when the device pref fitToDevice is on.
+public struct FitRequest: Equatable {
+  public var ptsW: Double, ptsH: Double, scale: Double
+  public var serial: UInt32
+  public var journalPath: String
+
+  public static func from(_ fields: [String: Any]) -> FitRequest? {
+    guard let f = fields["fit"] as? [String: Any],
+          let w = (f["ptsW"] as? NSNumber)?.doubleValue, let h = (f["ptsH"] as? NSNumber)?.doubleValue,
+          let path = f["journal"] as? String, path.hasPrefix("/") else { return nil }
+    let scale = (f["scale"] as? NSNumber)?.doubleValue ?? 1
+    let serialN = (f["serial"] as? NSNumber)?.doubleValue ?? 1
+    guard serialN >= 1, serialN <= Double(UInt32.max) else { return nil }
+    return FitRequest(ptsW: w, ptsH: h, scale: scale, serial: UInt32(serialN), journalPath: path)
+  }
+}
+
+/// The journal file in the Bridge state dir. Written atomically; read distinguishes absent (nil) from unreadable (throws).
+public struct FileJournalStore: JournalStore {
+  public let path: String
+  public init(path: String) { self.path = path }
+  public func write(_ j: LayoutJournal) throws {
+    let d = try JSONEncoder().encode(j)
+    try d.write(to: URL(fileURLWithPath: path), options: [.atomic])
+  }
+  public func read() throws -> LayoutJournal? {
+    guard FileManager.default.fileExists(atPath: path) else { return nil }
+    let d = try Data(contentsOf: URL(fileURLWithPath: path))
+    return try JSONDecoder().decode(LayoutJournal.self, from: d)
+  }
+  public func delete() { try? FileManager.default.removeItem(atPath: path) }
+}
+
+/// Owns at most one FitSession for the helper. Every capture start asks it which display to capture; every stop path
+/// (viewer gone = stop op / stdin EOF, a start without fit, SIGTERM) calls `end`. `log` gets the lines the proofs grep.
+public final class FitDriver {
+  public typealias SessionMaker = (_ store: JournalStore) -> FitSession
+  let make: SessionMaker
+  let storeFor: (String) -> JournalStore
+  let log: (String) -> Void
+  public private(set) var session: FitSession?
+  public private(set) var active: (size: FitSize, serial: UInt32, path: String)?
+
+  public init(make: @escaping SessionMaker, storeFor: @escaping (String) -> JournalStore = { FileJournalStore(path: $0) },
+              log: @escaping (String) -> Void) {
+    self.make = make; self.storeFor = storeFor; self.log = log
+  }
+
+  /// Start op -> the display id to capture: the virtual one when a fit runs, else nil (capture what was asked).
+  /// The same size + serial on a new gen keeps the display (a gen restart is not a layout change).
+  public func begin(_ req: FitRequest?, locked: Bool, placement: FitPlacement = .virtualMain) -> UInt32? {
+    guard let req else { end(reason: "no_fit"); return nil }
+    guard let size = FitSize.compute(clientPtsW: req.ptsW, clientPtsH: req.ptsH, clientScale: req.scale) else {
+      end(reason: "bad_size"); log("rd2 fit refused reason=bad_size"); return nil
+    }
+    if let a = active, a.size == size, a.serial == req.serial, a.path == req.journalPath, let id = session?.handle?.displayId {
+      return id
+    }
+    end(reason: "resize")
+    if locked { log("rd2 fit refused reason=locked"); return nil }   // never start a fit on a locked Mac
+    let s = make(storeFor(req.journalPath))
+    switch s.start(size: size, placement: placement, serial: req.serial, locked: locked) {
+    case .success(let id):
+      session = s; active = (size, req.serial, req.journalPath)
+      log("rd2 fit start id=\(id) \(size.ptsW)x\(size.ptsH) hidpi=\(size.hiDPI ? 1 : 0)")
+      return id
+    case .failure(let e):
+      log("rd2 fit refused reason=\(e)")
+      return nil
+    }
+  }
+
+  /// Close the display, replay the journal, delete it. No-op without a fit.
+  @discardableResult
+  public func end(reason: String) -> Bool {
+    guard let s = session else { return true }
+    session = nil; active = nil
+    let ok = s.stop()
+    log(ok ? "rd2 restore ok reason=\(reason)" : "rd2 restore failed reason=\(reason) (journal kept for the watchdog)")
+    return ok
+  }
+}
+
+/// The watchdog pass (`hm-screen-stream --fit-restore <journal>`), run by the Bridge on helper exit and at Bridge
+/// start. Returns the decision taken and whether the layout is back (or nothing needed doing).
+public enum FitRestore {
+  public enum Outcome: Equatable { case none, wait, restored, restoreFailed, discarded }
+
+  public static func run(store: JournalStore, config: DisplayConfigurator, helperAlive: (Int32) -> Bool,
+                         log: (String) -> Void) -> Outcome {
+    var unreadable = false
+    var j: LayoutJournal?
+    do { j = try store.read() } catch { unreadable = true }
+    let online = config.online().map(\.displayId)
+    switch RestoreDecision.decide(journal: j, journalUnreadable: unreadable, helperAlive: helperAlive, online: online) {
+    case .none: return .none
+    case .wait: log("rd2 watchdog wait pid=\(j?.helperPid ?? 0)"); return .wait
+    case .discard:
+      store.delete(); log("rd2 journal discarded (unreadable or wrong version), layout unchanged"); return .discarded
+    case .restore(let ops):
+      guard config.commit(ops, scope: .session) else { log("rd2 restore failed (journal kept)"); return .restoreFailed }
+      store.delete(); log("rd2 restore ok reason=watchdog"); return .restored
+    }
+  }
+}
