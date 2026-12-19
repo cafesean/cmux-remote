@@ -126,6 +126,19 @@ function readResponse(s, timeoutMs = 8000) {
       const headers = {};
       for (const l of lines.slice(1)) { const c = l.indexOf(':'); if (c > 0) headers[l.slice(0, c).trim().toLowerCase()] = l.slice(c + 1).trim(); }
       if (status === 101) return fin({ status, headers, rest: buf.subarray(end + 4) });
+      // Bun 1.4 answers a node:http res.end(json) chunked (no content-length); 1.3 sent content-length. Read both.
+      if (/chunked/i.test(headers['transfer-encoding'] || '')) {
+        const parts = []; let at = end + 4;
+        for (;;) {
+          const crlf = buf.indexOf('\r\n', at);
+          if (crlf < 0) return;
+          const n = parseInt(buf.toString('latin1', at, crlf), 16);
+          if (!Number.isFinite(n)) return fin({ status, headers, body: '', bad: 'chunk' });
+          if (buf.length < crlf + 2 + n + 2) return;
+          if (n === 0) return fin({ status, headers, body: Buffer.concat(parts).toString('utf8'), rest: buf.subarray(crlf + 4) });
+          parts.push(buf.subarray(crlf + 2, crlf + 2 + n)); at = crlf + 2 + n + 2;
+        }
+      }
       const len = Number(headers['content-length'] || 0);
       if (buf.length < end + 4 + len) return;
       fin({ status, headers, body: buf.toString('utf8', end + 4, end + 4 + len), rest: buf.subarray(end + 4 + len) });
