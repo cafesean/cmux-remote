@@ -624,9 +624,9 @@ final class Streamer: NSObject, SCStreamOutput, SCStreamDelegate {
     lastFit = c.fields["fit"]
     let fitId = synthetic ? nil : fit.begin(fields: c.fields, locked: sessionLocked())
     let descs = screenDescs()
-    let want = fitId ?? c.uint("displayId")
-    let n = want.flatMap { id in descs.firstIndex { $0.displayId == id }.map { $0 + 1 } } ?? (want == nil ? 1 : nil)
-    guard let n, let g = DisplayMap.geometry(n: n, screens: descs) else { meta(["kind": "display_gone", "gen": gen]); return }
+    guard let g = DisplayMap.captureTarget(fitId: fitId, displayId: c.uint("displayId"), screens: descs) else {
+      meta(["kind": "display_gone", "gen": gen]); return
+    }
     geometry = g
     let s = StreamSize.resolve(w: c.int("w"), h: c.int("h"), nativeW: g.nativeW, nativeH: g.nativeH)
     encW = s.w; encH = s.h

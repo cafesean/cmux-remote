@@ -44,6 +44,15 @@ public enum DisplayMap {
                            scale: s.scale)
   }
 
+  /// The start op's capture target (p57 Q2): a running fit's virtual display wins over the op's displayId, so capture
+  /// AND input (fractions -> points, inputPoint) both use the virtual display's bounds (main, origin 0,0 per D2). No id
+  /// at all = display 1; an id not on screen = nil (display_gone).
+  public static func captureTarget(fitId: UInt32?, displayId: UInt32?, screens: [ScreenDesc]) -> DisplayGeometry? {
+    let want = fitId ?? displayId
+    let n = want.flatMap { id in screens.firstIndex { $0.displayId == id }.map { $0 + 1 } } ?? (want == nil ? 1 : nil)
+    return n.flatMap { geometry(n: $0, screens: screens) }
+  }
+
   /// Index of the capture target whose displayID matches (never positional).
   public static func captureIndex(displayId: UInt32, candidates: [UInt32]) -> Int? {
     candidates.firstIndex(of: displayId)
