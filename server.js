@@ -110,7 +110,7 @@ const lanDoor = LAN_DIRECT && planPolicy && lanCert ? lanDoorLib.createLanDoor({
   track: ({ cred, rec, close }) => planPolicy.track({ cred, machineId: rec.machine, local: false, keys: () => pairing.list(),
     currentDev: () => pairing.byId(cred.dev.id),
     credOk: () => !!pairing.byId(cred.dev.id) && pairing.byId(cred.dev.id).keyHash === cred.dev.keyHash, close }),
-  target: (scope) => lanInnerTarget(scope),
+  target: (scope, p) => lanInnerTarget(scope, p),
   // Tests only: HMX_LAN_DOOR_LOOPBACK=1 binds the door on 127.0.0.1 alone (never wider) so a boot test can reach it.
   bindHosts: process.env.HMX_LAN_DOOR_LOOPBACK === '1' ? ['127.0.0.1'] : undefined,
   log: (m) => console.log(`${new Date().toISOString()} ${m}`) }) : null;
@@ -1667,9 +1667,10 @@ const FRONT = frontDoor.isBun();
 if (!FRONT) httpServer.on('upgrade', (req, socket, head) => { if (lanSession(req)) req.headers.host = 'lan-door.invalid'; screenWs.handleUpgrade(req, socket, head); });
 // f1b-L3: where the door hands an admitted connection: the screen socket listener for 'rd', node:http for
 // 'sessions' (one listener under Node). Loopback TCP only; none = no direct path.
-function lanInnerTarget(scope) {
+function lanInnerTarget(scope, p) {
   if (FRONT) {
-    const port = front ? (scope === 'rd' ? front.wsPort : front.innerPort) : null;
+    // p57 Q4: an rd ticket also reaches /api/screen/prefs, a plain request: only the screen socket goes to the WS listener.
+    const port = front ? (scope === 'rd' && (p === undefined || p === lanDoorLib.WS_PATH) ? front.wsPort : front.innerPort) : null;
     return port ? { host: '127.0.0.1', port } : null;
   }
   const a = httpServer.address();
