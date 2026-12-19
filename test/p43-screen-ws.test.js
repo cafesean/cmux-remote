@@ -60,7 +60,10 @@ async function open(sw, ws = fakeWs(), extra = {}) {
 }
 const video = (gen, seq, grantId, flags = 0) => pkt({ type: 1, flags, gen, seq, grantId }, 'frame' + seq);
 
-test('gates: not_secured 503, bad key 401, unknown upgrade path 404, unknown machine 404; full policy context', async () => {
+// Node-only path: under Bun, node:http's 'upgrade' socket drops the bytes of socket.end(refusal), so a bare
+// http.createServer harness never sees the status. Production under Bun never uses it: lib/front-door.js routes the
+// screen socket to Bun.serve (lib/bun-ws.js); that gate is covered by p43-front-door and p57-rd3-door-bun-boot.
+(typeof Bun !== 'undefined' ? test.skip : test)('gates: not_secured 503, bad key 401, unknown upgrade path 404, unknown machine 404; full policy context', async () => {
   let token = '', ok = false; const st = { plan: 'pro' };
   const pol = policy(st);
   const sw = createScreenWs({ serverToken: () => token, authed: () => ok, findMachine: (id) => (id === 'm1' ? { id: 'm1' } : null),
