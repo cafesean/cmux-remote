@@ -17,6 +17,10 @@ const net = require('net');
 const tls = require('tls');
 const crypto = require('crypto');
 const { spawn } = require('child_process');
+const dgram = require('dgram');
+const SS = require('../lib/screen-stream');
+const SU = require('../lib/screen-udp');
+const { createFecReceiver } = require('../lib/screen-fec');
 
 const ROOT = path.join(__dirname, '..');
 const BUN = [process.env.BUN_BIN, path.join(os.homedir(), '.bun/bin/bun'), '/opt/homebrew/bin/bun'].find((p) => p && fs.existsSync(p));
@@ -28,13 +32,26 @@ const TS_STATUS = { BackendState: 'Running', CurrentTailnet: { MagicDNSEnabled: 
 
 const listen = (h) => new Promise((r) => { const s = http.createServer(h); s.listen(0, '127.0.0.1', () => r(s)); });
 
+// p57 RD-3: the stub keeps the video stream and every helper op, so the UDP lane test can push frames for a grant.
+const bridgeState = { video: null, ops: [] };
 function stubBridge() {
   return listen((req, res) => {
+    if (req.url.startsWith('/cmux/screen/video/op')) {
+      let b = ''; req.on('data', (d) => { b += d; });
+      req.on('end', () => { try { bridgeState.ops.push(JSON.parse(b)); } catch (_) {} res.writeHead(200, { 'content-type': 'application/json' }); res.end('{}'); });
+      return;
+    }
     if (req.url.startsWith('/cmux/screen/info')) {
       res.writeHead(200, { 'content-type': 'application/json' });
       return res.end(JSON.stringify({ view: true, control: true, canControl: true, focusSecure: false, displays: [{ index: 1, id: 7, x: 0, y: 0, w: 800, h: 600, scale: 1 }] }));
     }
-    if (req.url.startsWith('/cmux/screen/video?')) { res.writeHead(200, { 'content-type': 'application/octet-stream' }); return; }  // held open
+    if (req.url.startsWith('/cmux/screen/video?')) {   // held open; the first packet says the helper started
+      res.writeHead(200, { 'content-type': 'application/octet-stream' });
+      const gen = Number(new URL(req.url, 'http://x').searchParams.get('gen') || 1);
+      res.write(SS.frame(SS.encodePacket({ type: 5, gen }, JSON.stringify({ kind: 'started', gen }))));
+      bridgeState.video = { res, gen };
+      return;
+    }
     if (req.url.startsWith('/cmux/sessions')) {
       res.writeHead(200, { 'content-type': 'application/json' });
       return res.end(JSON.stringify({ machineId: 'm1', sessions: [] }));
@@ -205,6 +222,7 @@ test('p57 RD1 door on the real server.js under bun: a-e', { skip: !BUN && 'bun n
   });
 
   let ws = null;
+  const wsMsgs = [];
   await t.test('(b) WS upgrade with scope rd to the screen route -> 101 and the welcome frame', async () => {
     const m = await mint('rd');
     const s = await pinned(m.endpoints[0], m.spki);
@@ -212,7 +230,7 @@ test('p57 RD1 door on the real server.js under bun: a-e', { skip: !BUN && 'bun n
       'sec-websocket-key': crypto.randomBytes(16).toString('base64'), 'x-hmx-lan-ticket': m.ticket }));
     const r = await readResponse(s);
     assert.strictEqual(r.status, 101, fail(JSON.stringify(r)));
-    const msgs = [];
+    const msgs = wsMsgs;
     const got = new Promise((resolve) => {
       const t0 = setTimeout(() => resolve(false), 8000);
       const rd = frameReader((txt) => { try { msgs.push(JSON.parse(txt)); } catch (_) {} if (msgs.some((x) => x.t === 'welcome')) { clearTimeout(t0); resolve(true); } });
@@ -224,6 +242,52 @@ test('p57 RD1 door on the real server.js under bun: a-e', { skip: !BUN && 'bun n
     const w = msgs.find((x) => x.t === 'welcome');
     assert.strictEqual(w.display, 1); assert.strictEqual(w.w, 800);
     ws = s;
+  });
+
+  // p57 RD-3: the dgram lane inside the real front door under bun. The door WS from (b) gets the offer; a fake app
+  // (127.0.0.1 = the WS peer) sends sealed hellos, gets the answer, says up; the next keyframe rides the lane byte
+  // equal; the app's down puts video back on the WS with a keyframe ask.
+  await t.test('(b2) UDP lane under bun: offer, hello, up, keyframe on the lane byte equal, app down -> WS + keyframe', async () => {
+    const until = async (f, ms = 8000) => { const t0 = Date.now(); while (!f()) { if (Date.now() - t0 > ms) return false; await new Promise((r) => setTimeout(r, 20)); } return true; };
+    assert.ok(await until(() => wsMsgs.some((x) => x.t === 'udp' && x.v === 1)), fail('no udp offer: ' + JSON.stringify(wsMsgs.map((x) => x.t))));
+    const off = wsMsgs.find((x) => x.t === 'udp' && x.v === 1);
+    const k64 = off.key;
+    assert.match(k64, /^[A-Za-z0-9_-]{43}$/, 'key is base64url, no padding');
+    const kb = Buffer.from(k64, 'base64url');
+    const sock = dgram.createSocket('udp4');
+    await new Promise((r) => sock.bind(0, '127.0.0.1', r));
+    t.after(() => { try { sock.close(); } catch (_) {} });
+    const rx = createFecReceiver();
+    const app = { acks: 0, frames: [] };
+    sock.on('message', (d) => {
+      const r = SU.openSealed(kb, d); if (!r) return;
+      if (r.plain[0] === 0 && r.plain[2] === SU.K_HELLO_ACK) { app.acks++; return; }
+      for (const e of rx.push(r.plain, Date.now())) if (e.type === 'frame') app.frames.push(e);
+    });
+    let ctr = 0;
+    const hello = () => sock.send(SU.seal(kb, off.sid, ctr++, SU.controlPlain(SU.K_HELLO), true), off.port, '127.0.0.1');
+    for (let i = 0; i < 5 && !app.acks; i++) { hello(); await until(() => app.acks > 0, 300); }
+    assert.ok(app.acks > 0, fail('no hello answer'));
+    const v = bridgeState.video;
+    assert.ok(v, 'helper video stream open');
+    ws.write(frame(JSON.stringify({ t: 'ready', gen: v.gen })));
+    const n0 = bridgeState.ops.length;
+    ws.write(frame(JSON.stringify({ t: 'udp', state: 'up', sid: off.sid })));
+    const isKf = (why) => (o) => o.op === 'keyframe' && o.reason === why;
+    assert.ok(await until(() => bridgeState.ops.slice(n0).some(isKf('udp_up'))), fail('no udp_up keyframe op ' + JSON.stringify(bridgeState.ops)));
+    const kf = bridgeState.ops.slice(n0).find(isKf('udp_up'));
+    const pkt = SS.encodePacket({ type: 1, flags: 1, gen: v.gen, seq: 1, grantId: kf.grantId }, crypto.randomBytes(6000));
+    v.res.write(SS.frame(pkt));
+    assert.ok(await until(() => app.frames.length === 1), fail('keyframe never reached the lane'));
+    assert.strictEqual(Buffer.compare(app.frames[0].packet, pkt), 0, 'byte equal');
+    assert.match(srv.log(), /screen-udp: up reason=hello/);
+    // The app's down (its literal message): video back on the WS, keyframe asked.
+    ws.write(frame(JSON.stringify({ t: 'ack', gen: v.gen, seq: 1 })));
+    const n1 = bridgeState.ops.length;
+    ws.write(frame(JSON.stringify({ t: 'udp', state: 'down', reason: 'loss', sid: off.sid })));
+    assert.ok(await until(() => /screen-udp: down reason=app_loss/.test(srv.log())), fail('no down line'));
+    assert.ok(await until(() => bridgeState.ops.slice(n1).some(isKf('udp_down'))), fail('no udp_down keyframe op'));
+    assert.ok(!srv.log().includes(k64), 'key never logged');
   });
 
   await t.test('(c) revoke the device -> the live WS closes', async () => {

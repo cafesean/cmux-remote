@@ -116,6 +116,10 @@ const lanDoor = LAN_DIRECT && planPolicy && lanCert ? lanDoorLib.createLanDoor({
   log: (m) => console.log(`${new Date().toISOString()} ${m}`) }) : null;
 // The door's session a request arrived on, or null. Its credential is the redeemed device's CURRENT record.
 const lanSession = (req) => (lanDoor ? lanDoor.sessionFor(req) : null);
+// p57 RD-3: the UDP video lane, bound on the door's addresses; offered only to a screen socket that came through
+// the door (scope rd). A tunnel socket has no door session, so it never gets an offer.
+const screenUdp = lanDoor ? require('./lib/screen-udp').createScreenUdp({
+  hosts: () => lanDoor.endpoints().map((e) => e.host), log: (m) => console.log(`${new Date().toISOString()} ${m}`) }) : null;
 // Under Bun the node:http client reads a body ahead without bound, so the download relay dials a raw
 // socket there (lib/raw-get.js) to keep the client's backpressure; under Node it keeps http.request.
 const streamTo = typeof Bun !== 'undefined' ? require('./lib/raw-get').rawGet : nodeStreamTo;
@@ -1597,6 +1601,7 @@ const keyCapture = require('./lib/key-capture').createKeyCapture({ log: (m) => c
 const wsLib = require('./lib/ws');
 const screenWs = require('./lib/screen-ws').createScreenWs({
   serverToken: () => SERVER_TOKEN, authed, findMachine, accept: wsLib.accept, refuse: wsLib.refuse,
+  udp: screenUdp ? { offer: (req, hooks) => screenUdp.offer(lanSession(req), hooks) } : null,
   policy: planPolicy ? {
     authorize: async (req, u, ctx) => { const r = await planPolicy.authorize(req, u, ctx); return r ? { status: r.status, body: r.body } : null; },
     plan: () => planPolicy.planCode(),
