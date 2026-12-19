@@ -206,6 +206,19 @@ const LIMITS = Object.freeze({
     nonceBytes: 16,               // raw nonce length (sent base64)
     envelopeMaxB64: 700,          // envelope <= 512 bytes raw; anything longer refused before any use
     messageMaxBytes: 2048,        // whole unlock message; larger refused before parse
+    // p58 U6 (specs §§ 13.9a, 13.18-B/F/G): unlock run. Attempts are server-owned, one counter per Mac, persisted.
+    releaseEnabled: false,        // release switch: every unlock op refused until the app train turns it on
+    rateWindowMs: 300000,         // sliding window for credential submissions per Mac
+    rateMax: 3,                   // submissions per window; the 4th is refused with retryAfterMs
+    lockoutBackoffMs: 300000,     // Bridge cap after `restricted` (not a claim about the Mac's own policy)
+    rejectStrikes: 2,             // confirmed `rejected` for one credential version that remove it
+    helperResultMs: 30000,        // the helper must answer an unlock_open by then, else `unknown`
+    keyGapMs: 20,                 // pause between posted key events (InputLimits 20 ms)
+    settleMs: 1000,               // after the last char, before Return (U1: Return raced typing once)
+    resultWaitMs: 4000,           // poll IOConsoleLocked after Return
+    reconcileMs: 2000,            // one bounded re-read when still locked
+    passwordMinChars: 6,          // N = 1 per-key target check; 6 keeps the whole password from ever leaking
+    passwordMaxChars: 64,
   }),
   // Send trace (lib/send-trace.js): one bridge.log `send:` line per /cmux/send. Rows in LIMITS.md.
   sendTrace: Object.freeze({
