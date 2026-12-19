@@ -11,6 +11,8 @@
 // --preflight: p56 S4f grant read for the runtime (its child, so the same TCC identity). Prints one JSON line
 //   {"accessibility":bool,"screenRecording":bool} from CGPreflightScreenCaptureAccess / AXIsProcessTrusted and
 //   exits. Never captures, never asks SCShareableContent, never prompts: no "bypass the private window picker".
+// --unlock-key <abs path>: p58-U6g, run by the Bridge at start. Load (or, on a definite Keychain not-found only,
+//   create) the X25519 unlock key and write its public record at the path Node passes. One JSON line, see the branch.
 // --request: p56 S4g Screen Recording ask from the capturing process (the menu app / setup checklist runs it as its
 //   child, so TCC charges the HyprMux Bridge bundle). When not yet granted: SCShareableContent.current (registers the
 //   app in System Settings › Screen Recording and prompts; ScreenCaptureKit, so no legacy-API "bypass the private
@@ -1032,6 +1034,21 @@ if args.contains("--request") {
                                helperAlive: { pid in kill(pid, 0) == 0 || errno == EPERM }, log: { log($0) })
   print("{\"outcome\":\"\(outcome)\"}")
   exit(outcome == .wait ? 3 : outcome == .restoreFailed ? 4 : 0)
+} else if let i = args.firstIndex(of: "--unlock-key") {
+  // p58-U6g R1: the Bridge runs this once at its start, before any unlock_begin. Load the unlock key from the login
+  // Keychain (no UI), create it only on a definite not-found, write the public record at the absolute path Node passes
+  // (R2: Node owns the path). One JSON line; exit 0 = ready, 5 = Keychain answer unknown (nothing created), 4 = failed.
+  let next = args.index(after: i)
+  guard next < args.endIndex, args[next].hasPrefix("/") else { print("{\"outcome\":\"bad_args\"}"); exit(2) }
+  do {
+    let keyId = try UnlockKeyStore(store: LoginKeychain()).ensurePublic(path: args[next])
+    print("{\"keyId\":\"\(keyId)\",\"outcome\":\"ready\"}")
+    exit(0)
+  } catch is KeychainUnknown {
+    print("{\"outcome\":\"unknown\"}"); exit(5)
+  } catch {
+    log("unlock-key: \(error)"); print("{\"outcome\":\"failed\"}"); exit(4)
+  }
 } else if args.contains("--probe") {
   _ = NSApplication.shared // NSScreen + NSCursor need an app object; no Dock icon (no activation policy change)
   let result = await runProbe()

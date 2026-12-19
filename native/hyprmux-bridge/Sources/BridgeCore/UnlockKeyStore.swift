@@ -12,8 +12,11 @@ public final class UnlockKeyStore {
 
   public init(store: KeychainStore) { self.store = store }
 
+  /// Only a definite not-found (read returns nil) creates. A throwing read (KeychainUnknown: UI needed, locked,
+  /// refused) is rethrown, and a present item of the wrong size is an error too: never minted over (§ 13.5).
   public func loadOrCreate() throws -> Curve25519.KeyAgreement.PrivateKey {
-    if let raw = try store.read(service: Self.service, account: Self.account), raw.count == 32 {
+    if let raw = try store.read(service: Self.service, account: Self.account) {
+      guard raw.count == 32 else { throw BridgeError.io("unlock-key size \(raw.count)") }
       return try Curve25519.KeyAgreement.PrivateKey(rawRepresentation: raw)
     }
     let key = Curve25519.KeyAgreement.PrivateKey()
@@ -36,10 +39,11 @@ public final class UnlockKeyStore {
     return try loadOrCreate()
   }
 
-  /// The pairing-record field: `{ v: 1, keyId, publicKey (base64url, 32 raw bytes) }`. No private material.
+  /// The pairing-record field: `{ v: 1, keyId, publicKey (standard base64 with padding, 32 raw bytes) }`. No private
+  /// material. Standard base64 because Node (lib/unlock.js) and the wire use it (p58-U6g R3).
   public static func publicRecord(_ key: Curve25519.KeyAgreement.PrivateKey) -> [String: Any] {
     let pub = key.publicKey.rawRepresentation
-    return ["v": 1, "keyId": keyId(pub), "publicKey": base64url(pub)]
+    return ["v": 1, "keyId": keyId(pub), "publicKey": pub.base64EncodedString()]
   }
 
   /// Same rule as ScreenStreamCore.UnlockKeyId (BridgeCore does not link ScreenStreamCore): first 8 bytes of SHA-256, hex.
@@ -47,15 +51,23 @@ public final class UnlockKeyStore {
     SHA256.hash(data: publicKeyRaw).prefix(8).map { String(format: "%02x", $0) }.joined()
   }
 
-  static func base64url(_ d: Data) -> String {
-    d.base64EncodedString().replacingOccurrences(of: "+", with: "-").replacingOccurrences(of: "/", with: "_")
-      .replacingOccurrences(of: "=", with: "")
+  /// Writes the public record at `path`, which Node owns and passes in (p58-U6g R2: one home, no Swift-side folder
+  /// guess). The path must be absolute; its parent folder is created 0700 when missing (clean install).
+  public static func writePublicRecord(_ key: Curve25519.KeyAgreement.PrivateKey, path: String) throws {
+    guard path.hasPrefix("/") else { throw BridgeError.io("unlock-key pub path not absolute") }
+    let url = URL(fileURLWithPath: path)
+    try FileManager.default.createDirectory(at: url.deletingLastPathComponent(), withIntermediateDirectories: true,
+                                            attributes: [.posixPermissions: 0o700])
+    let data = try JSONSerialization.data(withJSONObject: publicRecord(key), options: [.sortedKeys])
+    try data.write(to: url, options: .atomic)
   }
 
-  /// Written to the Bridge state dir for Node (`lib/unlock.js` reads it for the pairing answer and `/screen/info` keyId).
-  public static let publicFileName = "unlock-key.pub.json"
-  public static func writePublicRecord(_ key: Curve25519.KeyAgreement.PrivateKey, stateDir: URL) throws {
-    let data = try JSONSerialization.data(withJSONObject: publicRecord(key), options: [.sortedKeys])
-    try data.write(to: stateDir.appendingPathComponent(publicFileName), options: .atomic)
+  /// p58-U6g R1: the helper's `--unlock-key <pubPath>` pass, run by the Bridge at start. Load the key, create it only on
+  /// a definite not-found, then write the public record at the path Node gave. Returns the keyId; throws when the
+  /// Keychain answer is unknown (nothing created, nothing written).
+  public func ensurePublic(path: String) throws -> String {
+    let key = try loadOrCreate()
+    try Self.writePublicRecord(key, path: path)
+    return Self.keyId(key.publicKey.rawRepresentation)
   }
 }
