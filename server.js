@@ -1615,8 +1615,44 @@ const keyCapture = require('./lib/key-capture').createKeyCapture({ log: (m) => c
 // lib/screen-ws.js owns gates, the grant ledger and input epochs; the Bun front door can call screenWs.attach().
 const wsLib = require('./lib/ws');
 const fitLib = require('./lib/fit-watchdog');
+// p58 U6 unlock run (specs §§ 3, 13.3, 13.18-G/I). This server holds the device record, so it gates and accounts;
+// the machine's bridge relays the sealed envelope to its helper (POST /cmux/screen/unlock/open) and answers one
+// result. State (attempts, Mac switch, enrolments, public key record) lives in the Bridge support folder.
+const unlockStateDir = path.dirname(require('./lib/hm-home').statePath('unlock-key.pub.json', path.join(require('os').homedir(), '.config', 'cmux-remote', 'unlock-key.pub.json')));
+const unlockOps = new Map();   // opId -> machine (cancel goes to the bridge that holds the helper)
+const unlockLib = require('./lib/unlock');
+const unlockRunLib = require('./lib/unlock-run');
+const unlockRun = unlockRunLib.createUnlockRun({
+  stateDir: unlockStateDir,
+  unlock: unlockLib.createUnlock({ keyId: () => { const r = unlockLib.readPublicRecord(unlockStateDir); return r ? r.keyId : null; } }),
+  enrolment: (deviceId, machineId) => unlockRunLib.readEnrolment(unlockStateDir, deviceId, machineId),
+  lockProbe: async ({ machineId }) => {
+    const m = findMachine(machineId); if (!m) return null;
+    const r = await bridge(m, '/cmux/screen/unlock/lock', { timeout: 5000 });
+    return r.ok ? r.json() : null;
+  },
+  helper: {
+    open: async (frame) => {
+      const m = findMachine(frame.machineId); if (!m) return { result: 'helper_unavailable', verified: false };
+      unlockOps.set(frame.opId, m);
+      try {
+        const r = await bridge(m, '/cmux/screen/unlock/open', { method: 'POST', headers: { 'content-type': 'application/json' },
+          body: JSON.stringify(frame), timeout: require('./config/limits').LIMITS.unlock.helperResultMs + 2000 });
+        const j = await r.json().catch(() => null);
+        return r.ok && j ? j : { result: r.status === 404 ? 'bridge_too_old' : 'unknown', verified: r.status !== 404 };
+      } finally { unlockOps.delete(frame.opId); }
+    },
+    cancel: (opId) => { const m = unlockOps.get(opId); if (!m) return null;
+      return bridge(m, '/cmux/screen/unlock/cancel', { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ opId }), timeout: 5000 }); },
+  },
+  log: (msg) => console.log(`${new Date().toISOString()} ${msg}`),
+});
 const screenWs = require('./lib/screen-ws').createScreenWs({
   serverToken: () => SERVER_TOKEN, authed, findMachine, accept: wsLib.accept, refuse: wsLib.refuse,
+  // p58 U6: unlock messages; the device id is rebuilt from the connection's credential on every call, never the body.
+  unlock: unlockRun,
+  deviceOf: (ctx) => { const cred = planCred(ctx.req, ctx.u); const dev = cred.kind === 'device' ? pairing.byId(cred.dev.id) : null;
+    return dev && dev.keyHash === cred.dev.keyHash ? dev.id : null; },
   udp: screenUdp ? { offer: (req, hooks) => screenUdp.offer(lanSession(req), hooks) } : null,
   // RD2-f (p57 § 6.3.1): this server holds the device record. A device with fitToDevice on whose hello carries
   // points gets a fit want (serial Q5, stored at first fit); the Bridge adds its gate, journal and limits.

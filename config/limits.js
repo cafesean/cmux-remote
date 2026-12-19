@@ -219,6 +219,8 @@ const LIMITS = Object.freeze({
     reconcileMs: 2000,            // one bounded re-read when still locked
     passwordMinChars: 6,          // N = 1 per-key target check; 6 keeps the whole password from ever leaking
     passwordMaxChars: 64,
+    supportedMacOS: [26],         // macOS majors with a PASSING U1 row (route b on 26.6.2, U1 notes); 14/15 not yet
+    watchMs: 500,                 // credential/control/switch re-check while the helper works (cancel on loss)
   }),
   // Send trace (lib/send-trace.js): one bridge.log `send:` line per /cmux/send. Rows in LIMITS.md.
   sendTrace: Object.freeze({

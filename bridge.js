@@ -2779,8 +2779,12 @@ const fitWatchdog = require('./lib/fit-watchdog').createFitWatchdog({
   lookup: () => require('./lib/screen-stream').helperLookup({ run: () => { throw new Error('no build'); } }) });
 fitWatchdog.check('bridge_start').catch(() => {});
 fitWatchdog.availability().catch(() => {});   // RD2-h: gate known before the first video open (non-blocking)
+const UNLOCK_STATE_DIR = path.dirname(require('./lib/hm-home').statePath('unlock-key.pub.json', path.join(os.homedir(), '.config', 'cmux-remote', 'unlock-key.pub.json')));
 const macScreen = require('./lib/mac-screen').createMacScreen({ childEnv: () => secretsIn.childEnv(),
   fitAvailability: () => fitWatchdog.availability(),
+  // p58 U6 (§ 13.18-A): unlock capability in /cmux/screen/info (support, switches, keyId; never a secret).
+  unlockCapability: ({ axTrusted }) => require('./lib/unlock-run').unlockCapability({ stateDir: UNLOCK_STATE_DIR, darwinRelease: os.release(),
+    helperPresent: !require('./lib/screen-stream').helperLookup({ run: () => { throw new Error('no build'); } }).error, axTrusted }),
   secret: SECRET, host: HOST, socket: SOCKET, captureGranted: () => screenRecordingTruth(), probeCapture: false,
   refreshGrant: () => rdSetup.status({ fresh: true }) });   // p56 S4f: no capture-based grant probe
 // p43: video Remote Desktop helper owner. Same flags (insecure-LAN force-off included) and D253 guard as the
@@ -3556,6 +3560,19 @@ function dispatchCmux(req, res, u) {
       if (!b) return send(res, 400, { error: 'bad_json' });
       screenStream.op(b).then((r) => send(res, r.status, r.body), () => send(res, 502, { error: 'screen_failed' }));
     }, 4 * 1024);
+  }
+  // p58 U6: unlock relay. The server gates and accounts; this only hands the sealed frame to the helper (never logged)
+  // and answers its one result. Fresh lock probe bypasses SCREEN_LOCK_CACHE_MS.
+  if (req.method === 'GET' && p === '/cmux/screen/unlock/lock') return macScreen.lockState({ fresh: true }).then((ls) => send(res, 200, { locked: ls && typeof ls.locked === 'boolean' ? ls.locked : null }), () => send(res, 502, { error: 'screen_failed' }));
+  if (req.method === 'POST' && p === '/cmux/screen/unlock/open') {
+    if (!macScreen.flags.control) return send(res, 403, { error: 'screen_disabled', flag: 'SCREEN_CONTROL' });
+    return cmuxReadBody(req, (b) => {
+      if (!b) return send(res, 400, { error: 'bad_json' });
+      screenStream.unlockOpen(b).then((r) => send(res, 200, r), () => send(res, 200, { result: 'helper_crashed', verified: true }));
+    }, require('./config/limits').LIMITS.unlock.messageMaxBytes);
+  }
+  if (req.method === 'POST' && p === '/cmux/screen/unlock/cancel') {
+    return cmuxReadBody(req, (b) => send(res, 200, { ok: !!(b && typeof b.opId === 'string' && screenStream.unlockCancel(b.opId)) }), 1024);
   }
   if (req.method === 'GET' && p === '/cmux/screen/info') return macScreen.info().then((r) => send(res, r.status, r.body), () => send(res, 502, { error: 'screen_failed' }));
   if (req.method === 'GET' && p === '/cmux/screen/dialogs') return macScreen.dialogs().then((r) => send(res, r.status, r.body), () => send(res, 502, { error: 'screen_failed' }));   // p41 D135
