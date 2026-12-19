@@ -58,6 +58,16 @@ const LIMITS = Object.freeze({
     tailscaleOutMax: 1048576,     // bytes of status output read; more = no entry
     tailscaleCacheMs: 60000,      // a status result is reused this long; a stale read starts one refresh (single-flight)
   }),
+  // p57 RD1 / f1b-L1, f1b-L2: direct listener cert (lib/lan-cert.js) and its tickets (lib/lan-ticket.js,
+  // lib/lan-routes.js). Rows in _context/LIMITS.md.
+  lanDirect: Object.freeze({
+    certValidDays: 825,           // self-signed cert lifetime; an expired cert is re-issued from the SAME key (pin unchanged)
+    ticketTtlMs: 15000,           // a ticket not redeemed within this is gone (single use either way)
+    ticketsPerDevice: 4,          // unspent tickets one device key may hold; over -> 429
+    ticketsTotal: 32,             // unspent tickets across all devices; over -> 429
+    maxEndpoints: 4,              // endpoints in one mint reply
+    eventBodyMax: 256,            // bytes of a POST /api/cmux/screen/lan-event body; more -> 413
+  }),
   // p54 V-4: the read-only Assistant session (lib/assistant.js, assistant/hmx-assist.js). Rows in _context/LIMITS.md.
   assistant: Object.freeze({
     readyMs: 45000,               // assistantReadyMs: start waits this long for the init probe + hmx-assist ready handshake, else 504 assistant_not_ready

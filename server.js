@@ -83,6 +83,15 @@ const pairing = require('./lib/pairing').createPairing({ serverToken: SERVER_TOK
   // D296: an opaque id of this Mac for /api/pair/hello (sha256 of the hostname; the hostname itself is not sent).
   localMac: () => require('crypto').createHash('sha256').update('hyprmux-mac:' + require('os').hostname()).digest('hex').slice(0, 16) });
 const { parseUnixBaseUrl, unixFetch, streamRequest: nodeStreamTo } = require('./lib/unix-fetch');
+// f1b-L1/L2 (p57 RD1): the direct listener's cert (Bridge state dir, 0600) and its single-use tickets, minted over
+// the tunnel for a device key only. On only with HMX_LAN_DIRECT=1 on a Bridge Mac; off removes the key, so the next
+// enable makes a new one. The listener itself (f1b-L3) is not built yet: the mint reply carries no endpoints.
+const LAN_STATE_DIR = process.env.HMX_PLAN_STATE_DIR || '';
+const LAN_DIRECT = process.env.HMX_LAN_DIRECT === '1' && !!LAN_STATE_DIR;
+const lanCert = LAN_STATE_DIR ? require('./lib/lan-cert').createLanCert({ dir: LAN_STATE_DIR }) : null;
+if (lanCert && !LAN_DIRECT) lanCert.disable();
+const lanTickets = require('./lib/lan-ticket').createLanTickets({ bootId: require('crypto').randomBytes(8).toString('hex'),
+  byId: (id) => pairing.byId(id), owner: () => (planPolicy ? planPolicy.owner() : { ownerSub: null, ownerEpoch: 0 }) });
 // Under Bun the node:http client reads a body ahead without bound, so the download relay dials a raw
 // socket there (lib/raw-get.js) to keep the client's backpressure; under Node it keeps http.request.
 const streamTo = typeof Bun !== 'undefined' ? require('./lib/raw-get').rawGet : nodeStreamTo;
@@ -424,6 +433,11 @@ const sendQueue = sendQueueLib.createSendQueue({
   },
 });
 
+const lanRoutes = require('./lib/lan-routes').createLanRoutes({ enabled: () => LAN_DIRECT, serverToken: () => SERVER_TOKEN,
+  planCred: (req, u) => planCred(req, u), policy: planPolicy, pairing, findMachine, ensureMachine, machineOrder: () => machineOrder(),
+  cert: lanCert || { spki: () => null }, tickets: lanTickets, door: null, sendJson: (res, c, obj) => sendJson(res, c, obj),
+  log: (m) => console.log(`${new Date().toISOString()} ${m}`) });
+
 const readBody = require('./lib/read-body').createReadBody({ ensureMachine, sendJson,
   checkMachine: async (mid) => { if (!planPolicy) return null; const m = findMachine(mid); return m && !planAllowed(m) ? machinesRefusal() : null; } });
 
@@ -710,6 +724,8 @@ async function handleApi(req, res, u) {
   // p41 pairing: each route has its own rule (start: SERVER_TOKEN or local-only; claim: the one-time
   // code is the credential), so it is dispatched before the SERVER_TOKEN gate and checks for itself.
   if (p.startsWith('/api/pair/')) return pairing.handle(req, res, u);
+  // f1b-L2: the direct-path mint + pin-fail report check their own credential (device key only, never authed()).
+  if (lanRoutes.handles(p)) return lanRoutes.handle(req, res, u);
   // p54 V-4: an Assistant read key is handled on its own path (never falls through to authed()).
   if (p === '/api/assistant/host') return handleAssistantHost(req, res);
   if (p.startsWith('/api/') && assistantHost.presentsAssistantKey(req, u)) return handleAssistantKey(req, res, u);
