@@ -79,13 +79,34 @@ test('F18 malformed JSON or a non-object unlock frame is refused (bad_input), ne
   assert.equal(ws.closed, null);
 });
 
-test('F18 oversize unlock message refused before parse (messageMaxBytes), nothing run', { todo: 'gap: lib/screen-ws.js onMessage JSON.parses any size and hands an oversize unlock frame to unlock.run (refused there only by the envelope cap); lib/unlock.js parseMessage (2048 B cap) is not wired in' }, async () => {
+test('F18 oversize unlock message refused before parse (messageMaxBytes), nothing run', async () => {
   const { ran, unlock } = unlockSpy();
   const ws = await open(rig(unlock).sw);
+  const parsed = [];
+  const realParse = JSON.parse;
   const big = JSON.stringify({ t: 'unlock', reqId: 'big', opId: 'o', credentialVersion: 1, challengeId: 'c', envelope: 'A'.repeat(LIMITS.unlock.messageMaxBytes + 10) });
   assert.ok(Buffer.byteLength(big) > LIMITS.unlock.messageMaxBytes);
-  ws.msg(big); await tick();
+  JSON.parse = (s, ...a) => { parsed.push(String(s).length); return realParse(s, ...a); };
+  try { ws.msg(big); } finally { JSON.parse = realParse; }
+  await tick();
   assert.deepEqual(ran, [], 'oversize never reaches the unlock run');
+  assert.ok(!parsed.some((n) => n >= Buffer.byteLength(big)), 'the oversize frame is never JSON.parsed');
+  const res = results(ws);
+  assert.deepEqual(res.map((g) => g.result), ['bad_request']);
+  assert.equal(res[0].reqId, undefined, 'nothing read from the frame');
+  // every unlock type, t not first, whitespace around the colon: same refusal
+  for (const t of ['unlock_begin', 'setup_verify', 'setup_commit', 'unlock_cancel', 'unlock_status', 'unlock_revoke']) {
+    ws.msg('{"pad":"' + 'x'.repeat(LIMITS.unlock.messageMaxBytes) + '", "t" : "' + t + '"}');
+  }
+  await tick();
+  assert.equal(results(ws).filter((g) => g.result === 'bad_request').length, 7); assert.deepEqual(ran, []);
+  // an unlock type that dodges the literal (escaped `t`) is refused after parse, never run
+  ws.msg('{"t":"unl\\u006fck","reqId":"esc","opId":"o"}'); await tick();
+  assert.equal(results(ws).at(-1).result, 'bad_request'); assert.deepEqual(ran, []);
+  // at the cap an unlock frame still runs; the socket stays usable
+  const ok = { t: 'unlock', reqId: 'small', opId: 'o2', credentialVersion: 1, challengeId: 'c', envelope: 'AAAA' };
+  ws.msg(ok); await tick();
+  assert.deepEqual(ran, ['run']); assert.equal(ws.closed, null);
 });
 
 test('F33 unlock_status relays the run object answer (running / final) with the connection identity', async () => {
