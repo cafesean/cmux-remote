@@ -226,12 +226,12 @@ final class UnlockRunTests: XCTestCase {
   #endif
 
   // Ruling 6 (U6e): field-ready = secure input ON and locked, after the field prep and before the first key.
-  func testRuling6SecureInputOffTypesNothingTargetChanged() {
+  func testRuling6SecureInputOffTypesNothingFieldNotReady() {
     let (r, v, t, p) = make()
     t.secureSeq = [false]
     var b = pw("Ex4mple!")
     let o = r.run(user: "example-user", password: &b)
-    XCTAssertEqual(o.result, "target_changed")
+    XCTAssertEqual(o.result, "field_not_ready")
     XCTAssertEqual(v.calls, 1)
     XCTAssertEqual(o.charsPosted, 0)
     XCTAssertFalse(o.returnPosted)
@@ -253,13 +253,29 @@ final class UnlockRunTests: XCTestCase {
 
   func testRuling6SecureInputLostMidTypingStops() {
     let (r, _, t, p) = make()
-    t.secureSeq = [true, true, true, false]   // wait ok, keys 1-2 ok, key 3 check fails
+    t.secureSeq = [true, true, false]   // first wait ok, key 2 recheck ok, key 3 recheck waits wakeMs then fails
     var b = pw("Ex4mple!")
     let o = r.run(user: "example-user", password: &b)
     XCTAssertEqual(o.result, "target_changed")
     XCTAssertEqual(o.charsPosted, 2)
     XCTAssertFalse(o.returnPosted)
     XCTAssertFalse(p.keys.contains { $0.0 == UnlockKeyMap.returnKey })
+  }
+
+  func testRuling6SecureInputBlipMidTypingWaitsThenContinues() {
+    let (r, _, t, p) = make()
+    t.secureSeq = [true, true, false, false, true]
+    var b = pw("Ex4mple!")
+    let o = r.run(user: "example-user", password: &b)
+    XCTAssertEqual(o.result, "ok")
+    XCTAssertEqual(p.keys.count, 9)
+  }
+
+  func testRuling6SecureInputFromConsoleUsers() {
+    XCTAssertNil(UnlockTargetCheck.secureInputOn(consoleUsers: nil))
+    XCTAssertEqual(UnlockTargetCheck.secureInputOn(consoleUsers: [["kCGSSessionUserNameKey": "example-user"]]), false)
+    XCTAssertEqual(UnlockTargetCheck.secureInputOn(consoleUsers: [["kCGSSessionSecureInputPID": NSNumber(value: 432)]]), true)
+    XCTAssertEqual(UnlockTargetCheck.secureInputOn(consoleUsers: [["kCGSSessionSecureInputPID": NSNumber(value: 0)]]), false)
   }
 
   func testRuling6FieldReadyPure() {

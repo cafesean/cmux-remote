@@ -2782,7 +2782,7 @@ fitWatchdog.availability().catch(() => {});   // RD2-h: gate known before the fi
 const UNLOCK_STATE_DIR = path.dirname(require('./lib/hm-home').statePath('unlock-key.pub.json', path.join(os.homedir(), '.config', 'cmux-remote', 'unlock-key.pub.json')));
 const macScreen = require('./lib/mac-screen').createMacScreen({ childEnv: () => secretsIn.childEnv(),
   fitAvailability: () => fitWatchdog.availability(),
-  // p58 U6 (§ 13.18-A): unlock capability in /cmux/screen/info (support, switches, keyId; never a secret).
+  // p58 U6 (§ 13.18-A): unlock capability in /cmux/screen/info (ready/reason, switch, keyId; never a secret).
   unlockCapability: ({ axTrusted }) => require('./lib/unlock-run').unlockCapability({ stateDir: UNLOCK_STATE_DIR, darwinRelease: os.release(),
     helperPresent: !require('./lib/screen-stream').helperLookup({ run: () => { throw new Error('no build'); } }).error, axTrusted }),
   secret: SECRET, host: HOST, socket: SOCKET, captureGranted: () => screenRecordingTruth(), probeCapture: false,

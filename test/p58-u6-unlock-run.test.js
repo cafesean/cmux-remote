@@ -38,7 +38,7 @@ function rig(over = {}) {
   const conn = { deviceId: 'example-ipad-1', sessionId: 's1', machineId: 'example-mac-1', control: () => state.control };
   let n = 0;
   async function attempt(c = conn) {
-    const ch = run.begin({ reqId: 'r' + (++n) }, c);
+    const ch = await run.begin({ reqId: 'r' + (++n) }, c);
     if (ch.result) return ch;
     return run.run({ type: 'unlock', reqId: 'r' + n, opId: 'op' + n, credentialVersion: 1, challengeId: ch.challengeId, envelope: ENV }, c);
   }
@@ -151,11 +151,11 @@ test('stopped before verification refunds the try (§ 13.18-F)', async () => {
 
 test('F15 replayed or expired challenge refused, try refunded', async () => {
   const r = rig();
-  const ch = r.run.begin({ reqId: 'a' }, r.conn);
+  const ch = await r.run.begin({ reqId: 'a' }, r.conn);
   const msg = { type: 'unlock', reqId: 'a', opId: 'opA', credentialVersion: 1, challengeId: ch.challengeId, envelope: ENV };
   assert.equal((await r.run.run(msg, r.conn)).result, 'ok');
   assert.equal((await r.run.run({ ...msg, opId: 'opB' }, r.conn)).result, 'challenge_invalid');
-  const ch2 = r.run.begin({ reqId: 'b' }, r.conn);
+  const ch2 = await r.run.begin({ reqId: 'b' }, r.conn);
   r.adv(15001);
   assert.equal((await r.run.run({ ...msg, opId: 'opC', challengeId: ch2.challengeId }, r.conn)).result, 'challenge_invalid');
   assert.equal(r.frames.length, 1);
@@ -167,7 +167,7 @@ test('one op at a time; busy() blocks normal input; disconnect (endSession) and 
   const p = r.attempt();
   await new Promise((res) => setImmediate(res));
   assert.equal(r.run.busy('example-mac-1'), true);
-  const ch = r.run.begin({ reqId: 'x' }, r.conn);
+  const ch = await r.run.begin({ reqId: 'x' }, r.conn);
   assert.equal((await r.run.run({ type: 'unlock', reqId: 'x', opId: 'opX', credentialVersion: 1, challengeId: ch.challengeId, envelope: ENV }, r.conn)).result, 'busy');
   r.run.endSession('s1');
   assert.deepEqual(r.cancels, ['op1']);
@@ -209,7 +209,7 @@ test('helper silent past helperResultMs = unknown, refunded (no helper word that
 
 test('U6e charging: only answers that reached OpenDirectory are charged, each class', async () => {
   // Always reached OpenDirectory: charged whatever the flag says.
-  for (const res of ['ok', 'rejected', 'restricted']) {
+  for (const res of ['ok', 'rejected', 'restricted', 'helper_crashed']) {
     const r = rig({ helper: () => ({ result: res, verified: false }), limits: { rateMax: 10 } });
     assert.equal((await r.attempt()).result, res);
     const a = r.run.attempts('example-mac-1');
@@ -217,38 +217,58 @@ test('U6e charging: only answers that reached OpenDirectory are charged, each cl
   }
   // Never reached OpenDirectory: refunded even if a helper claimed verified.
   for (const res of ['busy', 'bad_request', 'key_changed', 'helper_unavailable', 'bridge_too_old', 'challenge_invalid',
-    'unsupported_mac_os', 'route_permission_missing', 'verify_unavailable', 'bad_chars', 'too_short', 'not_locked']) {
+    'unsupported_mac_os', 'route_permission_missing', 'verify_unavailable', 'bad_chars', 'too_short', 'not_locked', 'field_not_ready']) {
     const r = rig({ helper: () => ({ result: res, verified: true }) });
     assert.equal((await r.attempt()).result, res);
     assert.equal(r.run.attempts('example-mac-1').tries, 0, res + ' refunded');
   }
   // Either side of the verify call: charged only on the helper's own verified:true.
-  for (const res of ['target_changed', 'unknown', 'cancelled', 'too_late', 'wake_failed', 'field_not_ready', 'display_off', 'wrong_user', 'helper_crashed']) {
+  for (const res of ['target_changed', 'unknown', 'cancelled', 'too_late', 'wake_failed', 'display_off', 'wrong_user']) {
     for (const v of [true, false, undefined]) {
       const r = rig({ helper: () => ({ result: res, verified: v }) });
       assert.equal((await r.attempt()).result, res);
       assert.equal(r.run.attempts('example-mac-1').tries, v === true ? 1 : 0, res + ' verified=' + v);
     }
   }
-  // Bridge-side failure (no helper word) and codes outside the union: refunded.
-  for (const hr of [{ result: 'helper_crashed', bridgeSide: true }, { result: 'unknown', timeout: true, verified: true }, { result: 'made_up', verified: true }]) {
+  // Bridge-side timeout (no helper word) and codes outside the union: refunded.
+  for (const hr of [{ result: 'unknown', timeout: true, verified: true }, { result: 'unknown', bridgeSide: true }, { result: 'made_up', verified: true }]) {
     const r = rig({ helper: () => hr });
     await r.attempt();
     assert.equal(r.run.attempts('example-mac-1').tries, 0, JSON.stringify(hr));
   }
   const thrown = rig({ helper: () => { throw new Error('gone'); } });
   assert.equal((await thrown.attempt()).result, 'helper_crashed');
-  assert.equal(thrown.run.attempts('example-mac-1').tries, 0, 'helper threw: refunded');
+  assert.equal(thrown.run.attempts('example-mac-1').tries, 1, 'envelope handed off, helper gone: charged (F21, no free guesses)');
+  const exited = rig({ helper: () => ({ result: 'helper_crashed', bridgeSide: true }) });
+  await exited.attempt();
+  assert.equal(exited.run.attempts('example-mac-1').tries, 1, 'helper exit mid-op: charged');
 });
 
-test('readiness probe missing or throwing or off-union = not ready (fail closed, refunded, helper never called)', async () => {
+test('readiness probe missing or throwing or off-union = not ready at unlock_begin (fail closed, no challenge, helper never called)', async () => {
   for (const readiness of [undefined, async () => { throw new Error('x'); }, async () => ({ ready: false, reason: 'made_up' })]) {
     const r = rig({ readiness });
     const out = await r.attempt();
     assert.equal(out.result, 'helper_unavailable');
+    assert.equal(out.challengeId, undefined);
     assert.equal(r.frames.length, 0);
-    assert.equal(r.run.attempts('example-mac-1').tries, 0);
+    const a = r.run.attempts('example-mac-1');
+    assert.ok(!a || a.tries === 0);
   }
+});
+
+test('§ 13.18-A: unlock_begin answers unsupported_mac_os (and any not-ready reason) before a challenge; setup_verify begin too', async () => {
+  for (const reason of ['unsupported_mac_os', 'route_permission_missing', 'bridge_too_old']) {
+    const r = rig(); r.state.ready = reason;
+    for (const op of ['unlock', 'setup_verify']) {
+      const ch = await r.run.begin({ reqId: 'b', op }, r.conn);
+      assert.equal(ch.result, reason, op + ' ' + reason);
+      assert.equal(ch.challengeId, undefined);
+    }
+  }
+  const r = rig(); let flip = true;
+  r.state.ready = true;
+  const ch = await r.run.begin({ reqId: 'b' }, { ...r.conn, control: () => { const v = flip; flip = false; return v; } });
+  assert.equal(ch.result, 'not_controller', 'gate re-checked after the readiness await');
 });
 
 test('unlock is not a normal input type (KEY_ALLOW / INPUT_T not widened)', () => {

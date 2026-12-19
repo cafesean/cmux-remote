@@ -64,7 +64,7 @@ test('the live relay writes the fixture unlock_open line byte for byte, and the 
     enrolment: () => ({ accountId: 'example-user', credentialVersion: CASE.credentialVersion, layout: 'com.apple.keylayout.US' }),
     macSwitch: () => 'on', readiness: async () => ({ ready: true }) });
   const conn = { deviceId: CASE.deviceId, sessionId: 'example-session', machineId: CASE.machineId, control: () => true, credOk: () => true };
-  const ch = run.begin({ t: 'unlock_begin', reqId: 'r1' }, conn);
+  const ch = await run.begin({ t: 'unlock_begin', reqId: 'r1' }, conn);
   const res = await run.run({ t: 'unlock', handle: 'example-handle', reqId: 'r2', opId: 'op-1', credentialVersion: CASE.credentialVersion,
     challengeId: ch.challengeId, envelope: CASE.envelope, type: 'unlock' }, conn);
   assert.equal(res.result, 'ok');

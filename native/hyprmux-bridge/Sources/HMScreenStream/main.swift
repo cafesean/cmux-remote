@@ -456,6 +456,13 @@ func currentInputSourceId() -> String? {
   return Unmanaged<CFString>.fromOpaque(p).takeUnretainedValue() as String
 }
 func liveSession() -> [String: Any]? { CGSessionCopyCurrentDictionary() as? [String: Any] }
+/// Ruling 6: IORegistry root `IOConsoleUsers` (carries kCGSSessionSecureInputPID while any app holds secure input).
+func liveConsoleUsers() -> [[String: Any]]? {
+  let root = IORegistryGetRootEntry(kIOMainPortDefault)
+  defer { IOObjectRelease(root) }
+  guard let v = IORegistryEntryCreateCFProperty(root, "IOConsoleUsers" as CFString, kCFAllocatorDefault, 0)?.takeRetainedValue() else { return nil }
+  return v as? [[String: Any]]
+}
 
 /// `layout` = the enrolled input source id from the unlock_open frame (§ 13.2: live source must equal it).
 struct LiveUnlockTarget: UnlockTarget {
@@ -465,7 +472,9 @@ struct LiveUnlockTarget: UnlockTarget {
                             inputSource: currentInputSourceId(), layout: layout)
   }
   func locked() -> Bool? { UnlockTargetCheck.locked(session: liveSession()) }
-  func fieldReady() -> Bool { UnlockTargetCheck.fieldReady(secureInput: IsSecureEventInputEnabled(), locked: locked()) }
+  func fieldReady() -> Bool {
+    UnlockTargetCheck.fieldReady(secureInput: UnlockTargetCheck.secureInputOn(consoleUsers: liveConsoleUsers()), locked: locked())
+  }
 }
 
 /// One key = down, InputLimits.clickPauseMs, up (the Remote Desktop pause rule). Dry mode posts and logs nothing.

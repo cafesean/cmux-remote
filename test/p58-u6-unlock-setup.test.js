@@ -34,7 +34,7 @@ function rig(over = {}) {
   const conn = { deviceId: CASE.deviceId, sessionId: 's1', machineId: CASE.machineId, control: () => state.control, credOk: () => true };
   let n = 0;
   async function attempt(c = conn, extra = {}) {
-    const ch = run.begin({ t: 'unlock_begin', op: 'setup_verify', reqId: 'r' + (++n) }, c);
+    const ch = await run.begin({ t: 'unlock_begin', op: 'setup_verify', reqId: 'r' + (++n) }, c);
     if (ch.result) return ch;
     return run.setup({ t: 'setup_verify', reqId: 'r' + n, opId: 'op' + n, setupTxId: 'tx' + n, credentialVersion: ch.credentialVersion,
       challengeId: ch.challengeId, envelope: CASE.envelope, ...extra }, c);
@@ -110,7 +110,7 @@ test('one in-flight op per Mac (F30), challenge single use (F15), rate limit 4th
   assert.equal((await r.attempt()).result, 'busy');
   release(); assert.equal((await p1).result, 'verified');
   r.state.helper = () => ({ result: 'verified', verified: true, layout: US });
-  const ch = r.run.begin({ op: 'setup_verify', reqId: 'x' }, r.conn);
+  const ch = await r.run.begin({ op: 'setup_verify', reqId: 'x' }, r.conn);
   const m = { reqId: 'x', opId: 'opx', setupTxId: 'txx', credentialVersion: ch.credentialVersion, challengeId: ch.challengeId, envelope: CASE.envelope };
   assert.equal((await r.run.setup(m, r.conn)).result, 'verified');
   assert.equal((await r.run.setup({ ...m, opId: 'opy' }, r.conn)).result, 'challenge_invalid');
@@ -209,9 +209,9 @@ test('unlock after commit passes the enrolment gate (real enrolment file) and ca
     now: () => t, log: () => {}, helper: { open: async (f) => { frames.push(f); return { result: 'ok', verified: true }; } },
     lockProbe: async () => ({ locked: true }), enrolment: (d, m) => readEnrolment(r.dir, d, m),
     readiness: async () => ({ ready: true }) });
-  const ch = run2.begin({ op: 'unlock', reqId: 'u1' }, r.conn);
+  const ch = await run2.begin({ op: 'unlock', reqId: 'u1' }, r.conn);
   assert.equal(ch.result, undefined, 'begin passes the enrolment gate: ' + ch.result);
   assert.equal(ch.credentialVersion, c.credentialVersion);
-  const other = run2.begin({ op: 'unlock', reqId: 'u2' }, { ...r.conn, deviceId: 'example-ipad-9' });
+  const other = await run2.begin({ op: 'unlock', reqId: 'u2' }, { ...r.conn, deviceId: 'example-ipad-9' });
   assert.equal(other.result, 'not_enrolled', 'another device is not enrolled by this commit');
 });

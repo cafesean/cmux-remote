@@ -127,15 +127,18 @@ public final class UnlockRunner {
     guard target.ready(user: user) else { out.result = "field_not_ready"; return out }
     poster.clearField()
     // Ruling 6: after the field prep and before the first key, wait up to wakeMs for the field-ready signal; none =
-    // target_changed, nothing typed, no Return.
+    // field_not_ready (F05), nothing typed, no Return, not charged (the Bridge refunds field_not_ready).
     switch waitFieldReady() {
     case .cancelled: poster.releaseModifiers(); out.result = "cancelled"; return out
-    case .timedOut: poster.releaseModifiers(); out.result = "target_changed"; return out
+    case .timedOut: poster.releaseModifiers(); out.result = "field_not_ready"; return out
     case .ready: break
     }
     for b in password {
       if isCancelled { abort(user, out.charsPosted); out.result = "cancelled"; return out }
-      guard target.ready(user: user), target.fieldReady(), let k = UnlockKeyMap.key(b) else {
+      // Ruling 6 at every recheck: wait up to wakeMs for the field-ready signal (no key is posted while waiting).
+      let fw = out.charsPosted == 0 ? FieldWait.ready : waitFieldReady()
+      if fw == .cancelled { abort(user, out.charsPosted); out.result = "cancelled"; return out }
+      guard fw == .ready, target.ready(user: user), let k = UnlockKeyMap.key(b) else {
         poster.releaseModifiers(); out.result = "target_changed"; return out
       }
       poster.key(k.code, shift: k.shift)
@@ -144,7 +147,9 @@ public final class UnlockRunner {
     }
     sleepMs(timing.settleMs)
     if isCancelled { abort(user, out.charsPosted); out.result = "cancelled"; return out }
-    guard target.ready(user: user), target.fieldReady() else { poster.releaseModifiers(); out.result = "target_changed"; return out }
+    let fr = waitFieldReady()
+    if fr == .cancelled { abort(user, out.charsPosted); out.result = "cancelled"; return out }
+    guard fr == .ready, target.ready(user: user) else { poster.releaseModifiers(); out.result = "target_changed"; return out }
     lock.lock(); returnPosted = true; lock.unlock()
     poster.key(UnlockKeyMap.returnKey, shift: false)
     out.returnPosted = true

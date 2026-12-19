@@ -128,6 +128,12 @@ public enum UnlockTargetCheck {
   /// Ruling 6 (U6e): lock field ready for keys = secure input ON (IsSecureEventInputEnabled, the Bridge info
   /// `secureInput`; ioreg root kCGSSessionSecureInputPID) AND locked. Unknown = not ready (fail closed).
   public static func fieldReady(secureInput: Bool?, locked: Bool?) -> Bool { secureInput == true && locked == true }
+  /// Secure input from the IORegistry root `IOConsoleUsers` (what `ioreg -l -d1` shows): ON when an entry carries
+  /// kCGSSessionSecureInputPID > 0. nil = unreadable (fail closed in fieldReady).
+  public static func secureInputOn(consoleUsers: [[String: Any]]?) -> Bool? {
+    guard let us = consoleUsers else { return nil }
+    return us.contains { (($0["kCGSSessionSecureInputPID"] as? NSNumber)?.intValue ?? 0) > 0 }
+  }
   /// nil = unreadable. A readable dictionary without the key = unlocked (macOS sets it only while locked).
   public static func locked(session: [String: Any]?) -> Bool? {
     guard let d = session else { return nil }
