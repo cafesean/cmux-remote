@@ -198,6 +198,15 @@ const LIMITS = Object.freeze({
   heldRequests: Object.freeze({
     maxMs: 120000,
   }),
+  // p58 U5 (specs §§ 13.4, 13.18-I): sealed-transit challenges. lib/unlock.js issues them on the Bridge clock and
+  // relays the iPad's envelope opaque; the Swift helper opens it. Guard names: UNLOCK_ENVELOPE_EXPIRY_MS etc.
+  unlock: Object.freeze({
+    envelopeExpiryMs: 15000,      // challenge life on the Bridge clock; the client stamps nothing
+    challengeMax: 16,             // pending challenges; a full store refuses new ones (never evicts)
+    nonceBytes: 16,               // raw nonce length (sent base64)
+    envelopeMaxB64: 700,          // envelope <= 512 bytes raw; anything longer refused before any use
+    messageMaxBytes: 2048,        // whole unlock message; larger refused before parse
+  }),
   // Send trace (lib/send-trace.js): one bridge.log `send:` line per /cmux/send. Rows in LIMITS.md.
   sendTrace: Object.freeze({
     checkDelayMs: 400,            // after the first Enter, wait this long before reading the prompt line
