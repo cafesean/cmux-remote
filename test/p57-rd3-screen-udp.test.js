@@ -143,16 +143,30 @@ test('hello timeout: never up -> down reason=hello_timeout, retry asked', async 
   assert.deepStrictEqual(ends, [['hello_timeout', true]]);
 });
 
-test('lost streak from the app -> lane down', async () => {
-  const texts = [];
-  const udp = U.createScreenUdp({ hosts: () => ['127.0.0.1'], log: () => {} });
-  const lane = await udp.offer(fakeDoor(), { text: (o) => texts.push(o) });
-  const app = await fakeApp(lane.offerMsg()); app.hello(); await until(() => app.acks);
-  lane.onApp({ t: 'udp', state: 'up' }); lane.send(video(100, true));
-  for (const n of [4, 5, 6]) lane.onApp({ t: 'udp', state: 'lost', frameNo: n });
-  assert.strictEqual(lane.state(), 'closed');
-  assert.deepStrictEqual(texts.at(-1), { t: 'udp', state: 'down', sid: lane.sid, reason: 'lost_streak' });
-  app.close();
+test('app owns loss: an old state:lost is ignored (no Bridge loss rule); app down (literal reasons) ends the lane', async () => {
+  for (const reason of ['loss', 'lost_streak', 'network', 'hello_timeout']) {
+    const texts = [], ends = [], logs = [];
+    const udp = U.createScreenUdp({ hosts: () => ['127.0.0.1'], log: (m) => logs.push(m) });
+    const lane = await udp.offer(fakeDoor(), { text: (o) => texts.push(o), onEnd: (l, r, x) => ends.push([r, x]) });
+    const app = await fakeApp(lane.offerMsg()); app.hello(); await until(() => app.acks);
+    lane.onApp({ t: 'udp', state: 'up' }); lane.send(video(100, true));
+    for (let n = 0; n < 50; n++) lane.onApp({ t: 'udp', state: 'lost', frameNo: n });   // no Bridge-side threshold
+    assert.strictEqual(lane.state(), 'up', 'lost reports never end the lane');
+    assert.ok(!('lost' in lane.stats));
+    // The app's literal message (RSUdpLossWindow -> {t:'udp', state:'down', reason}).
+    lane.onApp({ t: 'udp', state: 'down', reason });
+    assert.strictEqual(lane.state(), 'closed');
+    assert.deepStrictEqual(texts.at(-1), { t: 'udp', state: 'down', sid: lane.sid, reason: 'app_' + reason });
+    assert.deepStrictEqual(ends, [['app_' + reason, { wasUp: true, retry: true }]]);
+    assert.ok(logs.includes('screen-udp: down reason=app_' + reason));
+    app.close();
+  }
+});
+
+test('LIMITS.screenUdp: loss thresholds live in the app, not the Bridge', () => {
+  const L = require('../config/limits').LIMITS.screenUdp;
+  for (const k of ['udpLossDownPct', 'udpLossWindowMs', 'udpLostStreak']) assert.ok(!(k in L), k);
+  for (const k of ['udpHelloMs', 'udpRetryMs', 'replayWindow']) assert.ok(Number.isInteger(L[k]), k);
 });
 
 // ---- screen-ws wiring ----
@@ -216,6 +230,34 @@ test('screen-ws: door socket gets the offer; up moves video to the lane from a k
   w.ws.close(1000); await tick();
   assert.strictEqual(w.udp.stats().live, 0, 'WS close ends the lane');
   assert.strictEqual(offers(), 1);
+  app.close();
+});
+
+test('screen-ws: app down (loss) -> video back on the WS from the next packet, keyframe asked; app udp_lost keyframe ask accepted', async () => {
+  const door = fakeDoor();
+  const w = await wsWorld(() => door);
+  const offer = w.ws.sent.find((x) => x.t === 'udp');
+  const app = await fakeApp(offer); app.hello(); assert.ok(await until(() => app.acks === 1));
+  w.ws.msg({ t: 'ready', gen: 1 }); await tick();
+  w.ws.msg({ t: 'udp', state: 'up', sid: offer.sid }); await tick();
+  const kf = w.b.ops.find((o) => o.op === 'keyframe' && o.reason === 'udp_up');
+  w.b.push(S.frame(encodePacket({ type: 1, flags: 1, gen: 1, seq: 1, grantId: kf.grantId }, crypto.randomBytes(3000))));
+  assert.ok(await until(() => app.frames.length === 1), 'keyframe on the lane');
+  w.ws.msg({ t: 'ack', gen: 1, seq: 1 }); await tick();                 // acks ride the WS; frees the keyframe slot
+  w.ws.msg({ t: 'udp', state: 'down', reason: 'loss', sid: offer.sid }); await tick();
+  assert.strictEqual(w.udp.stats().live, 0, 'lane ended by the app');
+  try { assert.ok(w.b.ops.some((o) => o.op === 'keyframe' && o.reason === 'udp_down'), 'down asks a keyframe'); } catch (e) { w.ws.close(1000); app.close(); throw e; }
+  // The app's lost-frame keyframe ask rides the WS (literal app message): accepted (it waits behind the open slot).
+  const errs = () => w.ws.sent.filter((x) => x.t === 'error').length;
+  const e0 = errs();
+  w.ws.msg({ t: 'keyframe', reason: 'udp_lost' }); await tick();
+  assert.strictEqual(errs(), e0, 'no error for the app keyframe ask');
+  const before = w.ws.sent.filter((x) => x.bin).length;
+  const kd = w.b.ops.find((o) => o.op === 'keyframe' && o.reason === 'udp_down');
+  w.b.push(S.frame(encodePacket({ type: 1, flags: 1, gen: 1, seq: 2, grantId: kd.grantId }, Buffer.from('next'))));
+  assert.ok(await until(() => w.ws.sent.filter((x) => x.bin).length > before), 'next video packet on the WS');
+  assert.strictEqual(app.frames.length, 1, 'nothing more on the lane');
+  w.ws.close(1000); await tick();
   app.close();
 });
 

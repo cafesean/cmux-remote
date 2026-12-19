@@ -148,9 +148,7 @@ const LIMITS = Object.freeze({
     maxFramesInFlight: 8,         // frames held for reassembly / ordering; older ones are declared lost
     // The lane (lib/screen-udp.js): sealing, hello, fallback. p57 spec 6.4.1 LIMITS table.
     udpHelloMs: 1500,             // no bound + up lane this long after the offer -> stay on the WS (no visible wait)
-    udpLossDownPct: 10,           // frames lost after FEC over the window above this % -> lane down, video back on the WS
-    udpLossWindowMs: 5000,        // window for udpLossDownPct
-    udpLostStreak: 3,             // this many lost frames in a row -> lane down
+    // Loss after FEC / lost streak thresholds live in the app (RSUdpLossWindow): the app sends {t:'udp', state:'down'}.
     udpRetryMs: 60000,            // after a lane went down, re-offer once this long has passed
     replayWindow: 1024,           // AEAD replay window, counters per direction
   }),
