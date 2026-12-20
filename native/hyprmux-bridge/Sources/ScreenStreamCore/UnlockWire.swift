@@ -16,6 +16,10 @@ public struct UnlockItem: CustomStringConvertible, CustomDebugStringConvertible 
   /// `unlock`: the input source id captured at setup (enrolment `layout`); the target check requires the live input
   /// source to equal it (§ 13.2). nil for `setup_verify` (the helper captures the live one and returns it).
   public let layout: String?
+  /// RD-LOCKWAKE: the Bridge ran mac-screen lockWake before this frame and its lockState then read the lock UI up
+  /// (notify key com.apple.sessionagent.screenLockUIIsShowing live on this macOS). Only then does the field-ready
+  /// check also require that key = 1; false (key never seen) keeps the U1-proved rule (secure input AND locked).
+  public var lockUiLive: Bool = false
   public var description: String { "UnlockItem" }
   public var debugDescription: String { "UnlockItem" }
 }
@@ -61,8 +65,10 @@ public enum UnlockWire {
     let ctx = UnlockContext(machineId: machineId, deviceId: deviceId, op: unlockOp, credentialVersion: cv,
                             keyId: keyId, challengeId: challengeId, nonce: [UInt8](nonce))
     guard ctx.encoded() != nil else { return nil }
-    return UnlockItem(opId: opId, unlockOp: unlockOp, accountId: accountId, envelope: envelope,
-                      expiresAtMs: exp.doubleValue, context: ctx, layout: layout)
+    var item = UnlockItem(opId: opId, unlockOp: unlockOp, accountId: accountId, envelope: envelope,
+                          expiresAtMs: exp.doubleValue, context: ctx, layout: layout)
+    item.lockUiLive = unlockOp == "unlock" && (o["lockUiLive"] as? Bool) == true
+    return item
   }
 
   /// Type-5 meta body, exactly what lib/screen-stream.js onUnlockResult reads.
@@ -127,7 +133,12 @@ public enum UnlockTargetCheck {
   }
   /// Ruling 6 (U6e): lock field ready for keys = secure input ON (IsSecureEventInputEnabled, the Bridge info
   /// `secureInput`; ioreg root kCGSSessionSecureInputPID) AND locked. Unknown = not ready (fail closed).
-  public static func fieldReady(secureInput: Bool?, locked: Bool?) -> Bool { secureInput == true && locked == true }
+  /// RD-LOCKWAKE lesson (macOS 15.7.7 VM): a key on a CLOSED lock UI turns secure input on and is still lost, so when
+  /// the Bridge saw the lock-UI notify key live (`lockUiLive`), the UI must also be showing (`lockUi == true`).
+  public static func fieldReady(secureInput: Bool?, locked: Bool?, lockUi: Bool? = nil, lockUiLive: Bool = false) -> Bool {
+    guard secureInput == true && locked == true else { return false }
+    return !lockUiLive || lockUi == true
+  }
   /// Secure input from the IORegistry root `IOConsoleUsers` (what `ioreg -l -d1` shows): ON when an entry carries
   /// kCGSSessionSecureInputPID > 0. nil = unreadable (fail closed in fieldReady).
   public static func secureInputOn(consoleUsers: [[String: Any]]?) -> Bool? {

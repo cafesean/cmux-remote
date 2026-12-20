@@ -28,6 +28,7 @@ import CryptoKit
 import CoreMedia
 import CoreVideo
 import Foundation
+import notify
 import ScreenCaptureKit
 import ScreenStreamCore
 import VirtualDisplayLive
@@ -468,16 +469,30 @@ func liveConsoleUsers() -> [[String: Any]]? {
   return v as? [[String: Any]]
 }
 
+/// RD-LOCKWAKE: loginwindow's lock UI up? The notify(3) state com.apple.sessionagent.screenLockUIIsShowing (1 shown,
+/// 0 closed), the same key lib/mac-screen.js JXA_LOCK_UI_FN reads. nil = unreadable.
+func liveLockUiShowing() -> Bool? {
+  var token: Int32 = 0
+  guard notify_register_check("com.apple.sessionagent.screenLockUIIsShowing", &token) == UInt32(NOTIFY_STATUS_OK) else { return nil }
+  defer { notify_cancel(token) }
+  var state: UInt64 = 0
+  guard notify_get_state(token, &state) == UInt32(NOTIFY_STATUS_OK) else { return nil }
+  return state != 0
+}
+
 /// `layout` = the enrolled input source id from the unlock_open frame (§ 13.2: live source must equal it).
+/// `lockUiLive` = the frame's RD-LOCKWAKE flag (the Bridge's lockWake saw the lock-UI key live).
 struct LiveUnlockTarget: UnlockTarget {
   let layout: String?
+  var lockUiLive = false
   func ready(user: String) -> Bool {
     UnlockTargetCheck.ready(session: liveSession(), user: user, displayAsleep: CGDisplayIsAsleep(CGMainDisplayID()) != 0,
                             inputSource: currentInputSourceId(), layout: layout)
   }
   func locked() -> Bool? { UnlockTargetCheck.locked(session: liveSession()) }
   func fieldReady() -> Bool {
-    UnlockTargetCheck.fieldReady(secureInput: UnlockTargetCheck.secureInputOn(consoleUsers: liveConsoleUsers()), locked: locked())
+    UnlockTargetCheck.fieldReady(secureInput: UnlockTargetCheck.secureInputOn(consoleUsers: liveConsoleUsers()), locked: locked(),
+                                 lockUi: lockUiLive ? liveLockUiShowing() : nil, lockUiLive: lockUiLive)
   }
   func consoleUser() -> String? { UnlockTargetCheck.consoleUser(consoleUsers: liveConsoleUsers()) }
 }
@@ -555,7 +570,7 @@ final class UnlockService {
     lock.lock()
     if running != nil { lock.unlock(); emit(UnlockWire.result(opId: it.opId, fail("busy"))); return }
     let timing = UnlockTiming()
-    let runner = UnlockRunner(verifier: ODUnlockVerifier(), target: LiveUnlockTarget(layout: it.layout),
+    let runner = UnlockRunner(verifier: ODUnlockVerifier(), target: LiveUnlockTarget(layout: it.layout, lockUiLive: it.lockUiLive),
                               poster: LiveUnlockPoster(timing: timing, dry: dry), timing: timing)
     running = (it.opId, runner)
     lock.unlock()

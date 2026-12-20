@@ -369,4 +369,15 @@ final class UnlockRunTests: XCTestCase {
     XCTAssertFalse(UnlockTargetCheck.fieldReady(secureInput: nil, locked: true))
     XCTAssertFalse(UnlockTargetCheck.fieldReady(secureInput: true, locked: nil))
   }
+
+  /// RD-LOCKWAKE: secure input on + locked is not enough when the Bridge saw the lock-UI key live: a key on a closed
+  /// lock UI turns secure input on and is still lost. Key not live (never seen) = the U1-proved rule, unchanged.
+  func testLockUiLiveFieldReady() {
+    XCTAssertTrue(UnlockTargetCheck.fieldReady(secureInput: true, locked: true, lockUi: true, lockUiLive: true))
+    XCTAssertFalse(UnlockTargetCheck.fieldReady(secureInput: true, locked: true, lockUi: false, lockUiLive: true))
+    XCTAssertFalse(UnlockTargetCheck.fieldReady(secureInput: true, locked: true, lockUi: nil, lockUiLive: true))
+    XCTAssertFalse(UnlockTargetCheck.fieldReady(secureInput: false, locked: true, lockUi: true, lockUiLive: true))
+    XCTAssertTrue(UnlockTargetCheck.fieldReady(secureInput: true, locked: true, lockUi: false, lockUiLive: false))
+    XCTAssertTrue(UnlockTargetCheck.fieldReady(secureInput: true, locked: true, lockUi: nil, lockUiLive: false))
+  }
 }

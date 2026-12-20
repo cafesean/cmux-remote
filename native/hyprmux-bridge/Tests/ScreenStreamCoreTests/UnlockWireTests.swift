@@ -114,6 +114,20 @@ final class UnlockWireTests: XCTestCase {
     for b in [UInt8](0...0x1F) + [0x7F, 0x80, 0xFF] { XCTAssertNil(UnlockKeyMap.key(b)) }
   }
 
+  /// RD-LOCKWAKE: `lockUiLive` (set by the Bridge after lockWake, never forwarded from the server) parses for unlock
+  /// only; absent or non-bool = false; setup_verify never carries it.
+  func testLockUiLiveFlag() throws {
+    let line = try XCTUnwrap(try fixture()["open"] as? String)
+    XCTAssertEqual(try XCTUnwrap(UnlockWire.parseOpen(line)).lockUiLive, false, "the literal relay frame has no flag")
+    var o = try XCTUnwrap(try JSONSerialization.jsonObject(with: Data(line.utf8)) as? [String: Any])
+    o["lockUiLive"] = true
+    let on = String(decoding: try JSONSerialization.data(withJSONObject: o), as: UTF8.self)
+    XCTAssertEqual(try XCTUnwrap(UnlockWire.parseOpen(on)).lockUiLive, true)
+    o["lockUiLive"] = "true"
+    let str = String(decoding: try JSONSerialization.data(withJSONObject: o), as: UTF8.self)
+    XCTAssertEqual(try XCTUnwrap(UnlockWire.parseOpen(str)).lockUiLive, false)
+  }
+
   /// Ruling 1: unlock needs the enrolled layout; live source must equal it; setup refuses a layout the map lacks.
   func testEnrolledLayoutIsRequiredAndCompared() throws {
     let line = try XCTUnwrap(try fixture()["open"] as? String)
