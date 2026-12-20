@@ -8,7 +8,7 @@ const { LIMITS } = require('../config/limits');
 const J = '/example/state/rd2-journal.json';
 function make({ exists = true, reply, lookupErr = false } = {}) {
   const calls = [], logs = [];
-  const w = createFitWatchdog({ journalPath: J, log: (m) => logs.push(m), exists: () => exists,
+  const w = createFitWatchdog({ journalPath: J, log: (m) => logs.push(m), exists: () => exists, mkdir: () => {},
     lookup: () => (lookupErr ? { error: 'helper_missing' } : { bin: '/example/hm-screen-stream' }),
     execFile: (bin, args, opts, cb) => { calls.push({ bin, args, opts }); const r = reply(args); setImmediate(() => cb(r.err || null, r.out || '')); } });
   return { w, calls, logs };
@@ -75,4 +75,38 @@ test('request only when the device pref is on (default off) and fit is available
     minShortEdgePt: 768, maxLongEdgePt: 3072, refreshHz: 60 });
   assert.strictEqual(w.request({ fitToDevice: true }, view, undefined), null, 'Q5: serial required, no default 1');
   assert.strictEqual(w.request({ fitToDevice: true }, { ptsW: 0, ptsH: 834 }, 7), null);
+});
+
+// RD2-J: the journal's parent folder is made by the Bridge (clean install has no ~/.config/cmux-remote).
+test('journal parent folder missing: created 0700 at creation, request returns a fit object', async () => {
+  const fs = require('node:fs'), os = require('node:os'), path = require('node:path');
+  const home = fs.mkdtempSync(path.join(os.tmpdir(), 'rd2j-'));
+  try {
+    const journal = path.join(home, '.config', 'cmux-remote', 'rd2-journal.json');
+    const logs = [];
+    const w = createFitWatchdog({ journalPath: journal, log: (m) => logs.push(m),
+      lookup: () => ({ bin: '/example/hm-screen-stream' }),
+      execFile: (bin, args, opts, cb) => setImmediate(() => cb(null, '{"fit":"available"}')) });
+    const dir = path.dirname(journal);
+    assert.ok(fs.statSync(dir).isDirectory());
+    assert.strictEqual(fs.statSync(dir).mode & 0o777, 0o700);
+    assert.deepStrictEqual(logs, []);
+    await w.availability();
+    const r = w.request({ fitToDevice: true }, { ptsW: 1194, ptsH: 834, scale: 2 }, 7);
+    assert.strictEqual(r.journal, journal);
+    assert.strictEqual(r.serial, 7);
+  } finally { fs.rmSync(home, { recursive: true, force: true }); }
+});
+
+test('journal parent folder cannot be created: one log line, request null', async () => {
+  const logs = [];
+  const w = createFitWatchdog({ journalPath: J, log: (m) => logs.push(m),
+    mkdir: () => { throw Object.assign(new Error('denied'), { code: 'EACCES' }); },
+    lookup: () => ({ bin: '/example/hm-screen-stream' }),
+    execFile: (bin, args, opts, cb) => setImmediate(() => cb(null, '{"fit":"available"}')) });
+  await w.availability();
+  assert.strictEqual(w.request({ fitToDevice: true }, { ptsW: 1194, ptsH: 834, scale: 2 }, 7), null);
+  assert.strictEqual(w.request({ fitToDevice: true }, { ptsW: 1194, ptsH: 834, scale: 2 }, 7), null);
+  assert.strictEqual(logs.length, 1);
+  assert.match(logs[0], /^rd2 fit journal dir unavailable dir=\/example\/state cause=EACCES/);
 });

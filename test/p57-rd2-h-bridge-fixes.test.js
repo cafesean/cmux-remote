@@ -65,7 +65,7 @@ test('screen-stream: fake helper stderr -> log carries only the rd2 lines, nothi
 
 function watchdog({ reply, delayMs = 0, timeoutMs = 3000 } = {}) {
   const calls = [];
-  const w = F.createFitWatchdog({ journalPath: J, log: () => {}, exists: () => false, timeoutMs,
+  const w = F.createFitWatchdog({ journalPath: J, log: () => {}, exists: () => false, mkdir: () => {}, timeoutMs,
     lookup: () => ({ bin: '/example/hm-screen-stream' }),
     execFile: (bin, args, opts, cb) => { calls.push({ args, opts }); const v = reply(args); if (v) setTimeout(() => cb(v.err || null, v.out || ''), delayMs); } });
   return { w, calls };
