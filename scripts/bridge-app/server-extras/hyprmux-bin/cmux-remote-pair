@@ -1,0 +1,7 @@
+#!/bin/sh
+# HMX-216 RD-PAIRCLI: pairing QR + link for THIS Mac from a Terminal, on a Mac with no node:
+#   "/Applications/HyprMux Bridge.app/Contents/Resources/server/hyprmux-bin/cmux-remote-pair" [--link]
+# Runs ../bin/cmux-remote-pair.js with the bundled runtime (node-compat/node). The script reads PORT and
+# SERVER_TOKEN from the Bridge state dir itself; the token is never printed.
+HERE="$(cd "$(dirname "$0")" && pwd)"
+exec "$HERE/../node-compat/node" "$HERE/../bin/cmux-remote-pair.js" "$@"

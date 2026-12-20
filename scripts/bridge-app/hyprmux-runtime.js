@@ -23,7 +23,7 @@ const ENV_KEEP = new Set(['HOME', 'USER', 'LOGNAME', 'TMPDIR', 'LANG', 'SHELL', 
 for (const k of Object.keys(process.env)) if (!ENV_KEEP.has(k) && !k.startsWith('LC_')) delete process.env[k];
 process.env.PATH = '/usr/bin:/bin:/usr/sbin:/sbin:/opt/homebrew/bin:/usr/local/bin';
 
-const STATE_DIR = path.join(os.homedir(), 'Library', 'Application Support', 'HyprMux');
+const STATE_DIR = require('./lib/hm-home').bridgeStateDir();   // also read by bin/cmux-remote-pair.js
 const CONTENTS = path.resolve(path.dirname(process.execPath), '..');
 const RUNTIME = path.join(CONTENTS, 'MacOS', 'hyprmux-runtime');
 
