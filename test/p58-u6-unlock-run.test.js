@@ -271,6 +271,17 @@ test('§ 13.18-A: unlock_begin answers unsupported_mac_os (and any not-ready rea
   assert.equal(ch.result, 'not_controller', 'gate re-checked after the readiness await');
 });
 
+test('§ 13.18-A: an unsupported macOS (27) names its major on every refusal; no challenge', async () => {
+  const r = rig({ readiness: async () => ({ ready: false, reason: 'unsupported_mac_os', macOS: 27 }) });
+  for (const op of ['unlock', 'setup_verify']) {
+    const ch = await r.run.begin({ reqId: 'b', op }, r.conn);
+    assert.equal(ch.result, 'unsupported_mac_os', op); assert.equal(ch.macOS, 27, op); assert.equal(ch.challengeId, undefined, op);
+  }
+  const other = rig({ readiness: async () => ({ ready: false, reason: 'route_permission_missing', macOS: 27 }) });
+  const ch = await other.run.begin({ reqId: 'b', op: 'unlock' }, other.conn);
+  assert.equal(ch.result, 'route_permission_missing'); assert.equal('macOS' in ch, false);
+});
+
 test('unlock is not a normal input type (KEY_ALLOW / INPUT_T not widened)', () => {
   const src = fs.readFileSync(path.join(__dirname, '..', 'lib', 'screen-ws.js'), 'utf8');
   const m = src.match(/INPUT_T\s*=\s*new Set\(\[([^\]]*)\]/);

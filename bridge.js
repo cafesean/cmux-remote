@@ -463,7 +463,7 @@ const health = require('./lib/health').createHealth({
     const r = await macScreen.info();
     const cap = r && r.status === 200 && r.body ? r.body.unlock : null;
     if (!cap || typeof cap !== 'object') return null;
-    return { ready: cap.ready === true, reason: cap.reason, macSwitch: cap.macSwitch,
+    return { ready: cap.ready === true, reason: cap.reason, ...(Number.isInteger(cap.macOS) ? { macOS: cap.macOS } : {}), macSwitch: cap.macSwitch,
       enrolled: require('./lib/unlock-run').countEnrolments(UNLOCK_STATE_DIR) };
   },
   ...(IN_APP_BUNDLE ? {
