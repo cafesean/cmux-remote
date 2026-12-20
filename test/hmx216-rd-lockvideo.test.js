@@ -89,7 +89,7 @@ test('capture_stopped in the live gen -> new gen (reason capture_stopped), logge
   await tick(); await tick();
   assert.deepStrictEqual(ws.texts('reset').at(-1), { t: 'reset', gen: 2, reason: 'capture_stopped' });
   assert.strictEqual(b.opens.at(-1).gen, 2, 'the new gen is opened on the bridge (attach sends the running helper a start op)');
-  assert.ok(logs.includes('screen-ws: capture down code=capture_stopped gen=1'), logs.join('\n'));
+  assert.ok(logs.includes('screen-ws: capture down code=capture_stopped gen=1 spell=0'), logs.join('\n'));
   assert.ok(logs.includes('screen-ws: capture restart reason=capture_stopped gen=2 n=1'), logs.join('\n'));
   assert.strictEqual(s.state().noVideo, 0, 'a capture restart never counts toward RECOVERY_MAX');
   assert.strictEqual(s.state().captureRestarts, 1);
@@ -112,40 +112,53 @@ test('capture_stopped of another gen is ignored; capture_failed restarts too', a
   b.push(metaPkt(1, { kind: 'error', code: 'capture_failed', gen: 1 }));
   await tick();
   assert.deepStrictEqual(ws.texts('reset').at(-1), { t: 'reset', gen: 2, reason: 'capture_stopped' });
-  assert.ok(logs.includes('screen-ws: capture down code=capture_failed gen=1'));
+  assert.ok(logs.includes('screen-ws: capture down code=capture_failed gen=1 spell=0'));
   b.push(metaPkt(2, { kind: 'error', code: 'encoder_failed', gen: 2 }));
   await tick();
   assert.strictEqual(ws.texts('reset').at(-1).gen, 2, 'other error codes keep today\'s handling');
 });
 
-test('repeated stops: the next restart waits CAPTURE_RETRY_MS after the last; many restarts never fall back', async () => {
+test('a down spell: restarts at once, then CAPTURE_RETRY_MS steps (display_gone counts); a captured frame ends the spell; never a fallback', async () => {
   const { b, c, sw, logs } = setup();
   const { ws, s } = await open(sw);
   await flowVideo(b, ws);
   // the app pings every 1 s; the restarted gen's emergency keyframe is answered (as the helper does from its last picture)
-  const live = async (ms) => { for (let t = 0; t < ms; t += 1000) { c.advance(Math.min(1000, ms - t)); ws.msg({ t: 'ping', id: t }); } await tick(); await tick(); };
+  const live = async (ms) => { let t = 0; while (t < ms) { const d = Math.min(1000, ms - t); c.advance(d); t += d; ws.msg({ t: 'ping', id: t }); } await tick(); await tick(); };
   const answerKf = async (gen) => {
     const kf = b.ops.filter((o) => o.op === 'keyframe' && o.gen === gen).at(-1);
     assert.ok(kf, 'keyframe asked for gen ' + gen);
     ws.msg({ t: 'ready', gen }); await tick();
     b.push(video(gen, 1, kf.grantId, 1)); ws.msg({ t: 'ack', gen, seq: 1 }); await tick();
   };
-  for (let i = 0; i < 6; i++) {
-    const gen = ws.texts('reset').at(-1).gen;
-    b.push(metaPkt(gen, { kind: 'error', code: 'capture_stopped', gen }));
+  let gen = 1;
+  b.push(metaPkt(gen, { kind: 'error', code: 'capture_stopped', gen }));
+  await tick(); await tick();
+  assert.strictEqual(ws.texts('reset').at(-1).gen, 2, 'the first restart is at once');
+  await answerKf(2);
+  // the display still sleeps: every restarted start finds no display. Steps 500, 1000, 2000, 5000, 10000, 10000.
+  for (const step of [500, 1000, 2000, 5000, 10000, 10000]) {
+    gen = ws.texts('reset').at(-1).gen;
+    b.push(metaPkt(gen, { kind: 'display_gone', gen }));
+    b.push(metaPkt(gen, { kind: 'display_gone', gen }));   // a duplicate while one is due: no second timer
     await tick(); await tick();
-    if (i === 0) { assert.strictEqual(ws.texts('reset').at(-1).gen, gen + 1, 'the first restart is at once'); await answerKf(gen + 1); continue; }
-    assert.strictEqual(ws.texts('reset').at(-1).gen, gen, 'a second stop inside the window waits');
-    b.push(metaPkt(gen, { kind: 'error', code: 'capture_stopped', gen }));   // a duplicate while one is due: no second timer
-    await live(15000 - 1);
-    assert.strictEqual(ws.texts('reset').at(-1).gen, gen);
+    await live(step - 1);
+    assert.strictEqual(ws.texts('reset').at(-1).gen, gen, 'waits ' + step + ' ms');
     await live(1);
-    assert.deepStrictEqual(ws.texts('reset').at(-1), { t: 'reset', gen: gen + 1, reason: 'capture_stopped' });
+    assert.deepStrictEqual(ws.texts('reset').at(-1), { t: 'reset', gen: gen + 1, reason: 'capture_stopped' }, 'restart after ' + step);
     await answerKf(gen + 1);
   }
-  assert.strictEqual(s.state().captureRestarts, 6);
+  assert.ok(logs.includes('screen-ws: capture down code=display_gone gen=2 spell=1'), logs.join('\n'));
+  // the display woke: a captured (charged-grant) frame flows in the new gen -> the spell ends
+  gen = ws.texts('reset').at(-1).gen;
+  const g = b.ops.filter((o) => o.op === 'grant' && o.gen === gen)[0];
+  b.push(video(gen, 2, g.grantId, 0)); ws.msg({ t: 'ack', gen, seq: 2 }); await tick();
+  b.push(metaPkt(gen, { kind: 'error', code: 'capture_stopped', gen }));
+  await tick(); await tick();
+  assert.strictEqual(ws.texts('reset').at(-1).gen, gen + 1, 'a new spell restarts at once');
+  assert.strictEqual(s.state().captureRestarts, 8);
+  assert.strictEqual(s.state().noVideo, 0);
   assert.strictEqual(ws.texts('fallback').length, 0);
-  assert.strictEqual(logs.filter((l) => l.startsWith('screen-ws: capture restart reason=capture_stopped')).length, 6);
+  assert.strictEqual(logs.filter((l) => l.startsWith('screen-ws: capture restart reason=capture_stopped')).length, 8);
 });
 
 test('no video ever sent: restart still runs, no emergency keyframe (nothing retained to re-encode)', async () => {
@@ -195,12 +208,12 @@ test('lock poll runs for a view-only viewer (no control open); each lock meta is
   const a = ss.attach(7, 1, s);
   assert.ok(a.ok);
   await until(() => metas(s).some((m) => m.kind === 'locked'));
-  assert.ok(logs.includes('screen-stream: lock locked=false viewers=1 reason=change'), logs.join('\n'));
+  assert.ok(logs.includes('screen-stream: lock locked=false owner=- viewers=1 reason=change'), logs.join('\n'));
   assert.strictEqual(ss.state().control, null, 'no control opened');
   assert.strictEqual(ss.state().lockPoll, true);
   lock = { locked: true, secureInput: true, secureInputOwner: 'loginwindow' };
   await until(() => metas(s).some((m) => m.kind === 'locked' && m.locked === true));
-  assert.ok(logs.includes('screen-stream: lock locked=true viewers=1 reason=change'), logs.join('\n'));
+  assert.ok(logs.includes('screen-stream: lock locked=true owner=loginwindow viewers=1 reason=change'), logs.join('\n'));
   lock = { locked: false, secureInput: false, secureInputOwner: null };
   await until(() => metas(s).filter((m) => m.kind === 'locked' && m.locked === false).length >= 2);
   assert.strictEqual(logs.filter((l) => l.startsWith('screen-stream: lock ')).length, 3, 'only changes log (no line per poll)');
@@ -224,7 +237,7 @@ test('a second viewer is told the current lock state (logged reason=viewer); one
   await until(() => metas(s1).some((m) => m.kind === 'locked'));
   const a2 = ss.attach(7, 2, s2);
   await until(() => metas(s2).some((m) => m.kind === 'locked' && m.locked === true));
-  assert.ok(logs.includes('screen-stream: lock locked=true viewers=2 reason=viewer'), logs.join('\n'));
+  assert.ok(logs.includes('screen-stream: lock locked=true owner=loginwindow viewers=2 reason=viewer'), logs.join('\n'));
   a1.detach();
   assert.strictEqual(ss.state().lockPoll, true, 'one viewer left: the poll keeps running');
   a2.detach();
