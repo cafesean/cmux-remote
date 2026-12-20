@@ -204,3 +204,68 @@ test('server.js wires the pairing key to the one public record path /screen/info
   assert.match(src, /unlockKey: \(\) => require\('\.\/lib\/unlock-pairing'\)\.pairingRecord\(unlockStateDirOf\(\)\)/);
   assert.match(src, /function unlockStateDirOf\(\) \{[^\n]*statePath\('unlock-key\.pub\.json'/);
 });
+
+// ---- p58 U6 F1: one machine id. The app pins, seals and looks up the unlock key under the id the Bridge opens the
+// seal with: lib/screen-ws.js unlockConn machineId = m.id (the registry id). A device paired through the tunnel never
+// sees /api/pair/hello (loopback-only, 403), so the claim reply and /me carry it as `machineId`, next to unlockKey.
+
+test('claim and /me carry machineId = the localMachine registry id, next to unlockKey (literal replies)', async () => {
+  const dir = stateDir();
+  const { rec } = writeCoreRecord(dir);
+  const m = await mount({ unlockKey: () => pairingRecord(dir), localMachine: () => 'mac-0a1b2c3d' });
+  try {
+    const { claim, me } = await pairAndMe(m.base);
+    const key = { v: 1, keyId: rec.keyId, publicKey: rec.publicKey, alg: UNLOCK_ALG };
+    assert.deepStrictEqual(me, { deviceId: claim.id, serverId: me.serverId, followToken: me.followToken, unlockKey: key, machineId: 'mac-0a1b2c3d' });
+    assert.deepStrictEqual(claim, { deviceKey: claim.deviceKey, id: claim.id, serverId: me.serverId, followToken: me.followToken, unlockKey: key, machineId: 'mac-0a1b2c3d' });
+    assert.strictEqual(typeof me.serverId, 'string');
+    // The same id hello reports as localMachine (loopback only), so local and tunnel pairing agree.
+    const h = await raw(m.base, 'GET', '/api/pair/hello');
+    assert.strictEqual(h.status, 200);
+    assert.strictEqual(h.json.localMachine, me.machineId);
+  } finally { await m.close(); }
+});
+
+test('machineId is there without an unlock record (the app still learns the id), and a plain id works too', async () => {
+  const m = await mount({ localMachine: 'default' });
+  try {
+    const { claim, me } = await pairAndMe(m.base);
+    assert.strictEqual(claim.machineId, 'default');
+    assert.strictEqual(me.machineId, 'default');
+    assert.ok(!('unlockKey' in me));
+  } finally { await m.close(); }
+});
+
+test('no local machine, an empty id or a throwing provider -> no machineId; pairing still answers 200', async () => {
+  for (const localMachine of [undefined, null, '', () => null, () => { throw new Error('boom'); }]) {
+    const m = await mount(localMachine === undefined ? {} : { localMachine });
+    try {
+      const { claim, me } = await pairAndMe(m.base);
+      assert.ok(!('machineId' in claim) && !('machineId' in me), JSON.stringify({ claim, me }));
+    } finally { await m.close(); }
+  }
+});
+
+test('the plan-policed claim (hub mode) carries machineId too; /me without a device key does not', async () => {
+  const policy = { authorize: async () => null, decide: () => ({ mode: 'A' }), claimAllowed: () => true, owner: () => ({}), recheck() {} };
+  const m = await mount({ localMachine: () => 'mac-0a1b2c3d', policy });
+  try {
+    const { claim, me } = await pairAndMe(m.base);
+    assert.strictEqual(claim.machineId, 'mac-0a1b2c3d');
+    assert.strictEqual(me.machineId, 'mac-0a1b2c3d');
+    for (const headers of [{}, { authorization: `Bearer ${TOKEN}` }]) {
+      const r = await raw(m.base, 'GET', '/api/pair/me', { headers });
+      assert.strictEqual(r.status, 401);
+      assert.ok(!r.json || !('machineId' in r.json));
+    }
+  } finally { await m.close(); }
+});
+
+test('server.js: pairing machineId and screen-ws unlock read the same registry id (m.id of the local machine)', () => {
+  const src = fs.readFileSync(path.join(__dirname, '..', 'server.js'), 'utf8');
+  assert.match(src, /localMachine: \(\) => \{ const m = MACHINES\.find\(\(x\) => x\.socketPath \|\| loopbackHttp\(x\.baseUrl\)\); return m \? m\.id : null; \}/);
+  const ws = fs.readFileSync(path.join(__dirname, '..', 'lib', 'screen-ws.js'), 'utf8');
+  assert.match(ws, /return \{ deviceId, sessionId: s\.connId, machineId: m\.id, credOk/);
+  const pr = fs.readFileSync(path.join(__dirname, '..', 'lib', 'pairing.js'), 'utf8');
+  assert.match(pr, /const machinePart = \(\) => \{ let lm = null; try \{ lm = lmNow\(\); \}/);
+});
