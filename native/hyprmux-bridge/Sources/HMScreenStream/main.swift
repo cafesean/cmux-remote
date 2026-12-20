@@ -678,6 +678,8 @@ final class Streamer: NSObject, SCStreamOutput, SCStreamDelegate {
   var droppedNoGrant = 0
   var encoder: LiveEncoder?
   var stream: SCStream?
+  /// HMX-216 RD-LOCKVIDEO: capture_stopped already reported for this gen's capture (one meta per stop, not per frame).
+  var captureDownSent = false
   var timer: DispatchSourceTimer?
   var lastHeartbeat: UInt64 = 0
   let synthetic: Bool
@@ -783,6 +785,7 @@ final class Streamer: NSObject, SCStreamOutput, SCStreamDelegate {
 
   func start(_ c: ControlOp) {
     stopCapture()
+    captureDownSent = false
     newGen(c.uint("gen") ?? gen &+ 1)
     kbps = c.int("kbps") ?? kbps; fps = c.int("fps") ?? fps
     // RD2-b: a fit request makes (or keeps) the virtual display and captures it; none ends a running fit.
@@ -899,11 +902,24 @@ final class Streamer: NSObject, SCStreamOutput, SCStreamDelegate {
           let atts = CMSampleBufferGetSampleAttachmentsArray(sb, createIfNecessary: false) as? [[SCStreamFrameInfo: Any]],
           let a = atts.first, let raw = a[.status] as? Int, let status = SCFrameStatus(rawValue: raw) else { return }
     let dirty = (a[.dirtyRects] as? [NSDictionary])?.count ?? 0
+    // HMX-216 RD-LOCKVIDEO: a locked Mac's display sleep makes ScreenCaptureKit stop the stream, seen here as a
+    // `.stopped` frame status (didStopWithError may not follow). Report it once, like didStopWithError, so the Bridge
+    // opens a new gen, whose start runs capture again.
+    if status == .stopped, stream === self.stream { captureDown(source: "status") }
     guard status == .complete, let pb = CMSampleBufferGetImageBuffer(sb) else { _ = revs.observe(complete: false, dirtyRects: dirty); return }
     frame(pb, complete: true, dirty: dirty)
   }
   func stream(_ stream: SCStream, didStopWithError error: Error) {
-    q.async { self.meta(["kind": "error", "code": "capture_stopped", "gen": self.gen, "detail": "\(error)"]) }
+    q.async { if stream === self.stream { self.captureDown(source: "error", detail: "\(error)") } }
+  }
+  /// On q. One capture_stopped meta + one `rd2-capture` stderr proof line (bridge.log) per stopped capture.
+  func captureDown(source: String, detail: String? = nil) {
+    guard !captureDownSent else { return }
+    captureDownSent = true
+    log("rd2-capture stopped gen=\(gen) source=\(source)")
+    var m: [String: Any] = ["kind": "error", "code": "capture_stopped", "gen": gen, "source": source]
+    if let detail { m["detail"] = String(detail.prefix(200)) }
+    meta(m)
   }
 
   func frame(_ pb: CVPixelBuffer, complete: Bool, dirty: Int) {
