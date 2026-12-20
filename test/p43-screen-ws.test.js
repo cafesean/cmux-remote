@@ -49,7 +49,8 @@ function setup(o = {}) {
   const b = stubBridge(o);
   const pol = o.policy === null ? null : (o.policy || policy(o.state || { plan: 'pro' }));
   const sw = createScreenWs({ serverToken: () => 'tok', authed: () => true, findMachine: (id) => (id === 'm1' ? { id: 'm1' } : null),
-    accept: () => null, refuse: () => {}, policy: pol, bridge: b.api, kbps: () => o.kbps || 100000, limits: o.limits, log: o.log || (() => {}) });
+    accept: () => null, refuse: () => {}, policy: pol, bridge: b.api, kbps: () => (typeof o.kbps === 'function' ? o.kbps() : o.kbps || 100000), limits: o.limits, log: o.log || (() => {}),
+    ...(o.clock ? { now: o.clock.now, setT: o.clock.setT, clearT: o.clock.clearT } : {}), ...(o.deviceOf ? { deviceOf: o.deviceOf } : {}) });
   return { b, sw };
 }
 const HELLO = { t: 'hello', v: 1, codecs: ['h264'], maxW: 1920, maxH: 1080, maxFps: 60, clientTs: 1 };
@@ -58,7 +59,7 @@ async function open(sw, ws = fakeWs(), extra = {}) {
   ws.msg(HELLO); await tick(); await tick();
   return { ws, s };
 }
-const video = (gen, seq, grantId, flags = 0) => pkt({ type: 1, flags, gen, seq, grantId }, 'frame' + seq);
+const video = (gen, seq, grantId, flags = 0, payload = 'frame' + seq) => pkt({ type: 1, flags, gen, seq, grantId }, payload);
 
 // Node-only path: under Bun, node:http's 'upgrade' socket drops the bytes of socket.end(refusal), so a bare
 // http.createServer harness never sees the status. Production under Bun never uses it: lib/front-door.js routes the
@@ -217,17 +218,128 @@ test('emergency keyframe: one slot outside the window, carries its grant; unacke
   await wait(80);
   assert.strictEqual(ws.texts('reset').at(-1).gen, 2, 'unacked emergency resets the gen');
   assert.strictEqual(b.opens.at(-1).gen, 2);
-  assert.strictEqual(sw.recoveryCount('m1'), 1);
+  assert.strictEqual(s.state().noVideo, 1, 'one rebuild with no acked video');
 });
 
-test('recovery rebuilds <= 3 per 10 s, then Fallback{helper_failed}; counter per machine survives resets', async () => {
-  const { b, sw } = setup();
+test('a helper that fails fast: > RECOVERY_MAX rebuilds with no acked video -> Fallback{no_video}, stream closed', async () => {
+  const logs = [];
+  const { b, sw } = setup({ log: (m) => logs.push(m) });
   const { ws } = await open(sw);
   for (let i = 0; i < 4; i++) b.push(Buffer.from([0, 0, 0, 1]));   // bad frame length -> stream error -> rebuild
   await tick();
-  assert.ok(ws.texts('reset').length >= 2);
-  assert.deepStrictEqual(ws.texts('fallback').at(-1), { t: 'fallback', reason: 'helper_failed' });
-  assert.strictEqual(sw.recoveryCount('m1'), 4);
+  assert.deepStrictEqual(ws.texts('reset').filter((r) => r.reason === 'stream_error').map((r) => r.gen), [2, 3, 4]);
+  assert.deepStrictEqual(ws.texts('fallback').at(-1), { t: 'fallback', reason: 'no_video' });
+  assert.strictEqual(b.closes, 4, 'every gen stream closed, the last by the fallback');
+  assert.ok(logs.some((l) => /^screen-ws: no video after 4 rebuilds \(last stream_error, gen 4\), fallback conn=[0-9a-f]{16}$/.test(l)), logs.join('\n'));
+});
+
+// ---- HMX-216 RD-CTRL: a rebuild loop slower than 3 per 10 s, and the same device locked out by its own socket ----
+// A manual clock: setT queues, advance() fires what is due in time order (real setImmediate still runs the stub bridge).
+function manualClock() {
+  const c = { t: 1000000, q: [] };
+  c.now = () => c.t;
+  c.setT = (fn, ms) => { const h = { fn, at: c.t + Math.max(0, ms || 0) }; c.q.push(h); return h; };
+  c.clearT = (h) => { const i = c.q.indexOf(h); if (i >= 0) c.q.splice(i, 1); };
+  c.advance = (ms) => {
+    const end = c.t + ms;
+    for (;;) {
+      c.q.sort((a, b) => a.at - b.at);
+      const h = c.q[0];
+      if (!h || h.at > end) break;
+      c.q.shift(); c.t = h.at; h.fn();
+    }
+    c.t = end;
+  };
+  return c;
+}
+// One gen of the outage: the client readies, the helper starts, and either every frame is dropped (the link at the rate
+// floor) so the emergency keyframe times out, or a frame gets through and is acked first. 3.7 s from reset to rebuild.
+const link = { kbps: 1 };
+async function stuckGen(c, b, ws, { ack = false } = {}) {
+  const gen = ws.texts('reset').at(-1).gen;
+  ws.msg({ t: 'ready', gen }); await tick(); await tick();
+  c.advance(700); ws.msg({ t: 'ping', id: gen });
+  const grants = b.ops.filter((o) => o.op === 'grant' && o.gen === gen);
+  if (ack) {
+    link.kbps = 100000; b.push(video(gen, 1, grants[0].grantId)); link.kbps = 1;
+    ws.msg({ t: 'ack', gen, seq: 1 });
+    ws.msg({ t: 'keyframe', gen, reason: 'decode_error' });      // then the picture is lost again
+  } else {
+    b.push(video(gen, 1, grants[0].grantId, 0, 'x'.repeat(4000)));   // P-frame over the byte budget: dropped -> emergency
+  }
+  for (let i = 0; i < 3; i++) { c.advance(1000); ws.msg({ t: 'ping', id: gen * 10 + i }); }   // app pings every 1 s
+  await tick(); await tick();
+}
+
+test('RD-CTRL: rebuilds every 3.7 s with no ack -> Fallback{no_video} after RECOVERY_MAX + 1 rebuilds (no time window)', async () => {
+  const c = manualClock(), logs = [];
+  const { b, sw } = setup({ clock: c, kbps: () => link.kbps, log: (m) => logs.push(m) });
+  const { ws, s } = await open(sw);
+  const t0 = c.now();
+  for (let i = 0; i < 3; i++) await stuckGen(c, b, ws);
+  assert.deepStrictEqual(ws.texts('reset').filter((r) => r.reason === 'emergency_timeout').map((r) => r.gen), [2, 3, 4]);
+  assert.strictEqual(ws.texts('fallback').length, 0, 'three rebuilds: still trying');
+  assert.strictEqual(s.state().noVideo, 3);
+  await stuckGen(c, b, ws);
+  assert.ok(c.now() - t0 > 14000, 'the 4th rebuild lands past any 10 s window');
+  assert.deepStrictEqual(ws.texts('fallback'), [{ t: 'fallback', reason: 'no_video' }]);
+  assert.strictEqual(ws.texts('reset').at(-1).gen, 4, 'no 5th gen');
+  assert.strictEqual(s.state().mediaStopped, 'no_video');
+  assert.strictEqual(b.closes, 4, 'the last gen stream is closed: the bridge viewer detaches and video control frees');
+  assert.ok(logs.some((l) => l.startsWith('screen-ws: no video after 4 rebuilds (last emergency_timeout, gen 4)')), logs.join('\n'));
+  assert.strictEqual(ws.closed, null, 'the socket stays open for the app to go to JPEG');
+});
+
+test('RD-CTRL: an acked frame between rebuilds resets the count (no fallback); the count still trips afterwards', async () => {
+  const c = manualClock();
+  const { b, sw } = setup({ clock: c, kbps: () => link.kbps });
+  const { ws, s } = await open(sw);
+  // An acked gen zeroes the count; its own rebuild is the first of the next run (count = rebuilds since the last ack).
+  for (const ack of [false, false, false, true, false, false, true, false, false]) await stuckGen(c, b, ws, { ack });
+  assert.strictEqual(ws.texts('fallback').length, 0, '9 rebuilds, never more than 3 without acked video between them');
+  assert.strictEqual(ws.texts('reset').at(-1).gen, 10);
+  assert.strictEqual(s.state().noVideo, 3);
+  await stuckGen(c, b, ws);
+  assert.deepStrictEqual(ws.texts('fallback'), [{ t: 'fallback', reason: 'no_video' }], 'the 4th rebuild with no ack between trips');
+});
+
+const DEV = (id) => ({ policyCtx: { cred: { kind: 'device', dev: { id } } } });
+test('RD-CTRL: the same device opening again replaces its own viewer; another device still gets Fallback{viewers}', async () => {
+  const logs = [];
+  const { b, sw } = setup({ log: (m) => logs.push(m) });
+  const a = await open(sw, fakeWs(), DEV('dev-a'));
+  let closes = 0; a.s.on('close', () => closes++);
+  const bOther = fakeWs();
+  assert.strictEqual(sw.attach(bOther, { req: {}, u: new URL('http://x/'), m: { id: 'm1' }, display: 1, ...DEV('dev-b') }), null);
+  assert.deepStrictEqual(bOther.texts('fallback'), [{ t: 'fallback', reason: 'viewers' }]);
+  assert.ok(bOther.closed);
+  assert.strictEqual(a.ws.closed, null); assert.strictEqual(sw.session('m1'), a.s); assert.strictEqual(closes, 0);
+  const n = await open(sw, fakeWs(), DEV('dev-a'));
+  assert.ok(n.s, 'admitted');
+  assert.strictEqual(sw.session('m1'), n.s);
+  assert.deepStrictEqual(a.ws.texts('fallback').at(-1), { t: 'fallback', reason: 'replaced' });
+  assert.strictEqual(a.ws.closed, 1000);
+  assert.strictEqual(closes, 1, 'the old session cleaned up once (slot freed, policy untracked)');
+  assert.strictEqual(b.closes, 1, 'the old gen stream closed: the bridge detaches it and frees video control');
+  assert.deepStrictEqual(b.opens.map((q) => q.gen), [1, 1], 'the new viewer opens its own stream');
+  assert.ok(logs.includes('screen-ws: replaced own viewer conn=' + a.s.connId + ' -> ' + n.s.connId), logs.join('\n'));
+  assert.strictEqual(n.ws.texts('welcome').length, 1);
+});
+
+test('RD-CTRL: deviceOf hook (no plan policy) decides "same device"; no device never replaces', async () => {
+  const { sw } = setup({ policy: null, deviceOf: (ctx) => ctx.req.dev || null });
+  const a = await open(sw, fakeWs(), { req: { dev: 'k1' } });
+  const anon = fakeWs();
+  assert.strictEqual(sw.attach(anon, { req: {}, u: new URL('http://x/'), m: { id: 'm1' }, display: 1 }), null);
+  assert.deepStrictEqual(anon.texts('fallback'), [{ t: 'fallback', reason: 'viewers' }]);
+  const n = await open(sw, fakeWs(), { req: { dev: 'k1' } });
+  assert.strictEqual(sw.session('m1'), n.s);
+  assert.strictEqual(a.ws.closed, 1000);
+  const anon2 = fakeWs();   // a credential-less open never replaces a credential-less holder either
+  const { sw: sw2 } = setup({ policy: null });
+  await open(sw2, fakeWs(), { policyCtx: null });
+  assert.strictEqual(sw2.attach(anon2, { req: {}, u: new URL('http://x/'), m: { id: 'm1' }, display: 1, policyCtx: null }), null);
+  assert.deepStrictEqual(anon2.texts('fallback'), [{ t: 'fallback', reason: 'viewers' }]);
 });
 
 test('epoch: posted/released carry connId+gen+epoch; older-epoch answers ignored; failed bumps the epoch', async () => {

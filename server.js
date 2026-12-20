@@ -1626,6 +1626,9 @@ const screenWs = require('./lib/screen-ws').createScreenWs({
     if (!dev || dev.fitToDevice !== true || dev.keyHash !== cred.dev.keyHash) return null;
     return fitLib.fitWant(dev, hello, pairing.fitSerial(dev.id));
   },
+  // HMX-216 RD-CTRL: the paired device a screen socket was opened with (tunnel or direct door alike), with or without
+  // a plan policy. A second open from the same device replaces its own viewer instead of getting Fallback{viewers}.
+  deviceOf: (ctx) => { const cred = planCred(ctx.req, ctx.u); return cred.kind === 'device' && cred.dev ? cred.dev.id : null; },
   policy: planPolicy ? {
     authorize: async (req, u, ctx) => { const r = await planPolicy.authorize(req, u, ctx); return r ? { status: r.status, body: r.body } : null; },
     plan: () => planPolicy.planCode(),

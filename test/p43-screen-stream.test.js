@@ -193,3 +193,17 @@ test('k191: a new viewer gen on a running helper moves the helper to that gen, s
   assert.ok(!metas(b).some((m) => m.kind === 'failed' && m.why === 'stale'), 'no stale refusal after the gen change');
   assert.ok(logs.some((l) => /helper gen -> 2/.test(l)));
 });
+
+test('HMX-216 RD-CTRL: the replaced (or fallen-back) viewer detaches -> video control frees: JPEG input allowed, then the new viewer takes control', async (t) => {
+  const ss = mk('ok', { jxaRelease: async () => 'ok' });
+  t.after(() => ss.stopAll());
+  const old = ss.attach(5, 370, sink());                 // the stuck viewer, re-taking control every gen
+  assert.ok((await ss.openControl(5, 370, 0)).ok);
+  assert.strictEqual(ss.jpegInputAllowed(), false, 'control_busy while it holds control');
+  old.detach();                                          // screen-ws closed its stream (replace or Fallback{no_video})
+  assert.strictEqual(ss.jpegInputAllowed(), true, 'control freed with the last viewer');
+  assert.ok(ss.attach(5, 1, sink()).ok);                 // the same device's new socket, gen 1
+  assert.ok((await ss.openControl(5, 1, 0)).ok);
+  assert.strictEqual((await ss.input({ gen: 1, epoch: 0, items: [{ seq: 1, t: 'mouse', kind: 'move', fx: 0.5, fy: 0.5 }] })).status, 200);
+  assert.strictEqual((await ss.input({ gen: 370, epoch: 0, items: [] })).status, 409, 'the old gen holds nothing');
+});
