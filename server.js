@@ -88,7 +88,9 @@ const pairing = require('./lib/pairing').createPairing({ serverToken: SERVER_TOK
   // D296: an opaque id of this Mac for /api/pair/hello (sha256 of the hostname; the hostname itself is not sent).
   localMac: () => require('crypto').createHash('sha256').update('hyprmux-mac:' + require('os').hostname()).digest('hex').slice(0, 16),
   // p58 U7 (§ 13.10): a revoked/unpaired device loses its unlock enrolment (every Mac) and its pending unlock state.
-  onRevoke: (id) => onDeviceRevokedUnlock(id) });
+  onRevoke: (id) => onDeviceRevokedUnlock(id),
+  // p58 U6: claim and /api/pair/me carry the unlock public key from the one public record (same as /screen/info keyId).
+  unlockKey: () => require('./lib/unlock-pairing').pairingRecord(unlockStateDirOf()) });
 const { parseUnixBaseUrl, unixFetch, streamRequest: nodeStreamTo } = require('./lib/unix-fetch');
 // f1b-L1/L2 (p57 RD1): the direct listener's cert (Bridge state dir, 0600) and its single-use tickets, minted over
 // the tunnel for a device key only. The direct path is the only path (no switch): it runs on every Bridge Mac with
