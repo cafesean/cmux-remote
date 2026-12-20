@@ -2788,7 +2788,7 @@ const macScreen = require('./lib/mac-screen').createMacScreen({ childEnv: () => 
 const screenStream = require('./lib/screen-stream').createScreenStream({ flags: macScreen.flags,
   captureBlocked: () => screenRecordingTruth() === false, jxaRelease: () => macScreen.jxaRelease(),
   jpegIdle: () => macScreen.jpegIdle(), focusSecure: (o) => macScreen.focusSecure(o),
-  lockState: (o) => macScreen.lockState(o), onHelperExit: () => { fitWatchdog.check('helper_exit').catch(() => {}); } });
+  lockState: (o) => macScreen.lockState(o), lockWake: (o) => macScreen.lockWake(o), onHelperExit: () => { fitWatchdog.check('helper_exit').catch(() => {}); } });
 macScreen.setInputGate(() => screenStream.jpegInputAllowed());
 macScreen.setViewerActive(() => screenStream.viewerCount() > 0);   // p56 S4f: dialog OCR only while a viewer streams
 // GET /cmux/screen/video?displayId=&gen=&epoch= -> chunked body of framed helper packets until the client goes.
