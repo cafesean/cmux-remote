@@ -534,7 +534,26 @@ final class MenuController: NSObject, NSApplicationDelegate, NSMenuDelegate, NSW
                      remoteAccessOn: state.phoneAccessOn, version: bundleVersion,
                      optionHeld: NSEvent.modifierFlags.contains(.option), permissions: permissions,
                      tasksFolderSet: state.tasksDir() != nil, startAtLogin: startAtLogin,
-                     setupProblems: setupProblemList.count)
+                     setupProblems: setupProblemList.count, unlockSwitch: unlock.state, unlockDetail: unlockDetail(unlock))
+  }
+
+  // MARK: p58 U6 "Allow Unlock from iPad" (the file Node reads, lib/unlock-run.js readSwitch; re-read on every open)
+
+  var unlockSwitchPath: String { UnlockSwitch.path(home: paths.home) }
+  var unlock: UnlockSwitchRecord { UnlockSwitch.read(path: unlockSwitchPath) }
+  func unlockDetail(_ r: UnlockSwitchRecord) -> String? {
+    UnlockSwitch.detailLine(r, enabledByName: UnlockSwitch.deviceName(id: r.enabledBy,
+                                                                      devicesJSON: FileManager.default.contents(atPath: paths.devicesPath)))
+  }
+  func toggleUnlockFromIPad() {
+    do {
+      let r = try UnlockSwitch.toggle(path: unlockSwitchPath)
+      coreLog("unlock-switch", [("state", r.state.rawValue), ("by", "menu")])
+    } catch {
+      coreLog("unlock-switch", [("result", "write_failed")])
+      alert("Could not change unlock from iPad", "The setting file could not be written. Try again, or use Copy Diagnostics.")
+    }
+    refreshSettings()
   }
 
   func menuNeedsUpdate(_ menu: NSMenu) {
@@ -577,6 +596,7 @@ final class MenuController: NSObject, NSApplicationDelegate, NSMenuDelegate, NSW
     case .openSetup: showSetup()
     case .openSetupProblems: showSetupProblems()
     case .copyDiagnostics: copyDiagnostics()
+    case .toggleUnlockFromIPad: toggleUnlockFromIPad()
     }
   }
 
@@ -590,7 +610,7 @@ final class MenuController: NSObject, NSApplicationDelegate, NSMenuDelegate, NSW
     SettingsInput(remoteAccessOn: state.phoneAccessOn, version: bundleVersion, home: paths.home, uploadDir: state.uploadDir(),
                   uploadDirIsDefault: !state.uploadDirIsSet, tasksDir: state.tasksDir(), updateLine: updateText,
                   updating: updating || updateGate.isBusy, autoInstallOn: state.autoInstallOn,
-                  openCmuxAtLoginOn: state.openCmuxAtLoginOn)
+                  openCmuxAtLoginOn: state.openCmuxAtLoginOn, unlockSwitch: unlock.state, unlockDetail: unlockDetail(unlock))
   }
 
   @objc func showSettings() {
@@ -679,6 +699,14 @@ final class MenuController: NSObject, NSApplicationDelegate, NSMenuDelegate, NSW
     cmux.tag = settingsActions.count
     settingsActions.append(.toggleOpenCmuxAtLogin)
     rows.append([NSTextField(labelWithString: "cmux:"), cmux])
+    if let u = v.unlock {
+      let box = NSButton(checkboxWithTitle: u.title, target: self, action: #selector(performSettingsAction(_:)))
+      box.state = u.on ? .on : .off
+      box.tag = settingsActions.count
+      settingsActions.append(u.action)
+      rows.append([NSTextField(labelWithString: "Unlock:"), box])
+      rows.append([NSGridCell.emptyContentView, small(u.stateLine)])
+    }
     return rows
   }
 
@@ -713,6 +741,7 @@ final class MenuController: NSObject, NSApplicationDelegate, NSMenuDelegate, NSW
     case .checkUpdate: checkUpdate()
     case .toggleAutoInstall: try? state.setAutoInstall(!state.autoInstallOn)
     case .toggleOpenCmuxAtLogin: try? state.setOpenCmuxAtLogin(!state.openCmuxAtLoginOn)
+    case .toggleUnlockFromIPad: toggleUnlockFromIPad()
     case .change(.upload): chooseUploadFolder()
     case .change(.tasks): chooseTasksFolder()
     case .showInFinder(.upload): showInFinder(state.uploadDir())

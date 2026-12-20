@@ -15,6 +15,8 @@ public enum MenuAction: Equatable, Sendable {
   case openSetup
   /// p57 H6: the Setup Problems window (lines + Install / Show Steps) and the redacted diagnostics.
   case openSetupProblems, copyDiagnostics
+  /// p58 U6: "Allow Unlock from iPad" (UnlockSwitch: unset -> on, on -> off_by_owner, off_by_owner -> on).
+  case toggleUnlockFromIPad
 }
 
 public indirect enum MenuItem: Equatable, Sendable {
@@ -56,17 +58,22 @@ public struct MenuInput: Equatable, Sendable {
   public var startAtLogin: StartAtLoginStep?
   /// p57 H6: count of health checks not ok (GET /api/health); 0 = no item.
   public var setupProblems: Int
+  /// p58 U6: the Mac unlock switch (unlock-switch.json); nil = not read (no item).
+  public var unlockSwitch: UnlockSwitchState?
+  /// p58 U6: the line under the switch (UnlockSwitch.detailLine); nil = none.
+  public var unlockDetail: String?
 
   public init(status: String, hostname: String? = nil, signInVisible: Bool = true, signedIn: Bool = false, email: String? = nil,
               plan: String? = nil, canManagePlan: Bool = false, problems: [String] = [], notice: String? = nil,
               noticeOpens: Bool = false, remoteAccessOn: Bool = false, version: String, optionHeld: Bool = false,
               permissions: PermissionStatus? = nil, tasksFolderSet: Bool = false,
-              startAtLogin: StartAtLoginStep? = nil, setupProblems: Int = 0) {
+              startAtLogin: StartAtLoginStep? = nil, setupProblems: Int = 0,
+              unlockSwitch: UnlockSwitchState? = nil, unlockDetail: String? = nil) {
     self.status = status; self.hostname = hostname; self.signInVisible = signInVisible; self.signedIn = signedIn
     self.email = email; self.plan = plan; self.canManagePlan = canManagePlan; self.problems = problems; self.notice = notice
     self.noticeOpens = noticeOpens; self.remoteAccessOn = remoteAccessOn; self.version = version; self.optionHeld = optionHeld
     self.permissions = permissions; self.tasksFolderSet = tasksFolderSet; self.startAtLogin = startAtLogin
-    self.setupProblems = setupProblems
+    self.setupProblems = setupProblems; self.unlockSwitch = unlockSwitch; self.unlockDetail = unlockDetail
   }
 }
 
@@ -128,6 +135,11 @@ public enum MenuModel {
     out.append(.action(SetupProblems.copyTitle, .copyDiagnostics))
     out.append(.separator)
     out.append(.action(remoteAccessTitle, .toggleRemoteAccess, checked: i.remoteAccessOn))
+    // p58 U6: the state is in the title as text ("On" / "Off" / "Not Set Up"); one click moves it (UnlockSwitch.next).
+    if let u = i.unlockSwitch {
+      out.append(.action(UnlockSwitch.menuTitle(u), .toggleUnlockFromIPad, checked: u == .on))
+      if let d = i.unlockDetail { out.append(.info(d)) }
+    }
     out.append(.separator)
     // k236: one Settings window holds the folders (Upload, Session Tasks) instead of three menu items.
     out.append(.action(SetupChecklist.menuTitle, .openSetup))
