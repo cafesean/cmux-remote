@@ -188,3 +188,23 @@ test('bundle: every on-disk entry point resolves its relative requires inside th
   assert.deepStrictEqual(missing, []);
   assert.ok(seen.size >= entries.length);
 });
+
+// The shell launchers in hyprmux-bin/ (what the Bridge and users run) point at "$HERE/../<path>": each target must be
+// shipped, or the launcher fails the way bin/cmux-remote-pair.js did in 0.6.47. node-compat/node points out of
+// server/ at Contents/MacOS/hyprmux-runtime, which package-bridge.sh installs; only its relative shape is checked.
+test('bundle: every hyprmux-bin launcher target is shipped', () => {
+  const { server } = fakeBundle();
+  const dir = path.join(server, 'hyprmux-bin');
+  const launchers = fs.readdirSync(dir);
+  assert.ok(launchers.includes('cmux-remote-pair'), 'the pair launcher ships');
+  const missing = [];
+  for (const f of launchers) {
+    const src = fs.readFileSync(path.join(dir, f), 'utf8');
+    const targets = [...src.matchAll(/"\$HERE\/(\.\.\/[^"$]+)"/g)].map((m) => m[1]);
+    assert.ok(targets.length > 0, `${f} names its target`);
+    for (const t of targets) if (!fs.existsSync(path.resolve(dir, t))) missing.push(`hyprmux-bin/${f} -> ${t}`);
+  }
+  assert.deepStrictEqual(missing, []);
+  const compat = fs.readFileSync(path.join(server, 'node-compat', 'node'), 'utf8');
+  assert.match(compat, /"\$HERE\/\.\.\/\.\.\/\.\.\/MacOS\/hyprmux-runtime"/, 'node-compat runs Contents/MacOS/hyprmux-runtime');
+});
