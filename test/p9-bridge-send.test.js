@@ -207,7 +207,7 @@ test('AC1 — expect_seq matching the envelope seq sends text then Enter and ans
   assert.deepEqual(r.json, { ok: true });
   assert.deepEqual(started(), ['grid', 'send-text', 'send-key'], 'the check precedes both writes');
   const write = log().find((e) => e.op === 'send-text');
-  assert.deepEqual(write.args, ['send', '--surface', SURFACE, '--force', '--', TEXT], 'byte-exact text, argv, no shell; --force past cmux 0.65 draft refusal (HMX-216)');
+  assert.deepEqual(write.args, ['send', '--surface', SURFACE, '--', TEXT], 'byte-exact text, argv, no shell; NO --force on a plain send (cmux 0.64 types it as text: "--force -- hi")');
 });
 
 test('HMX-216 — cmux 0.65 draft refusal: the send passes --force and lands (200), never 502', async () => {
@@ -215,6 +215,8 @@ test('HMX-216 — cmux 0.65 draft refusal: the send passes --force and lands (20
   const r = await post({ surface: SURFACE, text: TEXT, submit: true });
   assert.equal(r.status, 200, 'a cmux that refuses a draft-guarded send without --force still gets the text');
   assert.deepEqual(r.json, { ok: true });
+  const sends = log().filter((e) => e.op === 'send-text' && e.phase === 'start').map((e) => e.args);
+  assert.deepEqual(sends, [['send', '--surface', SURFACE, '--', TEXT], ['send', '--surface', SURFACE, '--force', '--', TEXT]], 'plain first, --force only after the refusal');
 });
 
 test('AC1 — expect_seq 0 is a real precondition, not an absent one', async () => {

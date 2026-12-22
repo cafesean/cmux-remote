@@ -1431,7 +1431,12 @@ const sendTrace = require('./lib/send-trace');
 const sendTraceCfg = require('./config/limits');
 const SUBMIT_SETTLE_MS = Number(process.env.CMUX_SUBMIT_SETTLE_MS ?? 150);
 // HMX-216: cmux 0.65 refuses a plain `send` into a prompt it thinks holds a draft; see typeText below.
+// `--force` is passed ONLY after that refusal. cmux 0.64.x has no such flag and does NOT report an unknown flag:
+// its `send` parser takes the first token it does not know as the start of the text, so `send --surface S --force
+// -- hi` TYPES "--force -- hi" into the pane (zsh: command not found: --force; 2026-12-22 sim proof, cmux 0.64.25,
+// reproduced on a throwaway `exec cat` workspace). The unknown-flag retry in runSendCommand never fires for it.
 const SEND_FORCE = ['--force'];
+const SEND_DRAFT_REFUSAL_RE = /holds text someone is typing|nothing was sent|dialog is open/i;
 // The I/O for one self-checked send (lib/send-trace.js sendChecked): a tmux target (tmux-only or a
 // cmux pane attached to tmux) types with paste-buffer + send-keys and reads with capture-pane; a plain
 // cmux pane with `cmux send` + `cmux send-key enter` and reads with `cmux read-screen`. Long text keeps
@@ -1452,8 +1457,10 @@ function sendIo(surface, tmuxTarget) {
       // when it believes the agent prompt holds typed text or a dialog is open ("agent prompt in surface:N holds
       // text someone is typing, nothing was sent"); on the mini it said so for every surface, even one that does
       // not exist, so every plain-pane send came back 502. The person typing here IS the one sending, and the
-      // self-check below still reads the screen, so the Bridge sends with --force (cmux 0.64 accepts the flag).
-      const e = await runSendCommandP(['send', '--surface', surface, ...SEND_FORCE, '--', text]);   // argv (no shell) → no injection
+      // self-check below still reads the screen, so on THAT refusal (and only then) the Bridge sends again with
+      // --force. A plain send first: a cmux that has no --force (0.64.x) would type the flag as text.
+      let e = await runSendCommandP(['send', '--surface', surface, '--', text]);   // argv (no shell) → no injection
+      if (e && SEND_DRAFT_REFUSAL_RE.test(String(e.detail || ''))) e = await runSendCommandP(['send', '--surface', surface, ...SEND_FORCE, '--', text]);
       return e ? { error: e.dispatched ? 'text_command_unconfirmed' : 'send_failed', detail: e.detail } : { ok: true };
     },
     pressEnter: async () => {
