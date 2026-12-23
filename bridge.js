@@ -426,12 +426,19 @@ const health = require('./lib/health').createHealth({
   home: os.homedir(),
   // p57 H4: tunnel = the host the Bridge pairs phones with (PUBLIC_URL, written by the core on ensure). In the
   // app bundle a tunnel agent that is not loaded (Phone access off) means no tunnel is in use.
+  // NY-HLTH: read PUBLIC_URL from the .env on every run, not process.env: the core rewrites it on an ensure that changes
+  // the host and restarts only the server agent, so this daemon's start-time copy can name a deleted tunnel.
   tunnelHost: async () => {
-    const host = require('./lib/health').tunnelHostOf(process.env.PUBLIC_URL);
+    let fromFile = null;
+    try { fromFile = require('./lib/health').envValueOf(await fs.promises.readFile(path.join(process.cwd(), '.env'), 'utf8'), 'PUBLIC_URL'); } catch (_) { fromFile = null; }
+    const host = require('./lib/health').tunnelHostOf(fromFile != null ? fromFile : process.env.PUBLIC_URL);
     if (!host || !IN_APP_BUNDLE) return host;
     return (await tunnelAgentLoaded()) ? host : null;
   },
   tunnelTimeoutMs: cfgLimits.get('health', 'tunnelTimeoutMs'),
+  // NY-HLTH: the local signal first (tools:cmux): the tunnel agent's metrics file sits next to the .env (state dir).
+  tunnelConnections: () => require('./lib/health').readTunnelConnections({
+    file: path.join(process.cwd(), 'tunnel-metrics.json'), timeoutMs: cfgLimits.get('health', 'tunnelMetricsTimeoutMs') }),
   tunnelFixCooldownMs: cfgLimits.get('health', 'tunnelFixCooldownMs'),
   // 'auto' fix only inside the app bundle: restart ONLY its own tunnel agent (never bootout, never sign out).
   ...(IN_APP_BUNDLE ? { tunnelRestart: restartTunnelAgent } : {}),

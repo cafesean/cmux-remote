@@ -61,6 +61,28 @@ function openLog() {
   return fd;
 }
 
+// NY-HLTH: a free 127.0.0.1 port (listen on 0, read it, close). null when none could be had.
+function freeLoopbackPort() {
+  return new Promise((resolve) => {
+    const srv = require('net').createServer();
+    srv.once('error', () => resolve(null));
+    srv.listen(0, '127.0.0.1', () => {
+      const a = srv.address();
+      const port = a && typeof a === 'object' ? a.port : null;
+      srv.close(() => resolve(port || null));
+    });
+  });
+}
+
+// NY-HLTH: write a small JSON file 0600 by rename (a reader never sees half a file).
+function writePrivateJson(file, obj) {
+  const tmp = `${file}.${process.pid}.tmp`;
+  try {
+    fs.writeFileSync(tmp, JSON.stringify(obj), { mode: 0o600 });
+    fs.renameSync(tmp, file);
+  } catch (_) { try { fs.unlinkSync(tmp); } catch (_) {} }
+}
+
 function supervise(cmd, args, env, stdio, onSignal, onExit) {
   const child = spawn(cmd, args, { env, stdio });
   for (const sig of ['SIGTERM', 'SIGINT', 'SIGHUP']) process.on(sig, () => { if (onSignal) onSignal(sig); child.kill(sig); });
@@ -138,24 +160,33 @@ if (mode === 'tunnel') {
   log('tunnel-agent-start', [['prev', reason.takeLastStop(marker)], ['caller', 'launchd']]);
   const fd = logged ? null : openLog();
   let selfStop = false;
-  // k252: http2, not QUIC: on networks that block UDP (the mini) QUIC made the tunnel drop and re-register every few
-  // minutes; http2 held. LIMITS-free (a transport choice, not a cap).
-  supervise(cloudflared, ['tunnel', '--no-autoupdate', '--protocol', 'http2', 'run'], env, fd === null ? 'inherit' : ['ignore', fd, fd],
-    (sig) => { if (!selfStop) stop('signal', [['sig', sig], ['caller', 'external']]); },
-    (code, sig) => { if (!selfStop) log('tunnel-agent-exit', [['code', code === null ? '-' : code], ['sig', sig || '-']]); });
-  // k37: a timed-out or failed read is unknown and never stops the tunnel; only OWNER_MISS_LIMIT consecutive
-  // positive foreign reads do (lib/tunnel-owner.js). Every miss and unknown read writes a core.log line with the count.
-  const ownerTick = require('./lib/tunnel-owner').ownerCheck({
-    check: () => portCheck(port),
-    log,
-    stop: (why, misses) => {
-      console.error(`hyprmux-runtime: port ${port} no longer served by this HyprMux (${why}, ${misses} checks); stopping the tunnel`);
-      selfStop = true;
-      stop('port_not_ours', [['detail', why], ['count', misses], ['caller', 'owner_check']]);
-      process.kill(process.pid, 'SIGTERM');   // supervise() forwards it to cloudflared, then exits
-    },
+  // NY-HLTH: cloudflared's metrics listener on a loopback port picked here and written to <state>/tunnel-metrics.json
+  // ({ port, pid }, 0600), so the health check reads ha_connections (the local signal, tools:cmux) instead of curling
+  // the public host from this Mac. No free port: cloudflared picks its own and the check falls back to healthz.
+  const metricsFile = path.join(STATE_DIR, 'tunnel-metrics.json');
+  try { fs.unlinkSync(metricsFile); } catch (_) {}
+  freeLoopbackPort().then((metricsPort) => {
+    const metricsArgs = metricsPort ? ['--metrics', `127.0.0.1:${metricsPort}`] : [];
+    // k252: http2, not QUIC: on networks that block UDP (the mini) QUIC made the tunnel drop and re-register every few
+    // minutes; http2 held. LIMITS-free (a transport choice, not a cap).
+    supervise(cloudflared, ['tunnel', '--no-autoupdate', '--protocol', 'http2', ...metricsArgs, 'run'], env, fd === null ? 'inherit' : ['ignore', fd, fd],
+      (sig) => { if (!selfStop) stop('signal', [['sig', sig], ['caller', 'external']]); },
+      (code, sig) => { if (!selfStop) log('tunnel-agent-exit', [['code', code === null ? '-' : code], ['sig', sig || '-']]); });
+    if (metricsPort) writePrivateJson(metricsFile, { port: metricsPort, pid: process.pid });
+    // k37: a timed-out or failed read is unknown and never stops the tunnel; only OWNER_MISS_LIMIT consecutive
+    // positive foreign reads do (lib/tunnel-owner.js). Every miss and unknown read writes a core.log line with the count.
+    const ownerTick = require('./lib/tunnel-owner').ownerCheck({
+      check: () => portCheck(port),
+      log,
+      stop: (why, misses) => {
+        console.error(`hyprmux-runtime: port ${port} no longer served by this HyprMux (${why}, ${misses} checks); stopping the tunnel`);
+        selfStop = true;
+        stop('port_not_ours', [['detail', why], ['count', misses], ['caller', 'owner_check']]);
+        process.kill(process.pid, 'SIGTERM');   // supervise() forwards it to cloudflared, then exits
+      },
+    });
+    setInterval(ownerTick, TUNNEL_OWNER_CHECK_MS).unref();
   });
-  setInterval(ownerTick, TUNNEL_OWNER_CHECK_MS).unref();
 } else if (!logged) {
   const fd = openLog();
   supervise(process.execPath, [mode], Object.assign({}, process.env, { HYPRMUX_LOGGED: '1' }), ['ignore', fd, fd]);

@@ -52,6 +52,7 @@ const LIMITS = Object.freeze({
     cmuxProbeTimeoutMs: 5000,     // `cmux ping` slower than this = cmux not reachable
     relayTimeoutMs: 10000,        // server.js GET /api/health waits this long for the daemon's /cmux/health
     tunnelTimeoutMs: 5000,        // p57 H4: GET https://<tunnel host>/healthz slower than this = Remote access not reachable
+    tunnelMetricsTimeoutMs: 2000, // NY-HLTH: cloudflared's loopback /metrics slower than this = unknown (healthz decides)
     tunnelFixCooldownMs: 600000,  // p57 H4: health fix('tunnel') restarts the Bridge's tunnel agent at most once per this window
     fixTimeoutMs: 20000,          // p57 H2: server.js POST /api/health/fix waits this long (install + a fresh check pass)
     reconcileCooldownMs: 600000,  // p57 H8: health single-copy runs the core's --reconcile at most once per this window

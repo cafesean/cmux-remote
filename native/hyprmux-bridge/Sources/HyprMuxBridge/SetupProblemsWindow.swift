@@ -63,9 +63,10 @@ extension MenuController {
         }
       }
     case "steps":
+      // NY-HLTH: numbered steps (lib/health.js STEPS), never the line's own reason again.
       let a = NSAlert()
-      a.messageText = SetupProblems.stepsTitle
-      a.informativeText = p.reason
+      a.messageText = SetupProblems.stepsAlertTitle
+      a.informativeText = SetupProblems.stepsText(p)
       a.runModal()
     default: break
     }

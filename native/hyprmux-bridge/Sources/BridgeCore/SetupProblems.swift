@@ -10,8 +10,10 @@ public struct HealthCheck: Decodable, Equatable, Sendable {
   public let fix: String?
   public let skipped: Bool?
   public let since: Double?
-  public init(id: String, state: String, reason: String, fix: String?, skipped: Bool? = false, since: Double? = nil) {
-    self.id = id; self.state = state; self.reason = reason; self.fix = fix; self.skipped = skipped; self.since = since
+  /// NY-HLTH: numbered actions for fix=steps (lib/health.js STEPS); nil from a Bridge before NY-HLTH.
+  public let steps: [String]?
+  public init(id: String, state: String, reason: String, fix: String?, skipped: Bool? = false, since: Double? = nil, steps: [String]? = nil) {
+    self.id = id; self.state = state; self.reason = reason; self.fix = fix; self.skipped = skipped; self.since = since; self.steps = steps
   }
 }
 
@@ -29,6 +31,8 @@ public enum SetupProblems {
   public static let copyTitle = "Copy Diagnostics"
   public static let installTitle = "Install"
   public static let stepsTitle = "Show Steps"
+  /// NY-HLTH: the Show Steps alert title; the alert body is the numbered steps, never the line again.
+  public static let stepsAlertTitle = "How to Fix This"
 
   /// A problem = a check not ok; skipped checks carry state ok (H8) and never count.
   public static func problems(_ checks: [HealthCheck]) -> [HealthCheck] {
@@ -64,6 +68,50 @@ public enum SetupProblems {
     case "push": return "Phone alerts are not set up"
     default: return c.reason
     }
+  }
+
+  /// NY-HLTH (2026-12-23: Show Steps repeated the line): the steps the Bridge sent, else the same text for the
+  /// known ids (lib/health.js STEPS, app components/MachineHealthLines.tsx STEPS_FALLBACK), never the reason line.
+  public static let stepsFallback: [String: [String]] = [
+    "tunnel": [
+      "Check that this Mac is connected to the internet.",
+      "Open the HyprMux Bridge menu and check that Allow Remote Access is ticked.",
+      "Choose Connect a Device… in the Bridge menu: it sets up remote access again.",
+      "Still not reachable: hold Option, open the Bridge menu and choose Restart.",
+      "Do not sign out of the Bridge: signing out removes remote access for this Mac.",
+    ],
+    "cmux-version": [
+      "Open cmux.",
+      "Choose cmux > Check for Updates… and install the update.",
+      "Keep cmux open: this line clears on the next check.",
+    ],
+    "permissions": [
+      "Open the HyprMux Bridge menu and choose Allow Screen Recording… or Allow Accessibility….",
+      "In System Settings > Privacy & Security, turn on HyprMux Bridge.",
+      "If macOS asks, quit and reopen HyprMux Bridge.",
+    ],
+    "push": [
+      "Update HyprMux on your phone to the newest version.",
+      "Open HyprMux on the phone once and allow notifications when asked.",
+      "Still no alerts: choose Copy Diagnostics in the Bridge menu and send it to HyprMux support.",
+    ],
+    "single-copy": [
+      "Quit HyprMux Bridge.",
+      "Move HyprMux Bridge into the Applications folder and delete any other copy.",
+      "Open HyprMux Bridge from the Applications folder.",
+    ],
+  ]
+
+  /// The steps for a line, in order; empty when there are none (the line then shows no Show Steps button).
+  public static func steps(_ c: HealthCheck) -> [String] {
+    if let s = c.steps?.filter({ !$0.isEmpty }), !s.isEmpty { return s }
+    if let s = stepsFallback[c.id] { return s }
+    return c.reason != lineText(c) && !c.reason.isEmpty ? [c.reason] : []
+  }
+
+  /// "1. …\n2. …" for the Show Steps alert.
+  public static func stepsText(_ c: HealthCheck) -> String {
+    steps(c).enumerated().map { "\($0.offset + 1). \($0.element)" }.joined(separator: "\n")
   }
 
   /// Versions + the health list. No tokens, paths, hostnames or names: every reason goes through redact(_:).
