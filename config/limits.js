@@ -203,6 +203,40 @@ const LIMITS = Object.freeze({
   heldRequests: Object.freeze({
     maxMs: 120000,
   }),
+  // p58 U5 (specs §§ 13.4, 13.18-I): sealed-transit challenges. lib/unlock.js issues them on the Bridge clock and
+  // relays the iPad's envelope opaque; the Swift helper opens it. Guard names: UNLOCK_ENVELOPE_EXPIRY_MS etc.
+  unlock: Object.freeze({
+    envelopeExpiryMs: 15000,      // challenge life on the Bridge clock; the client stamps nothing
+    challengeMax: 16,             // pending challenges; a full store refuses new ones (never evicts)
+    nonceBytes: 16,               // raw nonce length (sent base64)
+    envelopeMaxB64: 700,          // envelope <= 512 bytes raw; anything longer refused before any use
+    messageMaxBytes: 2048,        // whole unlock message; larger refused before parse
+    // p58 U6 (specs §§ 13.9a, 13.18-B/F/G): unlock run. Attempts are server-owned, one counter per Mac, persisted.
+    rateWindowMs: 300000,         // sliding window for credential submissions per Mac
+    rateMax: 3,                   // submissions per window; the 4th is refused with retryAfterMs
+    lockoutBackoffMs: 300000,     // Bridge cap after `restricted` (not a claim about the Mac's own policy)
+    rejectStrikes: 2,             // confirmed `rejected` for one credential version that remove it
+    helperResultMs: 30000,        // the helper must answer an unlock_open by then, else `unknown`
+    keyGapMs: 20,                 // pause between posted key events (InputLimits 20 ms)
+    settleMs: 1000,               // after the last char, before Return (U1: Return raced typing once)
+    resultWaitMs: 4000,           // poll IOConsoleLocked after Return
+    reconcileMs: 2000,            // one bounded re-read when still locked
+    passwordMinChars: 6,          // N = 1 per-key target check; 6 keeps the whole password from ever leaking
+    passwordMaxChars: 64,
+    supportedMacOS: [15, 26],     // macOS majors with a PASSING U1 row (26.6.2 route b; 15.7.7 U1-ext del40 5/5, <= 1 char); 14 not yet
+    watchMs: 500,                 // credential/control/switch re-check while the helper works (cancel on loss)
+    // p58 U6c helper seams (Swift UnlockTiming defaults; parity in test/p58-u6-unlock-ascii.test.js).
+    clearDeletes: 40,             // delete presses that empty the lock field (before typing; on abort after typing, target still ok); never Return
+    wakeMs: 1500,                 // `caffeinate -u` user-activity assertion length; the wake waits at most this long
+    rewakeMax: 4,                 // p58-u6f: wakes (wake + field prep + field-ready check) before field_not_ready; U1-ext 26.6.2: first wake/keys can drop secure input, a later wake gets it back
+    // p58 U6d setup_verify (specs §§ 13.7a, 13.18-D): a verified setup waits in memory for setup_commit.
+    commitWaitMs: 30000,          // no commit by then = nothing enrolled (unlock.commitWaitMs, § 13.7a)
+    setupMax: 32,                 // verified setups held at once (oldest dropped)
+    consoleUserReadMs: 2000,      // setup: scutil read of State:/Users/ConsoleUser (the setup account) gives up after this
+    // p58-U6g: unlock key lifecycle. The Bridge runs `hm-screen-stream --unlock-key <pubPath>` once at its start.
+    keyEnsureMs: 10000,           // that one-shot (Keychain read/create + public file write) is killed after this
+    publicKeyBytes: 32,           // X25519 public key length; a public record that does not decode to this is not offered
+  }),
   // Send trace (lib/send-trace.js): one bridge.log `send:` line per /cmux/send. Rows in LIMITS.md.
   sendTrace: Object.freeze({
     checkDelayMs: 400,            // after the first Enter, wait this long before reading the prompt line

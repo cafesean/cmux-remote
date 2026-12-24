@@ -1,0 +1,32 @@
+{
+  "by" : "app RSUnlockSeal (CryptoKit HPKE base, X25519\/HKDF-SHA256\/ChaChaPoly)",
+  "cases" : [
+    {
+      "challengeId" : "ch-example-1",
+      "credentialVersion" : 1,
+      "deviceId" : "example-ipad-1",
+      "envelope" : "SRObKExmvAg+\/jMgF1jhb\/DPq\/f5GiCURzH09VkjvG8rPdfJaWjabvqW06BDGatwMjb6SBKS+tUiZQ2+6P8=",
+      "infoHex" : "01000d6578616d706c652d6d61632d31000e6578616d706c652d697061642d310006756e6c6f636b000131001035393331353937396335323236626465000c63682d6578616d706c652d310010000102030405060708090a0b0c0d0e0f",
+      "keyId" : "59315979c5226bde",
+      "machineId" : "example-mac-1",
+      "nonceHex" : "000102030405060708090a0b0c0d0e0f",
+      "op" : "unlock",
+      "plaintext" : "example-pass-1"
+    },
+    {
+      "challengeId" : "ch-example-2",
+      "credentialVersion" : 3,
+      "deviceId" : "example-ipad-2",
+      "envelope" : "RsnLBg9qoufLyi+WEudJThHS3950sDHSc5F4H2TuSkeSPM\/w24h6Tp8axf9Ql\/vIGDw8gUePGREGxd8cATjG",
+      "infoHex" : "01000d6578616d706c652d6d61632d32000e6578616d706c652d697061642d32000c73657475705f766572696679000133001035393331353937396335323236626465000c63682d6578616d706c652d320010101112131415161718191a1b1c1d1e1f",
+      "keyId" : "59315979c5226bde",
+      "machineId" : "example-mac-2",
+      "nonceHex" : "101112131415161718191a1b1c1d1e1f",
+      "op" : "setup_verify",
+      "plaintext" : "Example Pass 2!"
+    }
+  ],
+  "note" : "Example values only. Recipient private key = SHA-256(utf8(recipientSeed)), built at runtime in tests.",
+  "recipientSeed" : "hyprmux-p58-u5-example-recipient-v1",
+  "v" : 1
+}

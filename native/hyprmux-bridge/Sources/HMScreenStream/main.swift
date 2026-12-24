@@ -11,6 +11,10 @@
 // --preflight: p56 S4f grant read for the runtime (its child, so the same TCC identity). Prints one JSON line
 //   {"accessibility":bool,"screenRecording":bool} from CGPreflightScreenCaptureAccess / AXIsProcessTrusted and
 //   exits. Never captures, never asks SCShareableContent, never prompts: no "bypass the private window picker".
+// --unlock-key <abs path>: p58-U6g, run by the Bridge at start. Load (or, on a definite Keychain not-found only,
+//   create) the X25519 unlock key and write its public record at the path Node passes. One JSON line, see the branch.
+// --unlock-key-remove <abs path>: p58 U7, the Bridge uninstall step. Delete the unlock keypair from the login Keychain
+//   (no UI) and the public record at that path. One JSON line {"keychain","outcome","publicRecord"}.
 // --request: p56 S4g Screen Recording ask from the capturing process (the menu app / setup checklist runs it as its
 //   child, so TCC charges the HyprMux Bridge bundle). When not yet granted: SCShareableContent.current (registers the
 //   app in System Settings › Screen Recording and prompts; ScreenCaptureKit, so no legacy-API "bypass the private
@@ -18,10 +22,13 @@
 //   JSON line {"before":bool,"screenRecording":bool,"shareableContent":"ok|error:..|skipped","requested":bool}.
 import AppKit
 import ApplicationServices
+import BridgeCore
 import Carbon
+import CryptoKit
 import CoreMedia
 import CoreVideo
 import Foundation
+import notify
 import ScreenCaptureKit
 import ScreenStreamCore
 import VirtualDisplayLive
@@ -444,6 +451,159 @@ final class InputPoster {
   }
 }
 
+// MARK: p58 U6c unlock run (live seams for ScreenStreamCore.UnlockRunner; specs §§ 13.2, 13.6, 13.18-B/E/G)
+// Nothing here logs a line, a field, a key code or the password. The password exists only as [UInt8] (zeroed by the
+// runner) plus the one transient String inside ODUnlockVerifier (§ 13.18-E).
+
+func currentInputSourceId() -> String? {
+  guard let s = TISCopyCurrentKeyboardLayoutInputSource()?.takeRetainedValue(),
+        let p = TISGetInputSourceProperty(s, kTISPropertyInputSourceID) else { return nil }
+  return Unmanaged<CFString>.fromOpaque(p).takeUnretainedValue() as String
+}
+func liveSession() -> [String: Any]? { CGSessionCopyCurrentDictionary() as? [String: Any] }
+/// Ruling 6: IORegistry root `IOConsoleUsers` (carries kCGSSessionSecureInputPID while any app holds secure input).
+func liveConsoleUsers() -> [[String: Any]]? {
+  let root = IORegistryGetRootEntry(kIOMainPortDefault)
+  defer { IOObjectRelease(root) }
+  guard let v = IORegistryEntryCreateCFProperty(root, "IOConsoleUsers" as CFString, kCFAllocatorDefault, 0)?.takeRetainedValue() else { return nil }
+  return v as? [[String: Any]]
+}
+
+/// RD-LOCKWAKE: loginwindow's lock UI up? The notify(3) state com.apple.sessionagent.screenLockUIIsShowing (1 shown,
+/// 0 closed), the same key lib/mac-screen.js JXA_LOCK_UI_FN reads. nil = unreadable.
+func liveLockUiShowing() -> Bool? {
+  var token: Int32 = 0
+  guard notify_register_check("com.apple.sessionagent.screenLockUIIsShowing", &token) == UInt32(NOTIFY_STATUS_OK) else { return nil }
+  defer { notify_cancel(token) }
+  var state: UInt64 = 0
+  guard notify_get_state(token, &state) == UInt32(NOTIFY_STATUS_OK) else { return nil }
+  return state != 0
+}
+
+/// `layout` = the enrolled input source id from the unlock_open frame (§ 13.2: live source must equal it).
+/// `lockUiLive` = the frame's RD-LOCKWAKE flag (the Bridge's lockWake saw the lock-UI key live).
+struct LiveUnlockTarget: UnlockTarget {
+  let layout: String?
+  var lockUiLive = false
+  func ready(user: String) -> Bool {
+    UnlockTargetCheck.ready(session: liveSession(), user: user, displayAsleep: CGDisplayIsAsleep(CGMainDisplayID()) != 0,
+                            inputSource: currentInputSourceId(), layout: layout)
+  }
+  func locked() -> Bool? { UnlockTargetCheck.locked(session: liveSession()) }
+  func fieldReady() -> Bool {
+    UnlockTargetCheck.fieldReady(secureInput: UnlockTargetCheck.secureInputOn(consoleUsers: liveConsoleUsers()), locked: locked(),
+                                 lockUi: lockUiLive ? liveLockUiShowing() : nil, lockUiLive: lockUiLive)
+  }
+  func consoleUser() -> String? { UnlockTargetCheck.consoleUser(consoleUsers: liveConsoleUsers()) }
+}
+
+/// One key = down, InputLimits.clickPauseMs, up (the Remote Desktop pause rule). Dry mode posts and logs nothing.
+final class LiveUnlockPoster: UnlockKeyPoster {
+  let timing: UnlockTiming, dry: Bool
+  init(timing: UnlockTiming, dry: Bool) { self.timing = timing; self.dry = dry }
+  private func pause() { usleep(UInt32(InputLimits.clickPauseMs) * 1000) }
+  func wake() -> Bool {
+    if dry { return true }
+    // `caffeinate -u` declares user activity (wakes the display); -t bounds it to wakeMs rounded up to whole seconds.
+    let p = Process()
+    p.executableURL = URL(fileURLWithPath: "/usr/bin/caffeinate")
+    p.arguments = ["-u", "-t", String((timing.wakeMs + 999) / 1000)]
+    p.standardOutput = FileHandle.nullDevice; p.standardError = FileHandle.nullDevice
+    guard (try? p.run()) != nil else { return false }
+    var waited = 0
+    while waited <= timing.wakeMs {
+      if CGDisplayIsAsleep(CGMainDisplayID()) == 0 { return true }
+      usleep(UInt32(timing.pollMs) * 1000); waited += timing.pollMs
+    }
+    return false
+  }
+  func key(_ code: UInt16, shift: Bool) {
+    if dry { return }
+    let f = shift ? KeyTable.shiftFlag : 0
+    _ = postStep(.key(code: code, down: true, flags: f), dry: false)
+    pause()
+    _ = postStep(.key(code: code, down: false, flags: f), dry: false)
+  }
+  /// Field preparation and abort clear: delete x clearDeletes, never Return.
+  func clearField() {
+    for del in UnlockRunner.clearKeys(timing) { key(del, shift: false); pause() }
+  }
+  func releaseModifiers() {
+    if dry { return }
+    for code in KeyTable.modifierKeycodes.sorted() { _ = postStep(.key(code: code, down: false, flags: 0), dry: false) }
+  }
+}
+
+/// One in-flight unlock op. `open` runs on its own queue (typing blocks it); `cancel` is answered from the stdin
+/// thread so it reaches a running burst at the next window.
+final class UnlockService {
+  let q = DispatchQueue(label: "unlock")
+  let ledger = UnlockNonceLedger()
+  let dry: Bool
+  var emit: ([String: Any]) -> Void = { _ in }
+  private let lock = NSLock()
+  private var running: (opId: String, runner: UnlockRunner?)?
+  init(dry: Bool) { self.dry = dry }
+
+  /// true = the line was an unlock line (handled here, never passed to ControlOp).
+  func handle(_ line: String) -> Bool {
+    guard let kind = UnlockWire.classify(line) else { return false }
+    switch kind {
+    case let .cancel(opId): cancel(opId)
+    case let .malformed(opId): emit(UnlockWire.result(opId: opId, fail("bad_request")))
+    case .open:
+      guard let it = UnlockWire.parseOpen(line) else { emit(UnlockWire.result(opId: nil, fail("bad_request"))); return true }
+      open(it)
+    }
+    return true
+  }
+
+  private func fail(_ r: String) -> UnlockOutcome { .refused(r) }
+
+  private func cancel(_ opId: String) {
+    lock.lock(); let r = running; lock.unlock()
+    guard let r, r.opId == opId else { return }
+    _ = r.runner?.cancel()   // "too_late" after Return: the result still arrives from the run
+  }
+
+  private func open(_ it: UnlockItem) {
+    lock.lock()
+    if running != nil { lock.unlock(); emit(UnlockWire.result(opId: it.opId, fail("busy"))); return }
+    let timing = UnlockTiming()
+    let runner = UnlockRunner(verifier: ODUnlockVerifier(), target: LiveUnlockTarget(layout: it.layout, lockUiLive: it.lockUiLive),
+                              poster: LiveUnlockPoster(timing: timing, dry: dry), timing: timing)
+    running = (it.opId, runner)
+    lock.unlock()
+    q.async { [self] in
+      let out = run(it, runner)
+      lock.lock(); running = nil; lock.unlock()
+      emit(UnlockWire.result(opId: it.opId, out))
+    }
+  }
+
+  private func run(_ it: UnlockItem, _ runner: UnlockRunner) -> UnlockOutcome {
+    if it.unlockOp == "unlock", !dry, !AXIsProcessTrusted() { return fail("route_permission_missing") }
+    let key: Curve25519.KeyAgreement.PrivateKey
+    do {
+      // No keypair = the key the iPad sealed to is gone (F28); unreadable Keychain = transient (F29).
+      guard let k = try UnlockKeyStore(store: LoginKeychain()).load() else { return fail("key_changed") }
+      key = k
+    } catch { return fail("helper_unavailable") }
+    let nowMs = Date().timeIntervalSince1970 * 1000
+    switch UnlockOpen.open(envelopeB64: it.envelope, context: it.context, expectedKeyId: it.context.keyId, privateKey: key,
+                           ledger: ledger, expiresAtMs: it.expiresAtMs, nowMs: nowMs) {
+    case let .failure(e): return fail(UnlockWire.code(e))
+    case var .success(bytes):
+      defer { UnlockRunner.zero(&bytes) }
+      if it.unlockOp == "setup_verify" {
+        return UnlockRunner.verifyOnly(verifier: ODUnlockVerifier(), user: it.accountId,
+                                       inputSource: currentInputSourceId(), password: &bytes)
+      }
+      return runner.run(user: it.accountId, password: &bytes)
+    }
+  }
+}
+
 // MARK: helper mode (long-lived)
 //
 // stdin: JSON lines, ops exactly start|rate|grant|keyframe|time|input|release|stop.
@@ -518,11 +678,14 @@ final class Streamer: NSObject, SCStreamOutput, SCStreamDelegate {
   var droppedNoGrant = 0
   var encoder: LiveEncoder?
   var stream: SCStream?
+  /// HMX-216 RD-LOCKVIDEO: capture_stopped already reported for this gen's capture (one meta per stop, not per frame).
+  var captureDownSent = false
   var timer: DispatchSourceTimer?
   var lastHeartbeat: UInt64 = 0
   let synthetic: Bool
   var synthIndex = 0
   let input: InputPoster
+  let unlock: UnlockService
   var postedInput: UInt32 = 0
   // k220-P1 cursor (p43 §4.4): position up to 60 Hz, shape when it changes. No shape API -> SCStream draws the cursor.
   let cursorShapeAPI: Bool
@@ -540,11 +703,13 @@ final class Streamer: NSObject, SCStreamOutput, SCStreamDelegate {
   init(synthetic: Bool, dryInput: Bool) {
     self.synthetic = synthetic
     input = InputPoster(dry: dryInput)
+    unlock = UnlockService(dry: dryInput)
     cursorShapeAPI = NSCursor.currentSystem != nil
     super.init()
     startCursorTimer()
     input.display = { [weak self] in self?.q.sync { self?.geometry } ?? nil }
     input.emit = { [weak self] o in self?.q.async { self?.meta(o) } }
+    unlock.emit = { [weak self] o in self?.q.async { self?.meta(o) } }
     input.onPosted = { [weak self] s in self?.q.async { self?.postedInput = s } }
     input.startWatchdog()
   }
@@ -557,6 +722,8 @@ final class Streamer: NSObject, SCStreamOutput, SCStreamDelegate {
   }
 
   func handle(_ line: String) {
+    // p58 U6c: unlock lines are their own parse, handled before ControlOp (never InputItem, never the input engine).
+    if unlock.handle(line) { return }
     guard let c = ControlOp.parse(line) else { log("ignored line"); return }
     q.async { [self] in
       switch c.op {
@@ -618,6 +785,7 @@ final class Streamer: NSObject, SCStreamOutput, SCStreamDelegate {
 
   func start(_ c: ControlOp) {
     stopCapture()
+    captureDownSent = false
     newGen(c.uint("gen") ?? gen &+ 1)
     kbps = c.int("kbps") ?? kbps; fps = c.int("fps") ?? fps
     // RD2-b: a fit request makes (or keeps) the virtual display and captures it; none ends a running fit.
@@ -734,11 +902,24 @@ final class Streamer: NSObject, SCStreamOutput, SCStreamDelegate {
           let atts = CMSampleBufferGetSampleAttachmentsArray(sb, createIfNecessary: false) as? [[SCStreamFrameInfo: Any]],
           let a = atts.first, let raw = a[.status] as? Int, let status = SCFrameStatus(rawValue: raw) else { return }
     let dirty = (a[.dirtyRects] as? [NSDictionary])?.count ?? 0
+    // HMX-216 RD-LOCKVIDEO: a locked Mac's display sleep makes ScreenCaptureKit stop the stream, seen here as a
+    // `.stopped` frame status (didStopWithError may not follow). Report it once, like didStopWithError, so the Bridge
+    // opens a new gen, whose start runs capture again.
+    if status == .stopped, stream === self.stream { captureDown(source: "status") }
     guard status == .complete, let pb = CMSampleBufferGetImageBuffer(sb) else { _ = revs.observe(complete: false, dirtyRects: dirty); return }
     frame(pb, complete: true, dirty: dirty)
   }
   func stream(_ stream: SCStream, didStopWithError error: Error) {
-    q.async { self.meta(["kind": "error", "code": "capture_stopped", "gen": self.gen, "detail": "\(error)"]) }
+    q.async { if stream === self.stream { self.captureDown(source: "error", detail: "\(error)") } }
+  }
+  /// On q. One capture_stopped meta + one `rd2-capture` stderr proof line (bridge.log) per stopped capture.
+  func captureDown(source: String, detail: String? = nil) {
+    guard !captureDownSent else { return }
+    captureDownSent = true
+    log("rd2-capture stopped gen=\(gen) source=\(source)")
+    var m: [String: Any] = ["kind": "error", "code": "capture_stopped", "gen": gen, "source": source]
+    if let detail { m["detail"] = String(detail.prefix(200)) }
+    meta(m)
   }
 
   func frame(_ pb: CVPixelBuffer, complete: Bool, dirty: Int) {
@@ -887,6 +1068,33 @@ if args.contains("--request") {
                                helperAlive: { pid in kill(pid, 0) == 0 || errno == EPERM }, log: { log($0) })
   print("{\"outcome\":\"\(outcome)\"}")
   exit(outcome == .wait ? 3 : outcome == .restoreFailed ? 4 : 0)
+} else if let i = args.firstIndex(of: "--unlock-key") {
+  // p58-U6g R1: the Bridge runs this once at its start, before any unlock_begin. Load the unlock key from the login
+  // Keychain (no UI), create it only on a definite not-found, write the public record at the absolute path Node passes
+  // (R2: Node owns the path). One JSON line; exit 0 = ready, 5 = Keychain answer unknown (nothing created), 4 = failed.
+  let next = args.index(after: i)
+  guard next < args.endIndex, args[next].hasPrefix("/") else { print("{\"outcome\":\"bad_args\"}"); exit(2) }
+  do {
+    let made = try UnlockKeyStore(store: LoginKeychain()).ensurePublicReporting(path: args[next])
+    let how = made.created ? "created" : "loaded"   // the log says which, so a VM proof tells a fresh key from a kept one
+    log("unlock-key: \(how)")
+    print("{\"key\":\"\(how)\",\"keyId\":\"\(made.keyId)\",\"outcome\":\"ready\"}")
+    exit(0)
+  } catch is KeychainUnknown {
+    print("{\"outcome\":\"unknown\"}"); exit(5)
+  } catch {
+    // p58 U8: the error TYPE only, never its interpolated value (a Keychain/CryptoKit error may carry key bytes).
+    log("unlock-key: failed \(type(of: error))"); print("{\"outcome\":\"failed\"}"); exit(4)
+  }
+} else if let i = args.firstIndex(of: "--unlock-key-remove") {
+  // p58 U7 Bridge uninstall step: delete the unlock keypair (login Keychain, no UI; run as the helper, the item's
+  // creator) and the public record at the absolute path given. One JSON line; exit 0 = both removed, 4 = a part failed.
+  let next = args.index(after: i)
+  guard next < args.endIndex, args[next].hasPrefix("/") else { print("{\"outcome\":\"bad_args\"}"); exit(2) }
+  let removal = UnlockKeyStore(store: LoginKeychain()).removeAll(pubPath: args[next])
+  log("unlock-key: remove keychain=\(removal.keychain.rawValue) publicRecord=\(removal.publicRecord.rawValue)")
+  print(removal.json)
+  exit(removal.ok ? 0 : 4)
 } else if args.contains("--probe") {
   _ = NSApplication.shared // NSScreen + NSCursor need an app object; no Dock icon (no activation policy change)
   let result = await runProbe()

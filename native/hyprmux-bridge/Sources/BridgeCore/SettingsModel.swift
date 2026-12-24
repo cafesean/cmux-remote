@@ -7,6 +7,8 @@ public enum SettingsFolder: Equatable, Sendable { case upload, tasks }
 
 public enum SettingsAction: Equatable, Sendable {
   case toggleRemoteAccess, checkUpdate, toggleAutoInstall, toggleOpenCmuxAtLogin
+  /// p58 U6: the same switch as the menu's "Allow Unlock from iPad".
+  case toggleUnlockFromIPad
   case change(SettingsFolder), showInFinder(SettingsFolder), clear(SettingsFolder)
 }
 
@@ -41,10 +43,14 @@ public struct SettingsInput: Equatable, Sendable {
   public var autoInstallOn: Bool
   /// p56 D3a: "Open cmux at login" (default ON).
   public var openCmuxAtLoginOn: Bool
+  /// p58 U6: the Mac unlock switch; nil = not read (no row).
+  public var unlockSwitch: UnlockSwitchState?
+  public var unlockDetail: String?
 
   public init(remoteAccessOn: Bool, version: String, home: String, uploadDir: String, uploadDirIsDefault: Bool,
               tasksDir: String? = nil, updateLine: String? = nil, updating: Bool = false, autoInstallOn: Bool = true,
-              openCmuxAtLoginOn: Bool = true) {
+              openCmuxAtLoginOn: Bool = true, unlockSwitch: UnlockSwitchState? = nil, unlockDetail: String? = nil) {
+    self.unlockSwitch = unlockSwitch; self.unlockDetail = unlockDetail
     self.autoInstallOn = autoInstallOn
     self.openCmuxAtLoginOn = openCmuxAtLoginOn
     self.remoteAccessOn = remoteAccessOn; self.version = version; self.home = home; self.uploadDir = uploadDir
@@ -64,6 +70,16 @@ public struct SettingsView: Equatable, Sendable {
   public let versionLine: String
   public let updateLine: String?
   public let folders: [SettingsFolderRow]
+  /// p58 U6: checkbox "Allow Unlock from iPad" plus its state as text ("Allow Unlock from iPad: On" + detail); nil = no row.
+  public let unlock: SettingsUnlockRow?
+}
+
+public struct SettingsUnlockRow: Equatable, Sendable {
+  public let title: String
+  public let on: Bool
+  /// The state as text, same words as the menu item ("On" / "Off" / "Not Set Up"), plus the detail line.
+  public let stateLine: String
+  public let action: SettingsAction
 }
 
 public enum SettingsModel {
@@ -100,6 +116,11 @@ public enum SettingsModel {
                         checkUpdates: SettingsButton(title: MenuModel.checkUpdatesTitle, action: .checkUpdate, enabled: !i.updating),
                         autoInstallTitle: autoInstallTitle, autoInstallOn: i.autoInstallOn,
                         openCmuxAtLoginTitle: CmuxLoginOpen.toggleTitle, openCmuxAtLoginOn: i.openCmuxAtLoginOn,
-                        versionLine: "HyprMux Bridge \(i.version)", updateLine: i.updateLine, folders: [upload, tasks])
+                        versionLine: "HyprMux Bridge \(i.version)", updateLine: i.updateLine, folders: [upload, tasks],
+                        unlock: i.unlockSwitch.map { u in
+                          SettingsUnlockRow(title: UnlockSwitch.title, on: u == .on,
+                                            stateLine: UnlockSwitch.stateWord(u) + (i.unlockDetail.map { ". " + $0 } ?? ""),
+                                            action: .toggleUnlockFromIPad)
+                        })
   }
 }

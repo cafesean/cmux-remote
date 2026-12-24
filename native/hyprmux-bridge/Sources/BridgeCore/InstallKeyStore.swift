@@ -60,15 +60,31 @@ public final class LoginKeychain: KeychainStore {
     var out: CFTypeRef?
     let st = SecItemCopyMatching(q as CFDictionary, &out)
     if st == errSecItemNotFound { return nil }
-    if Self.unknownStatuses.contains(st) { throw KeychainUnknown(status: st) }
-    guard st == errSecSuccess else { throw BridgeError.io("keychain read \(st)") }
+    try Self.check(st, "read")
     return out as? Data
+  }
+
+  /// One status rule for read, write and delete: a status that means "UI needed / refused" is KeychainUnknown (the
+  /// caller never mints over it), any other failure is an io error.
+  static func check(_ st: OSStatus, _ op: String) throws {
+    if st == errSecSuccess { return }
+    if unknownStatuses.contains(st) { throw KeychainUnknown(status: st) }
+    throw BridgeError.io("keychain \(op) \(st)")
   }
 
   /// RD2-h: never show UI on a read. A headless agent (core, `--reconcile`) blocked forever on a SecurityAgent
   /// prompt when the item was made by another signing identity; with UI off the read fails at once instead.
   static let unknownStatuses: Set<OSStatus> = [errSecInteractionNotAllowed, errSecAuthFailed, errSecUserCanceled]
+
+  /// p58-U6h: the two query keys below are not enough. SecItem.h says of kSecUseNoAuthenticationUI (the key
+  /// kSecUseAuthenticationUI replaced): "on macOS, this attribute only applies to items stored in the Data Protection
+  /// keychain. Legacy keychain items will still activate UI if needed." Our items are in the legacy login keychain, so
+  /// the ACL prompt "<helper> wants to use ... com.hyprmux.bridge" (item made by another build) still showed on the VM
+  /// and the `--unlock-key` pass hung to its timeout. The legacy keychain's own switch,
+  /// SecKeychainSetUserInteractionAllowed(false), turns that prompt off for the whole process: the call then fails at
+  /// once (errSecAuthFailed / errSecInteractionNotAllowed, both unknown). Every LoginKeychain call runs it first.
   static func noUI(_ q: inout [String: Any]) {
+    _ = legacyUIOff
     q[kSecUseAuthenticationUI as String] = kSecUseAuthenticationUIFail
     #if canImport(LocalAuthentication)
     let ctx = LAContext()
@@ -77,8 +93,13 @@ public final class LoginKeychain: KeychainStore {
     #endif
   }
 
+  /// Process-wide, set once (Bridge processes never want Keychain UI). Deprecated API, still the only switch the legacy
+  /// keychain honours. Its status is kept for the test that proves it ran.
+  static let legacyUIOff: OSStatus = SecKeychainSetUserInteractionAllowed(false)
+
   public func write(service: String, account: String, data: Data) throws {
-    let q = base(service, account)
+    var q = base(service, account)
+    Self.noUI(&q)
     let attrs: [String: Any] = [kSecValueData as String: data,
                                 kSecAttrAccessible as String: kSecAttrAccessibleAfterFirstUnlockThisDeviceOnly]
     var st = SecItemUpdate(q as CFDictionary, attrs as CFDictionary)
@@ -87,12 +108,15 @@ public final class LoginKeychain: KeychainStore {
       add.merge(attrs) { $1 }
       st = SecItemAdd(add as CFDictionary, nil)
     }
-    guard st == errSecSuccess else { throw BridgeError.io("keychain write \(st)") }
+    try Self.check(st, "write")
   }
 
   public func delete(service: String, account: String) throws {
-    let st = SecItemDelete(base(service, account) as CFDictionary)
-    guard st == errSecSuccess || st == errSecItemNotFound else { throw BridgeError.io("keychain delete \(st)") }
+    var q = base(service, account)
+    Self.noUI(&q)
+    let st = SecItemDelete(q as CFDictionary)
+    if st == errSecItemNotFound { return }
+    try Self.check(st, "delete")
   }
 }
 #endif

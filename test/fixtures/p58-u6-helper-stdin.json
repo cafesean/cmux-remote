@@ -1,0 +1,11 @@
+{
+  "note": "p58 U6c: the literal stdin lines lib/screen-stream.js writes to hm-screen-stream for an unlock (U5 app-sealed fixture case `unlock`, example values only). test/p58-u6-unlock-ascii.test.js asserts the live relay writes `open` byte-for-byte; UnlockWireTests.swift parses these lines.",
+  "open": "{\"op\":\"unlock_open\",\"machineId\":\"example-mac-1\",\"deviceId\":\"example-ipad-1\",\"credentialVersion\":1,\"keyId\":\"59315979c5226bde\",\"challengeId\":\"AQEBAQEBAQEBAQEB\",\"nonce\":\"AgICAgICAgICAgICAgICAg==\",\"expiresAtMs\":1015000,\"envelope\":\"SRObKExmvAg+/jMgF1jhb/DPq/f5GiCURzH09VkjvG8rPdfJaWjabvqW06BDGatwMjb6SBKS+tUiZQ2+6P8=\",\"opId\":\"op-1\",\"accountId\":\"example-user\",\"layout\":\"com.apple.keylayout.US\",\"unlockOp\":\"unlock\"}",
+  "cancel": "{\"op\":\"unlock_cancel\",\"opId\":\"op-1\"}",
+  "malformed": [
+    "{\"op\":\"unlock_open\",\"opId\":\"op-9\",\"unlockOp\":\"unlock\",\"envelope\":42}",
+    "{\"op\":\"unlock_open\",\"opId\":\"op-9\",\"unlockOp\":\"format_disk\",\"machineId\":\"example-mac-1\",\"deviceId\":\"example-ipad-1\",\"credentialVersion\":1,\"keyId\":\"0123456789abcdef\",\"challengeId\":\"x\",\"nonce\":\"AA==\",\"expiresAtMs\":1,\"envelope\":\"AA==\",\"accountId\":\"example-user\"}",
+    "{\"op\":\"unlock_cancel\"}",
+    "not json example-secret-text"
+  ]
+}

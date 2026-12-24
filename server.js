@@ -86,7 +86,11 @@ const pairing = require('./lib/pairing').createPairing({ serverToken: SERVER_TOK
   confirm: String(process.env.PAIR_LOCAL || '').toLowerCase() === 'off' ? confirmDialog.disabledConfirm : confirmDialog.createConfirm(),
   localMachine: () => { const m = MACHINES.find((x) => x.socketPath || loopbackHttp(x.baseUrl)); return m ? m.id : null; },
   // D296: an opaque id of this Mac for /api/pair/hello (sha256 of the hostname; the hostname itself is not sent).
-  localMac: () => require('crypto').createHash('sha256').update('hyprmux-mac:' + require('os').hostname()).digest('hex').slice(0, 16) });
+  localMac: () => require('crypto').createHash('sha256').update('hyprmux-mac:' + require('os').hostname()).digest('hex').slice(0, 16),
+  // p58 U7 (§ 13.10): a revoked/unpaired device loses its unlock enrolment (every Mac) and its pending unlock state.
+  onRevoke: (id) => onDeviceRevokedUnlock(id),
+  // p58 U6: claim and /api/pair/me carry the unlock public key from the one public record (same as /screen/info keyId).
+  unlockKey: () => require('./lib/unlock-pairing').pairingRecord(unlockStateDirOf()) });
 const { parseUnixBaseUrl, unixFetch, streamRequest: nodeStreamTo } = require('./lib/unix-fetch');
 // f1b-L1/L2 (p57 RD1): the direct listener's cert (Bridge state dir, 0600) and its single-use tickets, minted over
 // the tunnel for a device key only. The direct path is the only path (no switch): it runs on every Bridge Mac with
@@ -1615,8 +1619,70 @@ const keyCapture = require('./lib/key-capture').createKeyCapture({ log: (m) => c
 // lib/screen-ws.js owns gates, the grant ledger and input epochs; the Bun front door can call screenWs.attach().
 const wsLib = require('./lib/ws');
 const fitLib = require('./lib/fit-watchdog');
+// p58 U6 unlock run (specs §§ 3, 13.3, 13.18-G/I). This server holds the device record, so it gates and accounts;
+// the machine's bridge relays the sealed envelope to its helper (POST /cmux/screen/unlock/open) and answers one
+// result. State (attempts, Mac switch, enrolments, public key record) lives in the Bridge support folder.
+// p58-U6g R2: same path rule as bridge.js UNLOCK_PUB_PATH (one home; the Bridge's helper writes it).
+function unlockStateDirOf() { return path.dirname(require('./lib/hm-home').statePath('unlock-key.pub.json', path.join(require('os').homedir(), '.config', 'cmux-remote', 'unlock-key.pub.json'))); }
+const unlockStateDir = unlockStateDirOf();
+// p58 U7: pairing (created above) calls this on revoke. Before the unlock run exists (TDZ) only the record goes.
+function onDeviceRevokedUnlock(id) {
+  try { return void unlockRun.forgetDevice(id, null); } catch (e) { if (!(e instanceof ReferenceError)) throw e; }
+  require('./lib/unlock-run').removeEnrolments(unlockStateDirOf(), { deviceId: id });
+}
+const unlockOps = new Map();   // opId -> machine (cancel goes to the bridge that holds the helper)
+const unlockLib = require('./lib/unlock');
+const unlockRunLib = require('./lib/unlock-run');
+const unlockRun = unlockRunLib.createUnlockRun({
+  stateDir: unlockStateDir,
+  unlock: unlockLib.createUnlock({ keyId: () => { const r = unlockLib.readPublicRecord(unlockStateDir); return r ? r.keyId : null; } }),
+  enrolment: (deviceId, machineId) => unlockRunLib.readEnrolment(unlockStateDir, deviceId, machineId),
+  // p58 U6e: readiness (§ 13.18-L) and the setup account (console user == Bridge process user) from that Mac's Bridge.
+  readiness: async ({ machineId }) => {
+    const m = findMachine(machineId); if (!m) return { ready: false, reason: 'helper_unavailable' };
+    const r = await bridge(m, '/cmux/screen/unlock/ready', { timeout: 5000 });
+    if (r.status === 404) return { ready: false, reason: 'bridge_too_old' };
+    return r.ok ? r.json() : { ready: false, reason: 'helper_unavailable' };
+  },
+  setupAccount: async ({ machineId }) => {
+    const m = findMachine(machineId); if (!m) return { error: 'helper_unavailable' };
+    const r = await bridge(m, '/cmux/screen/unlock/ready', { timeout: 5000 });
+    return r.ok ? unlockRunLib.setupAccountFrom(await r.json()) : { error: r.status === 404 ? 'bridge_too_old' : 'helper_unavailable' };
+  },
+  lockProbe: async ({ machineId }) => {
+    const m = findMachine(machineId); if (!m) return null;
+    const r = await bridge(m, '/cmux/screen/unlock/lock', { timeout: 5000 });
+    return r.ok ? r.json() : null;
+  },
+  helper: {
+    open: async (frame) => {
+      const m = findMachine(frame.machineId); if (!m) return { result: 'helper_unavailable', verified: false };
+      unlockOps.set(frame.opId, m);
+      try {
+        const r = await bridge(m, '/cmux/screen/unlock/open', { method: 'POST', headers: { 'content-type': 'application/json' },
+          body: JSON.stringify(frame), timeout: require('./config/limits').LIMITS.unlock.helperResultMs + 2000 });
+        const j = await r.json().catch(() => null);
+        return r.ok && j ? j : { result: r.status === 404 ? 'bridge_too_old' : 'unknown', bridgeSide: true };
+      } finally { unlockOps.delete(frame.opId); }
+    },
+    cancel: (opId) => { const m = unlockOps.get(opId); if (!m) return null;
+      return bridge(m, '/cmux/screen/unlock/cancel', { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ opId }), timeout: 5000 }); },
+  },
+  log: (msg) => console.log(`${new Date().toISOString()} ${msg}`),
+});
+// p58 U7: the Bridge menu writes the Mac switch file; moving to off_by_owner clears pending setups and cancels the
+// in-flight op at once (every gate also re-reads it, so a missed event still clears before the next use).
+unlockRun.switchChanged();
+try {
+  const w = fs.watch(unlockStateDir, (ev, name) => { if (name === unlockRunLib.SWITCH_FILE) { try { unlockRun.switchChanged(); } catch (_) {} } });
+  w.on('error', () => {}); if (w.unref) w.unref();
+} catch (_) { /* no state folder yet: the gate re-read covers it */ }
 const screenWs = require('./lib/screen-ws').createScreenWs({
   serverToken: () => SERVER_TOKEN, authed, findMachine, accept: wsLib.accept, refuse: wsLib.refuse,
+  // p58 U6: unlock messages; the device id is rebuilt from the connection's credential on every call, never the body.
+  unlock: unlockRun,
+  deviceOf: (ctx) => { const cred = planCred(ctx.req, ctx.u); const dev = cred.kind === 'device' ? pairing.byId(cred.dev.id) : null;
+    return dev && dev.keyHash === cred.dev.keyHash ? dev.id : null; },
   udp: screenUdp ? { offer: (req, hooks) => screenUdp.offer(lanSession(req), hooks) } : null,
   // RD2-f (p57 § 6.3.1): this server holds the device record. A device with fitToDevice on whose hello carries
   // points gets a fit want (serial Q5, stored at first fit); the Bridge adds its gate, journal and limits.
