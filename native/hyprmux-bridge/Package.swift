@@ -16,7 +16,7 @@ let package = Package(
     .testTarget(name: "BridgeCoreTests", dependencies: ["BridgeCore"]),
     // Screen capture + H.264 helper. Pure, testable logic lives in ScreenStreamCore.
     .target(name: "ScreenStreamCore"),
-    .executableTarget(name: "HMScreenStream", dependencies: ["ScreenStreamCore", "VirtualDisplayLive"]),
+    .executableTarget(name: "HMScreenStream", dependencies: ["ScreenStreamCore", "VirtualDisplayLive", "BridgeCore"]),
     // HMX k110 step 2: system key combos (⌘Tab, ⌘Space, ⌘`) caught on the VIEWING Mac while Remote Desktop has focus.
     .executableTarget(name: "HMKeyTap", dependencies: ["ScreenStreamCore"]),
     .testTarget(name: "ScreenStreamCoreTests", dependencies: ["ScreenStreamCore"]),

@@ -249,10 +249,9 @@ const pollCmuxP = (args, timeout) => new Promise((resolve) =>
 // p41 S2p: every JSON body passes the private-surface gate here. handleCmux records each request's
 // `res` (privateRes) so a body naming a private surface/pane/workspace answers 423 `private` before
 // any route sees it — no caller changes, and a route added later is covered by construction.
+// p58-U6h: an oversize body answers 413 `{result:'bad_request'}` before the close (lib/read-body.js readCapped).
 function cmuxReadBody(req, cb, cap = 256 * 1024) {
-  let body = '';
-  req.on('data', (c) => { body += c; if (body.length > cap) req.destroy(); });
-  req.on('end', () => {
+  readCapped(req, privateRes.get(req), cap, (body) => {
     let b;
     try { b = JSON.parse(body || '{}'); } catch (_) { return cb(null); }
     const run = () => { try { cb(b); } catch (_) { cb(null); } };
@@ -263,6 +262,7 @@ function cmuxReadBody(req, cb, cap = 256 * 1024) {
       .then((code) => (code ? gateRefuse(res, code) : run()));
   });
 }
+const { readCapped } = require('./lib/read-body');
 
 // ---------- filesystem browse (p4) ------------------------------------------
 // Roots come from cmux's OPEN WORKSPACES when FS_ROOTS is `workspace-cwds` (the default).
@@ -464,6 +464,15 @@ const health = require('./lib/health').createHealth({
     catch (_) { return null; }
   },
   inAppBundle: IN_APP_BUNDLE,
+  // p58 U10: unlock readiness from the same capability /cmux/screen/info carries (read even while locked) + enrolments.
+  unlock: async () => {
+    if (!macScreen.flags.view || !macScreen.flags.control) return { rdOff: true };   // unlock types through RD control
+    const r = await macScreen.info();
+    const cap = r && r.status === 200 && r.body ? r.body.unlock : null;
+    if (!cap || typeof cap !== 'object') return null;
+    return { ready: cap.ready === true, reason: cap.reason, ...(Number.isInteger(cap.macOS) ? { macOS: cap.macOS } : {}), macSwitch: cap.macSwitch,
+      enrolled: require('./lib/unlock-run').countEnrolments(UNLOCK_STATE_DIR) };
+  },
   ...(IN_APP_BUNDLE ? {
     agentExePaths: () => require('./lib/single-copy').agentExePaths(),
     reconcile: reconcileBridge,
@@ -2793,8 +2802,17 @@ const fitWatchdog = require('./lib/fit-watchdog').createFitWatchdog({
   lookup: () => require('./lib/screen-stream').helperLookup({ run: () => { throw new Error('no build'); } }) });
 fitWatchdog.check('bridge_start').catch(() => {});
 fitWatchdog.availability().catch(() => {});   // RD2-h: gate known before the first video open (non-blocking)
+// p58-U6g R2: one home for the unlock public record. Node owns the path (hm-home statePath, legacy fallback, same rule as
+// the RD-2 journal) and passes it to the helper; R1: the helper creates the key in its `--unlock-key` pass at Bridge start.
+const UNLOCK_PUB_PATH = require('./lib/hm-home').statePath(require('./lib/unlock').PUB_FILE, path.join(os.homedir(), '.config', 'cmux-remote', require('./lib/unlock').PUB_FILE));
+const UNLOCK_STATE_DIR = path.dirname(UNLOCK_PUB_PATH);
+require('./lib/unlock').ensureUnlockKey({ pubPath: UNLOCK_PUB_PATH,
+  lookup: () => require('./lib/screen-stream').helperLookup({ run: () => { throw new Error('no build'); } }) }).catch(() => {});
 const macScreen = require('./lib/mac-screen').createMacScreen({ childEnv: () => secretsIn.childEnv(),
   fitAvailability: () => fitWatchdog.availability(),
+  // p58 U6 (§ 13.18-A): unlock capability in /cmux/screen/info (ready/reason, switch, keyId; never a secret).
+  unlockCapability: ({ axTrusted }) => require('./lib/unlock-run').unlockCapability({ stateDir: UNLOCK_STATE_DIR, darwinRelease: os.release(),
+    helperPresent: !require('./lib/screen-stream').helperLookup({ run: () => { throw new Error('no build'); } }).error, axTrusted }),
   secret: SECRET, host: HOST, socket: SOCKET, captureGranted: () => screenRecordingTruth(), probeCapture: false,
   refreshGrant: () => rdSetup.status({ fresh: true }) });   // p56 S4f: no capture-based grant probe
 // p43: video Remote Desktop helper owner. Same flags (insecure-LAN force-off included) and D253 guard as the
@@ -2802,7 +2820,7 @@ const macScreen = require('./lib/mac-screen').createMacScreen({ childEnv: () => 
 const screenStream = require('./lib/screen-stream').createScreenStream({ flags: macScreen.flags,
   captureBlocked: () => screenRecordingTruth() === false, jxaRelease: () => macScreen.jxaRelease(),
   jpegIdle: () => macScreen.jpegIdle(), focusSecure: (o) => macScreen.focusSecure(o),
-  lockState: (o) => macScreen.lockState(o), lockWake: (o) => macScreen.lockWake(o), onHelperExit: () => { fitWatchdog.check('helper_exit').catch(() => {}); } });
+  lockState: (o) => macScreen.lockState(o), lockStale: () => macScreen.lockStale(), lockWake: (o) => macScreen.lockWake(o), onHelperExit: () => { fitWatchdog.check('helper_exit').catch(() => {}); } });
 macScreen.setInputGate(() => screenStream.jpegInputAllowed());
 macScreen.setViewerActive(() => screenStream.viewerCount() > 0);   // p56 S4f: dialog OCR only while a viewer streams
 // GET /cmux/screen/video?displayId=&gen=&epoch= -> chunked body of framed helper packets until the client goes.
@@ -3570,6 +3588,27 @@ function dispatchCmux(req, res, u) {
       if (!b) return send(res, 400, { error: 'bad_json' });
       screenStream.op(b).then((r) => send(res, r.status, r.body), () => send(res, 502, { error: 'screen_failed' }));
     }, 4 * 1024);
+  }
+  // p58 U6: unlock relay. The server gates and accounts; this only hands the sealed frame to the helper (never logged)
+  // and answers its one result. Fresh lock probe bypasses SCREEN_LOCK_CACHE_MS.
+  if (req.method === 'GET' && p === '/cmux/screen/unlock/lock') return macScreen.lockState({ fresh: true }).then((ls) => send(res, 200, { locked: ls && typeof ls.locked === 'boolean' ? ls.locked : null }), () => send(res, 502, { error: 'screen_failed' }));
+  // p58 U6e: readiness (§ 13.18-L, same source as /cmux/screen/info `unlock`) and the setup account probe (console
+  // user vs this Bridge's process user). Ids only, never a secret.
+  if (req.method === 'GET' && p === '/cmux/screen/unlock/ready') {
+    const ur = require('./lib/unlock-run');
+    return Promise.all([macScreen.info().catch(() => null), ur.consoleProbe(require('./config/limits').LIMITS.unlock)])
+      .then(([info, who]) => send(res, 200, { ...ur.unlockReadiness(info && info.body && info.body.unlock), ...who }),
+        () => send(res, 200, { ready: false, reason: 'helper_unavailable' }));
+  }
+  if (req.method === 'POST' && p === '/cmux/screen/unlock/open') {
+    if (!macScreen.flags.control) return send(res, 403, { error: 'screen_disabled', flag: 'SCREEN_CONTROL' });
+    return cmuxReadBody(req, (b) => {
+      if (!b) return send(res, 400, { error: 'bad_json' });
+      screenStream.unlockOpen(b).then((r) => send(res, 200, r), () => send(res, 200, { result: 'helper_crashed', bridgeSide: true }));
+    }, require('./config/limits').LIMITS.unlock.messageMaxBytes);
+  }
+  if (req.method === 'POST' && p === '/cmux/screen/unlock/cancel') {
+    return cmuxReadBody(req, (b) => send(res, 200, { ok: !!(b && typeof b.opId === 'string' && screenStream.unlockCancel(b.opId)) }), 1024);
   }
   if (req.method === 'GET' && p === '/cmux/screen/info') return macScreen.info().then((r) => send(res, r.status, r.body), () => send(res, 502, { error: 'screen_failed' }));
   if (req.method === 'GET' && p === '/cmux/screen/dialogs') return macScreen.dialogs().then((r) => send(res, r.status, r.body), () => send(res, 502, { error: 'screen_failed' }));   // p41 D135
