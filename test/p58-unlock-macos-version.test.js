@@ -26,11 +26,13 @@ test('HMX-216: supportedMacOS ships empty until U11 passes: no macOS is ready, 1
   }
 });
 
-test('macOS 27 (Darwin 26) reads unsupported_mac_os with macOS: 27; 26 and 15 stay ready', () => {
-  assert.equal(macOsMajor('26.0.0'), 27);
+test('macOS 27 (Darwin 27) reads unsupported_mac_os with macOS: 27; 26 and 15 stay ready', () => {
+  assert.equal(macOsMajor('27.3.0'), 27);   // macOS 27.3 reports Darwin 27.3.0 (u1-results-27.md)
+  assert.equal(macOsMajor('26.0.0'), null);   // no release reports Darwin 26: fail closed
+  assert.equal(macOsMajor('25.5.0'), 26); assert.equal(macOsMajor('24.6.0'), 15);
   const dir = keyDir();
   const PROVEN = { supportedMacOS: [15, 26] };   // the U1-proven majors, passed in while the shipped list is empty (U11)
-  const c27 = unlockCapability({ stateDir: dir, darwinRelease: '26.0.0', helperPresent: true, axTrusted: true, limits: PROVEN });
+  const c27 = unlockCapability({ stateDir: dir, darwinRelease: '27.3.0', helperPresent: true, axTrusted: true, limits: PROVEN });
   assert.deepEqual(c27, { v: 1, ready: false, reason: 'unsupported_mac_os', macOS: 27, macSwitch: 'unset', keyId: '0123456789abcdef' });
   for (const rel of ['25.5.0', '24.6.0']) {
     const c = unlockCapability({ stateDir: dir, darwinRelease: rel, helperPresent: true, axTrusted: true, limits: PROVEN });
