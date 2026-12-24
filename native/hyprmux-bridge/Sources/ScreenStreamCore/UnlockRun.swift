@@ -88,7 +88,10 @@ public struct UnlockOutcome: Equatable {
 /// Defaults equal config/limits.js `unlock` (keyGapMs, settleMs, resultWaitMs, reconcileMs, clearDeletes, wakeMs, rewakeMax);
 /// test/p58-u6-unlock-ascii.test.js reads this source and asserts it. pollMs is helper-only.
 public struct UnlockTiming {
-  public var keyGapMs = 20, settleMs = 1000, resultWaitMs = 4000, reconcileMs = 2000, pollMs = 100
+  /// Display-awake re-check cadence while the unlock wake waits (HMScreenStream LiveUnlockPoster.wake). Swift only, not
+  /// sent by the Bridge. LIMITS.md row: cmux-remote UnlockTiming.pollMs.
+  public static let defaultPollMs = 100
+  public var keyGapMs = 20, settleMs = 1000, resultWaitMs = 4000, reconcileMs = 2000, pollMs = UnlockTiming.defaultPollMs
   public var clearDeletes = 40, wakeMs = 1500, rewakeMax = 4
   public init() {}
 }

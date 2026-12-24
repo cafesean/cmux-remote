@@ -912,13 +912,16 @@ final class Streamer: NSObject, SCStreamOutput, SCStreamDelegate {
   func stream(_ stream: SCStream, didStopWithError error: Error) {
     q.async { if stream === self.stream { self.captureDown(source: "error", detail: "\(error)") } }
   }
+  /// capture_stopped meta: SCStream error text kept to this many characters. LIMITS.md row: cmux-remote
+  /// Streamer.captureStoppedDetailMaxChars.
+  static let captureStoppedDetailMaxChars = 200
   /// On q. One capture_stopped meta + one `rd2-capture` stderr proof line (bridge.log) per stopped capture.
   func captureDown(source: String, detail: String? = nil) {
     guard !captureDownSent else { return }
     captureDownSent = true
     log("rd2-capture stopped gen=\(gen) source=\(source)")
     var m: [String: Any] = ["kind": "error", "code": "capture_stopped", "gen": gen, "source": source]
-    if let detail { m["detail"] = String(detail.prefix(200)) }
+    if let detail { m["detail"] = String(detail.prefix(Streamer.captureStoppedDetailMaxChars)) }
     meta(m)
   }
 

@@ -236,6 +236,20 @@ const LIMITS = Object.freeze({
     // p58-U6g: unlock key lifecycle. The Bridge runs `hm-screen-stream --unlock-key <pubPath>` once at its start.
     keyEnsureMs: 10000,           // that one-shot (Keychain read/create + public file write) is killed after this
     publicKeyBytes: 32,           // X25519 public key length; a public record that does not decode to this is not offered
+    // HMX-216 (x-hyprmux-desktop-111): hard-codes moved here, values unchanged. Rows in LIMITS.md.
+    resultsMax: 32,               // lib/unlock-run.js: final results kept for unlock_status reconcile (oldest dropped past this)
+    opIdMaxChars: 64,             // lib/unlock-run.js: an opId or setupTxId longer than this is bad_request
+    helperSocketGraceMs: 1000,    // lib/screen-stream.js: helper answer wait = helperResultMs + this (covers the lock wake)
+  }),
+  // p58-U6h (lib/read-body.js readCapped): an oversize socket POST is read and thrown away, then answered 413; a body
+  // still coming past this many bytes is cut (req.destroy). Guard name: DRAIN_MAX. Row in LIMITS.md.
+  readBody: Object.freeze({
+    drainMaxBytes: 4 * 1024 * 1024,
+  }),
+  // lib/screen-stream.js: helper (hm-screen-stream) restart delays after an exit, one step per consecutive restart,
+  // the last one repeats. Guard name: RESTART_BACKOFF_MS. Row in LIMITS.md.
+  screenStream: Object.freeze({
+    restartBackoffMs: [500, 1000, 2000, 5000, 10000],
   }),
   // Send trace (lib/send-trace.js): one bridge.log `send:` line per /cmux/send. Rows in LIMITS.md.
   sendTrace: Object.freeze({
