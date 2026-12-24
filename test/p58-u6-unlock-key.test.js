@@ -35,7 +35,7 @@ function fakeHelper(keychain, calls) {
     cb(null, `{"keyId":"${keyIdOf(keychain.raw)}","outcome":"ready"}\n`);
   };
 }
-const capOf = (dir) => R.unlockCapability({ stateDir: dir, darwinRelease: '25.0.0', helperPresent: true, axTrusted: true });
+const capOf = (dir) => R.unlockCapability({ limits: { supportedMacOS: [15, 26] }, stateDir: dir, darwinRelease: '25.0.0', helperPresent: true, axTrusted: true });
 
 test('fresh start: empty fake Keychain -> key created -> pub file at the passed path -> capability ready', async () => {
   const root = tmp();

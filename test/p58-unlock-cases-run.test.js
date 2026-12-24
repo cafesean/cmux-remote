@@ -286,9 +286,9 @@ test('F25 Accessibility lost after setup → route_permission_missing, nothing t
   refused(r, await r.attempt(), 'route_permission_missing');
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'p58u9ax-'));
   fs.writeFileSync(path.join(dir, 'unlock-key.pub.json'), JSON.stringify({ v: 1, keyId: '0123456789abcdef', publicKey: Buffer.alloc(32, 7).toString('base64') }));
-  const cap = unlockCapability({ stateDir: dir, darwinRelease: '25.5.0', helperPresent: true, axTrusted: false });
+  const cap = unlockCapability({ stateDir: dir, darwinRelease: '25.5.0', helperPresent: true, axTrusted: false, limits: { supportedMacOS: [15, 26] } });
   assert.deepEqual([cap.ready, cap.reason], [false, 'route_permission_missing']);
-  assert.equal(unlockCapability({ stateDir: dir, darwinRelease: '25.5.0', helperPresent: true, axTrusted: true }).ready, true);
+  assert.equal(unlockCapability({ stateDir: dir, darwinRelease: '25.5.0', helperPresent: true, axTrusted: true, limits: { supportedMacOS: [15, 26] } }).ready, true);
   const helperSide = rig({ helper: () => ({ result: 'route_permission_missing', verified: true }) });
   assert.equal((await helperSide.attempt()).result, 'route_permission_missing'); assert.equal(helperSide.tries(), 0);
 });

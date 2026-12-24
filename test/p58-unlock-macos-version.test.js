@@ -17,24 +17,30 @@ const keyDir = () => {
   return dir;
 };
 
-test('supportedMacOS stays the proven majors only (15, 26): no 27 without a U1 row', () => {
-  assert.deepEqual(LIMITS.unlock.supportedMacOS, [15, 26]);
+test('HMX-216: supportedMacOS ships empty until U11 passes: no macOS is ready, 15 and 26 included', () => {
+  assert.deepEqual(LIMITS.unlock.supportedMacOS, []);
+  const dir = keyDir();
+  for (const rel of ['25.5.0', '24.6.0', '26.0.0']) {
+    const c = unlockCapability({ stateDir: dir, darwinRelease: rel, helperPresent: true, axTrusted: true });
+    assert.equal(c.ready, false, rel); assert.equal(c.reason, 'unsupported_mac_os', rel);
+  }
 });
 
 test('macOS 27 (Darwin 26) reads unsupported_mac_os with macOS: 27; 26 and 15 stay ready', () => {
   assert.equal(macOsMajor('26.0.0'), 27);
   const dir = keyDir();
-  const c27 = unlockCapability({ stateDir: dir, darwinRelease: '26.0.0', helperPresent: true, axTrusted: true });
+  const PROVEN = { supportedMacOS: [15, 26] };   // the U1-proven majors, passed in while the shipped list is empty (U11)
+  const c27 = unlockCapability({ stateDir: dir, darwinRelease: '26.0.0', helperPresent: true, axTrusted: true, limits: PROVEN });
   assert.deepEqual(c27, { v: 1, ready: false, reason: 'unsupported_mac_os', macOS: 27, macSwitch: 'unset', keyId: '0123456789abcdef' });
   for (const rel of ['25.5.0', '24.6.0']) {
-    const c = unlockCapability({ stateDir: dir, darwinRelease: rel, helperPresent: true, axTrusted: true });
+    const c = unlockCapability({ stateDir: dir, darwinRelease: rel, helperPresent: true, axTrusted: true, limits: PROVEN });
     assert.equal(c.ready, true, rel); assert.equal('macOS' in c, false, rel);
   }
   // unknown release: still unsupported, no made-up major
-  const cx = unlockCapability({ stateDir: dir, darwinRelease: '', helperPresent: true, axTrusted: true });
+  const cx = unlockCapability({ stateDir: dir, darwinRelease: '', helperPresent: true, axTrusted: true, limits: PROVEN });
   assert.equal(cx.reason, 'unsupported_mac_os'); assert.equal('macOS' in cx, false);
   // other not-ready reasons never carry a version
-  const ax = unlockCapability({ stateDir: dir, darwinRelease: '25.5.0', helperPresent: true, axTrusted: false });
+  const ax = unlockCapability({ stateDir: dir, darwinRelease: '25.5.0', helperPresent: true, axTrusted: false, limits: PROVEN });
   assert.equal(ax.reason, 'route_permission_missing'); assert.equal('macOS' in ax, false);
 });
 

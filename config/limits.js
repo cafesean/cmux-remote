@@ -223,7 +223,7 @@ const LIMITS = Object.freeze({
     reconcileMs: 2000,            // one bounded re-read when still locked
     passwordMinChars: 6,          // N = 1 per-key target check; 6 keeps the whole password from ever leaking
     passwordMaxChars: 64,
-    supportedMacOS: [15, 26],     // macOS majors with a PASSING U1 row (26.6.2 route b; 15.7.7 U1-ext del40 5/5, <= 1 char); 14 not yet
+    supportedMacOS: [],           // HMX-216: off on every macOS until U11 (Face ID / Touch ID device matrix) passes; U1 rows exist for 15 and 26, 27 has none
     watchMs: 500,                 // credential/control/switch re-check while the helper works (cancel on loss)
     // p58 U6c helper seams (Swift UnlockTiming defaults; parity in test/p58-u6-unlock-ascii.test.js).
     clearDeletes: 40,             // delete presses that empty the lock field (before typing; on abort after typing, target still ok); never Return
