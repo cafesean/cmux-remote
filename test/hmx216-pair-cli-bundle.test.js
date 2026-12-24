@@ -3,7 +3,7 @@
 // "Cannot find module '../loadenv'" (build-runtime.sh ships bin/ and lib/ but not loadenv.js), read SERVER_TOKEN
 // from <server>/.env (the Bridge keeps its env file in the state dir) and aimed at port 8080 (the Bridge port is
 // random, named by the state-dir env file and by the discovery hello). These tests lay out a fake bundle with
-// exactly the files build-runtime.sh copies and run the CLI against a fake local server. Example values only.
+// exactly the files build-runtime.sh ships and run the CLI against a fake local server. Example values only.
 const test = require('node:test');
 const assert = require('node:assert');
 const http = require('http');
@@ -13,43 +13,16 @@ const path = require('path');
 const { spawn, spawnSync } = require('child_process');
 
 const ROOT = path.join(__dirname, '..');
-const BUILD = fs.readFileSync(path.join(ROOT, 'scripts', 'bridge-app', 'build-runtime.sh'), 'utf8');
+// The server folder the real packager ships (runs build-runtime.sh; see the helper). BR-PAIRCLI2: no more copy list
+// read from build-runtime.sh by regex, which could drift from what the script actually copies.
+const { shippedBundle } = require('./helpers/bridge-shipped-server');
 const TOKEN = 'example-server-token-0123456789abcdef';
 const QR = 'hyprmux://pair?u=https%3A%2F%2Fmux.example.test&c=ABCDEFGH';
 
-// Repo-relative paths build-runtime.sh copies into <out>/server, read from its `cp ... $OUT/server/...` lines.
-function shippedFromRepo() {
-  const out = [];
-  for (const m of BUILD.matchAll(/^cp (?:-R )?(.+?) \$OUT\/server\/\S*$/gm)) {
-    for (const s of m[1].matchAll(/\$SRC\/(\S+)/g)) out.push(s[1]);
-  }
-  return out;
-}
-function shippedExtras() {
-  const out = [];
-  for (const m of BUILD.matchAll(/^cp (?:-R )?(.+?) \$OUT\/server\/\S*$/gm)) {
-    for (const s of m[1].matchAll(/\$HERE\/(\S+)/g)) out.push(s[1]);
-  }
-  return out;
-}
-
 function tmp(prefix) { return fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), prefix))); }
 
-// <tmp>/HyprMux Bridge.app/Contents/{Resources/server/<shipped>, MacOS/hyprmux-runtime -> bun when present}
-function fakeBundle() {
-  const app = path.join(tmp('hmx216-pair-'), 'HyprMux Bridge.app');
-  const server = path.join(app, 'Contents', 'Resources', 'server');
-  fs.mkdirSync(server, { recursive: true });
-  for (const rel of shippedFromRepo()) {
-    const dest = path.join(server, rel === 'package.json' ? 'package.json' : rel);
-    fs.mkdirSync(path.dirname(dest), { recursive: true });
-    fs.cpSync(path.join(ROOT, rel), dest, { recursive: true });
-  }
-  for (const rel of shippedExtras()) {
-    fs.cpSync(path.join(ROOT, 'scripts', 'bridge-app', rel), path.join(server, path.basename(rel)), { recursive: true });
-  }
-  return { app, server };
-}
+// <tmp>/HyprMux Bridge.app/Contents/{Resources/server/<shipped>}; MacOS/hyprmux-runtime is added by the test that needs it.
+const fakeBundle = shippedBundle;
 
 function fakeHome(envText) {
   const home = tmp('hmx216-home-');
