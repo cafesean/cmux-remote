@@ -96,7 +96,7 @@ test('(c) no feedback row: output identical, no superseded key anywhere', async 
   assert.deepStrictEqual(messages.map((m) => m.kind), ['user', 'assistant', 'callout', 'assistant']);
 });
 
-test('tailThread sends the draft again by id with superseded: true when the feedback row lands', async () => {
+test('tailThread sends the draft again by id with superseded: true when the rewrite lands', async () => {
   const p = file('tail', [user(1, 'example question')]);
   const start = fs.statSync(p).size;
   const ac = new AbortController();
@@ -119,9 +119,72 @@ test('tailThread sends the draft again by id with superseded: true when the feed
 });
 
 test('row status/preview skip a superseded draft (routes passes visible messages)', async () => {
-  const p = file('status', [user(1, 'example question'), asst(2, 'example draft'), feedback(3)]);
+  const p = file('status', [user(1, 'example question'), asst(2, 'example draft'), feedback(3), asst(4, 'example rewrite')]);
   const { messages } = await readThread(p);
   const visible = messages.filter((m) => !m.superseded);
   const st = statusFor({ lastMsgs: visible, events: [], unread: false });
   assert.notStrictEqual(st.preview, 'example draft');
+});
+
+// Reply-vanish 12-24 (Sean: "I just saw a message from you ... but then that message disappeared"): a Stop hook
+// that blocks the end of a turn and is followed by tool calls (a wind-down gate) is not a rewrite. The reply stays.
+test('(d) draft -> stop hook feedback -> tool calls -> new reply: the first reply stays shown', async () => {
+  const p = file('d', [
+    user(1, 'example question'),
+    asst(2, 'Example first reply.\n\n> [!note] Example note\n> body'),
+    feedback(3),
+    asst(4, [use('tu1', 'Skill', { skill: 'example' })]),
+    user(5, [result('tu1', 'ok')]),
+    asst(6, 'Example second reply.'),
+  ]);
+  const { messages } = await readThread(p);
+  assert.ok(messages.every((m) => !m.superseded));
+  assert.deepStrictEqual(messages.filter((m) => m.kind === 'assistant').map((m) => m.text), ['Example first reply.', 'Example second reply.']);
+});
+
+test('(e) feedback is the last row: the reply stays shown', async () => {
+  const p = file('e', [user(1, 'example question'), asst(2, 'example reply'), feedback(3)]);
+  const { messages } = await readThread(p);
+  assert.ok(messages.every((m) => !m.superseded));
+  const st = statusFor({ lastMsgs: messages, events: [], unread: false });
+  assert.strictEqual(typeof st, 'object');
+});
+
+test('(f) feedback -> text and a tool call in one record: the text is the rewrite', async () => {
+  const p = file('f', [
+    user(1, 'example question'),
+    asst(2, 'example draft'),
+    feedback(3),
+    asst(4, [{ type: 'text', text: 'example rewrite' }, use('tu1', 'Bash', { command: 'true' })]),
+  ]);
+  const { messages } = await readThread(p);
+  const byText = Object.fromEntries(messages.filter((m) => m.kind === 'assistant').map((m) => [m.text, !!m.superseded]));
+  assert.deepStrictEqual(byText, { 'example draft': true, 'example rewrite': false });
+});
+
+test('(g) feedback -> a user message -> reply: nothing is marked', async () => {
+  const p = file('g', [user(1, 'q1'), asst(2, 'reply one'), feedback(3), user(4, 'q2'), asst(5, 'reply two')]);
+  const { messages } = await readThread(p);
+  assert.ok(messages.every((m) => !m.superseded));
+});
+
+test('tailThread after a block followed by a tool call sends no superseded copy', async () => {
+  const p = file('tail-d', [user(1, 'example question')]);
+  const start = fs.statSync(p).size;
+  const ac = new AbortController();
+  const out = [];
+  const run = (async () => { for await (const m of tailThread(p, start, { signal: ac.signal, pollMs: 30 })) { out.push(m); if (out.length >= 3) break; } })();
+  const tick = (ms) => new Promise((r) => setTimeout(r, ms));
+  await tick(80);
+  fs.appendFileSync(p, JSON.stringify(asst(2, 'example reply')) + '\n');
+  await tick(80);
+  fs.appendFileSync(p, JSON.stringify(feedback(3)) + '\n');
+  await tick(80);
+  fs.appendFileSync(p, JSON.stringify(asst(4, [use('tu1', 'Skill', { skill: 'example' })])) + '\n');
+  await tick(80);
+  fs.appendFileSync(p, JSON.stringify(asst(5, 'example next reply')) + '\n');
+  await Promise.race([run, tick(2000)]);
+  ac.abort();
+  assert.ok(out.every((m) => !m.superseded), 'no message is sent as superseded');
+  assert.ok(out.some((m) => m.text === 'example reply'));
 });

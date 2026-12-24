@@ -205,6 +205,7 @@ class Normaliser {
     this.queuedText = null;  // D55: the queued message just shown, until anything else is shown
     this.peers = new Set();  // D60: sender + body of every peer message shown
     this.turnEnd = null;     // HMX-216: ts of the newest turn_duration record (Claude Code writes one when a turn ends)
+    this.blocked = false;    // HMX-216 k230: a Stop hook blocked the last reply; decided by what Claude writes next
   }
 
   add(msg, off, changed) {
@@ -277,16 +278,24 @@ class Normaliser {
     if (typeof content === 'string') content = [{ type: 'text', text: content }];
     if (!Array.isArray(content)) return changed;
     if (rec.type === 'user' && rec.isMeta) {
-      if (isStopHookFeedback(content)) this.supersede(changed);
+      // HMX-216 k230 + reply-vanish 12-24: a Stop hook block is not always a rewrite (a wind-down gate goes on to
+      // other work). Keep the reply until Claude writes text again with no tool call between: only that is a rewrite.
+      if (isStopHookFeedback(content)) this.blocked = true;
       return changed;
     }
+    if (rec.type === 'user' && this.blocked && content.some((b) => b && (b.type === 'text' || b.type === 'image'))) this.blocked = false;
 
     content.forEach((b, i) => {
       if (!b || typeof b !== 'object') return;
       const id = `${uuid}:${i}`;
       if (rec.type === 'assistant') {
-        if (b.type === 'text' && typeof b.text === 'string') this.assistantText(id, ts, b.text, off, changed, rec);
-        else if (b.type === 'tool_use') this.toolUse(id, ts, b, off, changed);
+        if (b.type === 'text' && typeof b.text === 'string') {
+          if (this.blocked && b.text.trim()) { this.blocked = false; this.supersede(changed); }
+          this.assistantText(id, ts, b.text, off, changed, rec);
+        } else if (b.type === 'tool_use') {
+          this.blocked = false;
+          this.toolUse(id, ts, b, off, changed);
+        }
       } else if (b.type === 'text' && typeof b.text === 'string') {
         if (b.text.startsWith('<')) {
           // HMX k19 (owner 2026-12-06: "user sees nothing happened even after reload plugins"): a local slash
@@ -313,7 +322,7 @@ class Normaliser {
     return changed;
   }
 
-  // HMX-216 k230: a Stop hook blocked the reply just written; Claude rewrites it next. The blocked draft (the
+  // HMX-216 k230: a Stop hook blocked the reply just written and Claude rewrote it (text next, no tool call between). The blocked draft (the
   // last assistant text of this turn, plus the callouts split from it) is marked `superseded` and sent again
   // by id, so a client hides it. Walk back over that text's own callouts only: anything else (tools, user,
   // peer, ...) means the turn ended with no text, and nothing is marked.
