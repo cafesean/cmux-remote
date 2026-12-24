@@ -22,6 +22,7 @@ const os = require('os');
 const path = require('path');
 const { encode, toTerminal } = require('../lib/qr');
 const { bridgeStateDir, inBridgeBundle } = require('../lib/hm-home');
+const { LIMITS } = require('../config/limits');
 
 const DISCOVERY_PORT_DEFAULT = 47380;
 const ENV_NAME = '.env';
@@ -63,7 +64,7 @@ function settings(env, serverDir, cwd, homeDir) {
 // The Bridge's loopback discovery hello names the real server port (lib/discovery.js). 0 when it does not answer.
 async function portFromHello(discoveryPort) {
   try {
-    const r = await fetch(`http://127.0.0.1:${discoveryPort}/api/pair/hello`, { signal: AbortSignal.timeout(3000) });
+    const r = await fetch(`http://127.0.0.1:${discoveryPort}/api/pair/hello`, { signal: AbortSignal.timeout(LIMITS.pair.helloTimeoutMs) });
     const b = await r.json();
     return r.ok && b && b.app === 'cmux-remote' ? validPort(b.port) : 0;
   } catch (_) { return 0; }

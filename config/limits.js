@@ -46,6 +46,10 @@ const LIMITS = Object.freeze({
     // sessions). A surface id changed by hand outside the Bridge (a pane moved to another surface) shows within this window.
     tmuxSurfaceIdRefreshMs: 60000,
   }),
+  // HMX-216 BR-PAIRCLI: bin/cmux-remote-pair.js. Row in _context/LIMITS.md.
+  pair: Object.freeze({
+    helloTimeoutMs: 3000, // loopback GET /api/pair/hello slower than this = no Bridge answer; the CLI falls back to the env-file port
+  }),
   // p57 H1: the health list (lib/health.js). Rows in _context/LIMITS.md.
   health: Object.freeze({
     runEveryMs: 300000,           // checks re-run this often after the boot run (cmux ping + a settings.json read; version per its own TTL)
