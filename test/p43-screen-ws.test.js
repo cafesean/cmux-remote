@@ -322,7 +322,7 @@ test('RD-CTRL: the same device opening again replaces its own viewer; another de
   assert.strictEqual(closes, 1, 'the old session cleaned up once (slot freed, policy untracked)');
   assert.strictEqual(b.closes, 1, 'the old gen stream closed: the bridge detaches it and frees video control');
   assert.deepStrictEqual(b.opens.map((q) => q.gen), [1, 1], 'the new viewer opens its own stream');
-  assert.ok(logs.includes('screen-ws: replaced own viewer conn=' + a.s.connId + ' -> ' + n.s.connId), logs.join('\n'));
+  assert.ok(logs.includes('screen-input: control conn=' + a.s.connId + ' -> ' + n.s.connId + ' reason=same-device-takeover'), logs.join('\n'));
   assert.strictEqual(n.ws.texts('welcome').length, 1);
 });
 
