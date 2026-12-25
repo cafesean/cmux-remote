@@ -86,13 +86,13 @@ test('multi-tab pane: first tab splits off the target edge, the rest join in ord
   assert.equal(r.status, 200, JSON.stringify(r.json));
   assert.equal(r.json.ok, true);
   assert.deepEqual(r.json.moved, [A, C, B]);
-  assert.deepEqual(calls(), [
+  assert.deepEqual(calls().filter((a) => a[0] !== 'ping'), [   // ping: the boot health probe
     ['move-surface', '--surface', A, '--pane', P2, '--workspace', WS, '--focus', 'false'],
     ['drag-surface-to-split', '--surface', A, 'left', '--workspace', WS, '--focus', 'false'],
     ['move-surface', '--surface', C, '--workspace', WS, '--after', A, '--focus', 'false'],
     ['move-surface', '--surface', B, '--workspace', WS, '--after', A, '--focus', 'false'],
   ]);
-  assert.ok(Array.isArray(r.json.workspaces));
+  assert.ok(!('workspaces' in r.json), 'HMX-216 pane-speed: no tree in the answer; the layout stream carries it');
 });
 
 test('single-tab pane: exactly the drop-surface pair; refs accepted', async () => {
@@ -179,7 +179,7 @@ test('k244: one pane-write log line per request with route, result and ms', asyn
   assert.equal((await post(ok)).status, 200);
   let lines = (await waitLines(before + 1)).slice(before);
   assert.equal(lines.length, 1, lines.join('\n'));
-  assert.match(lines[0], /pane-write \/cmux\/move-pane result=ok status=200 ms=\d+ steps=loadTree:\d+,move-surface:\d+,drag-surface-to-split:\d+,move-surface:\d+,move-surface:\d+,answer:\d+$/);
+  assert.match(lines[0], /pane-write \/cmux\/move-pane result=ok status=200 ms=\d+ steps=loadTree:\d+,move-surface:\d+,drag-surface-to-split:\d+,move-surface:\d+,move-surface:\d+$/);   // HMX-216: no `answer` step (no fresh tree + layout)
   for (const id of [WS, P1, P2, A, B, C]) assert.ok(!lines[0].includes(id), 'no ids in the line');
 
   const b2 = await settle();
@@ -206,7 +206,7 @@ test('k171: close-pane / close-tab log a line; a cmux refusal names its code, ne
   await waitLines(b0 + 1);
   let lines = writeLines().slice(b0, (await settle()));
   assert.equal(lines.length, 1, lines.join('\n'));
-  assert.match(lines[0], /pane-write \/cmux\/close-pane result=cmux_failed status=502 ms=\d+ cmux=invalid_state$/);
+  assert.match(lines[0], /pane-write \/cmux\/close-pane result=cmux_failed status=502 ms=\d+ steps=loadTree:\d+,close-surface:\d+ cmux=invalid_state$/);
   for (const id of [WS, P1, A, B, C]) assert.ok(!lines[0].includes(id), 'no ids in the line');
   assert.ok(!lines[0].includes('refused'), 'no cmux text in the line');
 
@@ -226,7 +226,7 @@ test('k171: close-pane, close-tab and close-workspace pass --force to cmux', asy
   const req = (route, body) => fetch(bridge.base + route, { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify(body) }).then((r) => r.text());
   await req('/cmux/close-pane', { workspace: WS, pane: P1 });
   let c = calls().filter((a) => a[0] === 'close-surface');
-  assert.deepEqual(c.map((a) => a[2]), [A, B, C]);
+  assert.deepEqual(c.map((a) => a[2]).sort(), [A, B, C].sort());   // HMX-216: closed in parallel, any order
   for (const a of c) assert.ok(a.includes('--force'), JSON.stringify(a));
   fs.writeFileSync(log, '');
   await req('/cmux/close-tab', { surface: D });
