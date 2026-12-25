@@ -1630,6 +1630,7 @@
       const d = await r.json().catch(() => ({}));
       if (!r.ok || !d.ok) { setStatus((d && d.detail) || (d && d.error) || 'move failed', true); return; }
       if (Array.isArray(d.workspaces)) state.workspaces = d.workspaces;
+      else await loadFleet();   // HMX-216 pane-speed: the answer no longer carries the tree
       if (d.layout) applyLayout(d.layout); else await syncLayout(true);
       renderTabs();
       setStatus('moved');
@@ -2106,6 +2107,7 @@
       if (!r.ok || !d.ok) { setStatus((d && d.detail) || (d && d.error) || 'close failed', true); return; }
       for (const t of tabs) dropCache(t.id);
       if (Array.isArray(d.workspaces)) state.workspaces = d.workspaces;
+      else await loadFleet();   // HMX-216 pane-speed: the answer no longer carries the tree
       destroyView(paneId);
       if (state.focusPane === paneId) state.focusPane = null;
       if (state.tab && tabs.some((t) => t.id === state.tab.id)) {
@@ -2166,6 +2168,7 @@
       if (!r.ok || !d.ok) { setStatus(d.error || 'close failed', true); return; }
       dropCache(t.id);
       if (Array.isArray(d.workspaces)) state.workspaces = d.workspaces;
+      else await loadFleet();   // HMX-216 pane-speed: the answer no longer carries the tree
       const nws = currentWs(); const ntabs = (nws && nws.tabs) || [];
       // closing a tab can also close its PANE (it was the last one there) — the layout has to be
       // re-read, not inferred, or the mirror keeps a box for a pane that no longer exists
@@ -2212,6 +2215,7 @@
       const d = await r.json().catch(() => ({}));
       if (!r.ok || !d.ok) { setStatus(d.error || 'close failed', true); return; }
       if (Array.isArray(d.workspaces)) state.workspaces = d.workspaces;
+      else await loadFleet();   // HMX-216 pane-speed: the answer no longer carries the tree
       if (wasCurrent) {
         teardownPanes(); state.tab = null; state.wsRef = null; state.layout = null; state.focusPane = null;
         const next = state.workspaces[Math.max(0, Math.min(idx, state.workspaces.length - 1))] || state.workspaces[0];

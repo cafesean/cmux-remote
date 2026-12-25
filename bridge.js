@@ -156,6 +156,8 @@ function cmuxRefusalCode(detail) {
   const m = /\b([a-z]+(?:_[a-z]+)+)\b/.exec(String(detail || ''));
   return m ? m[1].slice(0, 40) : 'other';
 }
+// HMX-216 pane-speed: the writes after which the open layout streams re-read at once.
+const LAYOUT_WAKE_ROUTES = new Set([...PANE_WRITE_ROUTES, '/cmux/reorder-tab', '/cmux/orphans/close'].filter((r) => r !== '/cmux/choose'));
 const paneWriteSteps = new WeakMap();
 function logPaneWrite(route, res) {
   const t0 = Date.now(), steps = [];
@@ -955,25 +957,48 @@ function cmuxLayout(res, workspace, ifHash) {
 // GET /cmux/layout-stream?workspace=&h= -> SSE of layout frames, pushed only when the geometry moves.
 // This is what makes a split created (or dragged) ON THE MAC appear on the phone: one cheap cmux call
 // per tick, no per-surface fan-out, backed off hard while the layout sits still.
+// HMX-216 pane-speed: a pane write (close, move, drop, split...) answers as soon as its cmux command
+// returns, without waiting on a fresh tree + layout for its body. What the person sees comes from this
+// stream instead, so every write wakes the open layout streams once it has answered (handleCmux, on
+// 'finish'): an immediate pane.list instead of the next scheduled tick, which after a still spell is
+// layoutIdleMs (10 s) away. A wake during an in-flight read re-reads once that read lands (the read may
+// predate the write). Every stream is woken, not only the write's workspace: a write is a tap, the
+// streams are few, and a ref-vs-UUID workspace key or a cross-workspace move can never miss one.
+const layoutWakers = new Set();
+function wakeLayoutStreams() {
+  for (const fn of [...layoutWakers]) { try { fn(); } catch (_) { /* one stream never blocks the rest */ } }
+}
 function cmuxLayoutStream(req, res, workspace, ifHash) {
   sseHead(res);
-  let lastHash = ifHash || null, alive = true, timer = null, idle = 0;
+  let lastHash = ifHash || null, alive = true, timer = null, idle = 0, busy = false, again = false;
   const delay = () => (idle > cfgLimits.get('poll', 'layoutIdleTicks') ? cfgLimits.get('poll', 'layoutIdleMs') : cfgLimits.get('poll', 'layoutActiveMs')) + cmuxGate.extraDelay();   // D249 + HMX216 (config/limits.js poll)
   const schedule = () => { if (alive) timer = setTimeout(tick, delay()); };
+  const next = () => { if (again) { again = false; idle = 0; return tick(); } schedule(); };
   const tick = () => {
     if (!alive) return;
+    timer = null; busy = true;
     loadLayout(workspace).then((l) => {
+      busy = false;
       if (!alive) return;
-      if (!l) { res.write('event: error\ndata: cmux_failed\n\n'); return schedule(); }
+      if (!l) { res.write('event: error\ndata: cmux_failed\n\n'); return next(); }
       const h = payloadHash(l);
       if (h !== lastHash) { lastHash = h; idle = 0; res.write('data: ' + redactTokens(JSON.stringify({ ...l, h })) + '\n\n'); }
       else idle++;
-      schedule();
+      next();
     });
   };
+  // HMX-216 pane-speed: read now (see layoutWakers); back to the active cadence either way.
+  const wake = () => {
+    if (!alive) return;
+    idle = 0;
+    if (busy) { again = true; return; }
+    if (timer) clearTimeout(timer);
+    tick();
+  };
+  layoutWakers.add(wake);
   const hb = setInterval(() => { if (alive) res.write(': hb\n\n'); }, 15000);
   tick();
-  const done = () => { if (!alive) return; alive = false; if (timer) clearTimeout(timer); clearInterval(hb); try { res.end(); } catch (_) {} };
+  const done = () => { if (!alive) return; alive = false; layoutWakers.delete(wake); if (timer) clearTimeout(timer); clearInterval(hb); try { res.end(); } catch (_) {} };
   req.on('close', done); req.on('error', done);
 }
 
@@ -1978,8 +2003,9 @@ function cmuxCloseTab(req, res) {
         if (out) return send(res, 502, { error: 'cmux_failed', detail: out.slice(0, 400) });
       }
       const tmux = d188 && d188.plan ? await d188TmuxClose(d188.plan) : null;
-      const workspaces = await treePayload();
-      send(res, 200, { ok: true, closed: surface, ...(tmux ? { tmux } : {}), ...(cos ? { cos: { name: d188.cos, code: cos.code } } : {}), workspaces: workspaces || [] });
+      // HMX-216 pane-speed: no fresh tree in the answer (it cost ~1 s); the sessions list and layout
+      // streams carry the new state, refreshed on 'finish' (handleCmux).
+      send(res, 200, { ok: true, closed: surface, ...(tmux ? { tmux } : {}), ...(cos ? { cos: { name: d188.cos, code: cos.code } } : {}) });
     })();
   });
 }
@@ -2028,8 +2054,7 @@ function cmuxCloseWorkspace(req, res) {
     if (!WORKSPACE_RE.test(workspace)) return send(res, 400, { error: 'bad_workspace' });
     cmux(['close-workspace', '--workspace', workspace, ...USER_CLOSE_FORCE], async (err, stdout, stderr) => {
       if (err) return send(res, 502, { error: 'cmux_failed', detail: String(stderr || err.message || '').slice(0, 400) });
-      const workspaces = await treePayload();
-      send(res, 200, { ok: true, closed: workspace, workspaces: workspaces || [] });
+      send(res, 200, { ok: true, closed: workspace });   // HMX-216 pane-speed: state via the streams
     }, 8000);
   });
 }
@@ -2121,10 +2146,8 @@ function cmuxDropSurface(req, res) {
     const fail = (err, stderr) => send(res, 502, {
       error: 'cmux_failed', detail: String(stderr || (err && err.message) || '').slice(0, 400),
     });
-    const finish = async () => {
-      const [workspaces, layout] = await Promise.all([treePayload(), layoutPayload(workspace)]);
-      send(res, 200, { ok: true, workspaces: workspaces || [], layout });
-    };
+    // HMX-216 pane-speed: answer when cmux has moved it; the layout stream pushes the new geometry.
+    const finish = () => send(res, 200, { ok: true });
     cmux(['move-surface', '--surface', surface, '--pane', pane, '--workspace', workspace, '--focus', 'false'],
       (err, stdout, stderr) => {
         if (err) return fail(err, stderr);
@@ -2213,8 +2236,7 @@ async function movePane(res, b) {
     if (e) return fail(e, { rolledBack: false });
     moved.push(sf);
   }
-  const [workspaces, layout] = await timedStep(res, 'answer', () => Promise.all([treePayload(), layoutPayload(workspace)]));
-  send(res, 200, { ok: true, moved, workspaces: workspaces || [], layout });
+  send(res, 200, { ok: true, moved });   // HMX-216 pane-speed: the layout stream pushes the new geometry
 }
 
 // POST /cmux/move-to-workspace { workspace, pane, target } | { surface, target } — p41 D148: move a WHOLE pane (every tab,
@@ -2539,7 +2561,7 @@ function cmuxClosePane(req, res) {
     const workspace = String(b.workspace || '');
     if (!WORKSPACE_RE.test(workspace)) return send(res, 400, { error: 'bad_workspace' });
     (async () => {
-      const tree = await loadTree();
+      const tree = await timedStep(res, 'loadTree', () => loadTree());
       const ws = (tree || []).find((w) => w.id === workspace);
       const surfaces = ((ws && ws.tabs) || []).filter((t) => t.pane === pane).map((t) => t.id);
       if (!surfaces.length) return send(res, 404, { error: 'no_such_pane' });
@@ -2547,20 +2569,21 @@ function cmuxClosePane(req, res) {
       // refuses the last one (`invalid_state: Cannot close the last surface`). Closing that pane
       // always did take the workspace with it, so close the workspace and say so.
       if (surfaces.length >= ((ws && ws.tabs) || []).length) {
-        const out = await cmuxErr(['close-workspace', '--workspace', workspace, ...USER_CLOSE_FORCE]);
+        const out = await timedStep(res, 'close-workspace', () => cmuxErr(['close-workspace', '--workspace', workspace, ...USER_CLOSE_FORCE]));
         if (out) return send(res, 502, { error: 'cmux_failed', detail: out.slice(0, 400) });
-        const workspaces = await treePayload();
-        return send(res, 200, { ok: true, closed: surfaces, closedWorkspace: workspace,
-          workspaces: workspaces || [], layout: null });
+        return send(res, 200, { ok: true, closed: surfaces, closedWorkspace: workspace, layout: null });
       }
-      for (const s of surfaces) {
-        // `--workspace` is REQUIRED, not decoration — see cmuxCloseTab for why the bridge never
-        // gets the implicit scope an interactive shell does.
-        const out = await cmuxErr(['close-surface', '--surface', s, '--workspace', workspace, ...USER_CLOSE_FORCE]);
-        if (out) return send(res, 502, { error: 'cmux_failed', detail: out.slice(0, 400) });
-      }
-      const [workspaces, layout] = await Promise.all([treePayload(), layoutPayload(workspace)]);
-      send(res, 200, { ok: true, closed: surfaces, workspaces: workspaces || [], layout });
+      // HMX-216 pane-speed: cmux has no batch close (no pane.close, surface.close takes one surface), so
+      // the tabs close in PARALLEL — one round trip, not one per tab. The pane keeps at least one other
+      // pane's surface beside it (checked above), so no close here can be the workspace's last.
+      // `--workspace` is REQUIRED, not decoration — see cmuxCloseTab for why the bridge never
+      // gets the implicit scope an interactive shell does.
+      const outs = await timedStep(res, 'close-surface', () => Promise.all(surfaces.map((s) =>
+        cmuxErr(['close-surface', '--surface', s, '--workspace', workspace, ...USER_CLOSE_FORCE]))));
+      const out = outs.find((o) => o);
+      if (out) return send(res, 502, { error: 'cmux_failed', detail: out.slice(0, 400) });
+      // No fresh tree + layout in the answer (they cost ~1 s): the layout stream is woken on 'finish'.
+      send(res, 200, { ok: true, closed: surfaces });
     })();
   });
 }
@@ -3506,6 +3529,9 @@ function dispatchCmux(req, res, u) {
   if (req.method === 'POST' && /^\/cmux\/(new-(surface|workspace|pane)|close-(tab|workspace|pane)|orphans\/close)$/.test(p)) {
     res.once('finish', () => sessionRoutes.invalidateList());
   }
+  // HMX-216 pane-speed: a write that can change a workspace's geometry wakes the layout streams once it
+  // has answered, so the new layout is pushed now (see layoutWakers).
+  if (req.method === 'POST' && LAYOUT_WAKE_ROUTES.has(p)) res.once('finish', wakeLayoutStreams);
   if (req.method === 'POST' && PANE_WRITE_ROUTES.has(p)) logPaneWrite(p, res);   // k244 (k171: before every route it names)
   if (req.method === 'POST' && p === '/cmux/send') return cmuxSend(req, res);
   if (req.method === 'POST' && p === '/cmux/choose') return cmuxChoose(req, res);
