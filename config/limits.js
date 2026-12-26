@@ -124,7 +124,7 @@ const LIMITS = Object.freeze({
   }),
   // p63 AM-3 POST /api/pair/grant (lib/pair-grant.js): the hub's pair-grant JWKS and the grant's clock checks.
   pairGrant: Object.freeze({
-    jwksCacheMs: 600000,          // hub JWKS kept this long before a refetch (a rotated key is picked up by jwksMinRefetchMs below)
+    jwksCacheMs: 300000,          // hub JWKS kept this long before a refetch: the hub's own JWKS cache (realtime JWKS 300 s row); a rotated key is picked up by jwksMinRefetchMs below
     jwksMinRefetchMs: 30000,      // an unknown kid refetches the JWKS at most this often (an unauthenticated route cannot hammer the hub)
     jwksFetchTimeoutMs: 5000,     // one JWKS fetch gives up after this; a cached set keeps serving
     clockSkewSec: 30,             // grant exp leeway for a Mac clock behind the hub's; jti rows are kept until exp + this
