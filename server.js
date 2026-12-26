@@ -69,9 +69,14 @@ const confirmDialog = require('./lib/confirm-dialog');
 // p42: plan enforcement, on only for a Mac run by HyprMux Bridge (HMX_PLAN_STATE_DIR = the Bridge state dir).
 // Unset = no plan checks (self-hosted behaviour unchanged).
 const planPolicyLib = require('./lib/plan-policy');
+const HUB_BASE = process.env.HMX_HUB_URL || 'https://hub.appmatic.io';
 const planPolicy = process.env.HMX_PLAN_STATE_DIR
   ? planPolicyLib.createPolicy({ stateDir: process.env.HMX_PLAN_STATE_DIR,
-    hub: planPolicyLib.createHubClient({ base: process.env.HMX_HUB_URL || 'https://hub.appmatic.io' }) })
+    hub: planPolicyLib.createHubClient({ base: HUB_BASE }) })
+  : null;
+// p63 AM-3: POST /api/pair/grant (hub-signed grant -> device key), only on a HyprMux Bridge (same state dir + hub).
+const pairGrant = planPolicy
+  ? require('./lib/pair-grant').createPairGrant({ stateDir: process.env.HMX_PLAN_STATE_DIR, hubBase: HUB_BASE, owner: () => planPolicy.owner() })
   : null;
 // p57 RD1 R4: Tailscale entries in a paired device's record whenever the direct path can run (a Bridge state dir
 // and SERVER_TOKEN set) and Tailscale is logged in. No port: the door opens on demand and its port arrives
@@ -81,7 +86,7 @@ const tailscaleReach = tailscaleReachLib.createTailscaleReach({
   enabled: () => !!process.env.HMX_PLAN_STATE_DIR && !!SERVER_TOKEN,
   exec: (o) => tailscaleReachLib.defaultExec({ ...o, ...(process.env.HMX_TAILSCALE_BIN ? { bins: [process.env.HMX_TAILSCALE_BIN] } : {}) }) });
 tailscaleReach.prime();
-const pairing = require('./lib/pairing').createPairing({ serverToken: SERVER_TOKEN, publicUrl: process.env.PUBLIC_URL || '', policy: planPolicy,
+const pairing = require('./lib/pairing').createPairing({ serverToken: SERVER_TOKEN, publicUrl: process.env.PUBLIC_URL || '', policy: planPolicy, grant: pairGrant,
   direct: () => tailscaleReach.entries(),
   confirm: String(process.env.PAIR_LOCAL || '').toLowerCase() === 'off' ? confirmDialog.disabledConfirm : confirmDialog.createConfirm(),
   localMachine: () => { const m = MACHINES.find((x) => x.socketPath || loopbackHttp(x.baseUrl)); return m ? m.id : null; },
