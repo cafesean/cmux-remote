@@ -110,6 +110,22 @@ test('AM-6 #2: a code claim naming a removed install id clears the tombstone and
   } finally { await m.close(); }
 });
 
+test('AM-6 #2b: after a Mac-side remove the app has no hubDeviceId (hub 403); a claim naming only installId stores it, clears the tombstone and restores', async () => {
+  const m = await mount();
+  try {
+    const g = await m.grantClaim('hubrow-1', INSTALL);
+    assert.strictEqual(g.status, 200, JSON.stringify(g.json));
+    assert.strictEqual((await m.del(g.json.id)).status, 200);
+    const c = await m.codeClaim({ installId: INSTALL });
+    assert.strictEqual(c.status, 200, JSON.stringify(c.json));
+    assert.strictEqual(m.stored().find((d) => d.id === c.json.id).installId, INSTALL, 'install id stored without a hubDeviceId');
+    assert.ok(await m.settled(/restore install-id-6 ok/), 'restore outcome logged: ' + JSON.stringify(m.lines));
+    assert.deepStrictEqual(m.restores, [{ installId: INSTALL, auth: 'Bearer owner-token' }]);
+    const again = await m.grantClaim('hubrow-5', INSTALL);
+    assert.strictEqual(again.status, 200, 'tombstone cleared: ' + JSON.stringify(again.json));
+  } finally { await m.close(); }
+});
+
 test('AM-6 #3: a failing hub restore is logged and never fails the code claim', async () => {
   const m = await mount({ restoreStatus: 500 });
   try {
