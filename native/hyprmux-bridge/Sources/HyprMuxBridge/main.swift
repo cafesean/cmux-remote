@@ -864,14 +864,30 @@ final class MenuController: NSObject, NSApplicationDelegate, NSMenuDelegate, NSW
       DispatchQueue.main.async {
         let alert = NSAlert()
         alert.messageText = "Devices on your plan"
-        alert.informativeText = rows.isEmpty ? "No devices." : rows.map(\.deviceId).joined(separator: "\n")
+        alert.informativeText = rows.isEmpty ? "No devices." : "Pick a device to remove it from your plan and from this Mac."
         alert.addButton(withTitle: "Close")
-        if let first = rows.first { alert.addButton(withTitle: "Remove \(first.deviceId) from plan") }
-        if alert.runModal() == .alertSecondButtonReturn, let first = rows.first, let srv = self?.loopback() {
-          DispatchQueue.global().async { _ = s.removeFromPlan(hubDeviceId: first.deviceId, localId: first.deviceId, server: srv) }
+        // p63 0.6.62: the person picks the device (not only the first row).
+        let pick = NSPopUpButton(frame: NSRect(x: 0, y: 0, width: 320, height: 26), pullsDown: false)
+        pick.addItems(withTitles: rows.map(\.deviceId))
+        if !rows.isEmpty { alert.accessoryView = pick; alert.addButton(withTitle: "Remove from plan") }
+        guard alert.runModal() == .alertSecondButtonReturn, rows.indices.contains(pick.indexOfSelectedItem) else { return }
+        let row = rows[pick.indexOfSelectedItem]
+        guard let srv = self?.loopback() else { self?.showRemoval(row, .failed("this Mac's core is not running.")); return }
+        DispatchQueue.global().async {
+          let result = s.removeFromPlan(row: row, server: srv)
+          CoreLog.append("remove-from-plan", [("result", "\(result)")], logsDir: paths.logsDir)
+          DispatchQueue.main.async { self?.showRemoval(row, result) }
         }
       }
     }
+  }
+
+  func showRemoval(_ row: HubDevice, _ result: RemovalResult) {
+    let a = NSAlert()
+    a.messageText = row.deviceId
+    a.informativeText = result.text
+    a.addButton(withTitle: "Close")
+    a.runModal()
   }
 
   // MARK: Connect a Device (one window: QR, code, address, Copy Link)

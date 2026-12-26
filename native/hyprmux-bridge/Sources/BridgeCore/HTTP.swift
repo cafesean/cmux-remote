@@ -69,8 +69,19 @@ public final class LoopbackServer: LocalServer {
     let id = localId.addingPercentEncoding(withAllowedCharacters: .alphanumerics) ?? localId
     let r = transport.send(HubRequest(method: "DELETE", path: "/api/pair/devices/\(id)", query: nil,
                                       headers: ["authorization": "Bearer \(token)"], body: nil), timeout: 5)
-    if case .response(let s, _) = r { return s == 200 || s == 404 }
+    if case .response(let s, _) = r { return s == 200 }   // p63 0.6.62: 404 = no such key here, never "done"
     return false
+  }
+
+  /// GET /api/pair/devices: this Mac's paired keys with the hub ids they are bound to; nil when it does not answer.
+  public func localDevices() -> [LocalDevice]? {
+    let r = transport.send(HubRequest(method: "GET", path: "/api/pair/devices", query: nil,
+                                      headers: ["authorization": "Bearer \(token)"], body: nil), timeout: 5)
+    guard case .response(200, let d) = r, let j = HubEnvelope.json(d), let list = j["devices"] as? [[String: Any]] else { return nil }
+    return list.compactMap {
+      guard let id = $0["id"] as? String else { return nil }
+      return LocalDevice(id: id, hubDeviceId: $0["hubDeviceId"] as? String, installId: $0["installId"] as? String)
+    }
   }
 
   /// 0.3.1: the bridge's capture / input truth (server.js -> bridge /cmux/screen/info); nil when not answering.

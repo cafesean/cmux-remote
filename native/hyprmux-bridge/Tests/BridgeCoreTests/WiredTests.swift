@@ -93,7 +93,9 @@ class WiredTests: XCTestCase {
         return (200, ["success": true, "data": ["devices": [["id": "r9", "deviceId": "d-phone"]]]])
       case ("DELETE", "/api/v1/apps/hyprmux/devices/r9"): return (204, Data())
       case ("DELETE", "/api/v1/apps/hyprmux/tunnels/me"): return (204, Data())
-      case ("DELETE", "/api/pair/devices/k1"): return (200, ["ok": true])
+      case ("GET", "/api/pair/devices"):
+        return (200, ["devices": [["id": "k1", "hubDeviceId": "r9", "installId": "d-phone"], ["id": "k2", "hubDeviceId": "r8"]]])
+      case ("DELETE", "/api/pair/devices/k1"): return (200, ["ok": true, "revoked": 1, "hub": "marked"])
       default: return (404, [:])
       }
     }
@@ -163,9 +165,11 @@ class WiredTests: XCTestCase {
     XCTAssertEqual(calls("POST", "/oauth/token").filter { $0.body.contains("grant_type=refresh_token") }.count, 1)
     XCTAssertFalse(OwnerFiles(paths: state.paths, keychain: kc).needsRefresh(now: clock.t))
 
-    // Devices… Remove from plan: hub row by deviceId, then exactly that local key over loopback
+    // Devices… Remove from plan (p63 0.6.62): the picked hub row maps to its local key (k1, not the install id), key first, then the row
     let local = LoopbackServer(transport: HTTPHubTransport(base: URL(string: "http://127.0.0.1:4123")!, session: urlSession), token: "ST")
-    XCTAssertTrue(session.removeFromPlan(hubDeviceId: "d-phone", localId: "k1", server: local))
+    XCTAssertEqual(session.removeFromPlan(row: HubDevice(id: "r9", deviceId: "d-phone"), server: local), .removed(keys: 1))
+    XCTAssertTrue(calls("DELETE", "/api/pair/devices/d-phone").isEmpty)
+    XCTAssertTrue(calls("DELETE", "/api/pair/devices/k2").isEmpty)
     XCTAssertEqual(calls("DELETE", "/api/v1/apps/hyprmux/devices/r9").count, 1)
     XCTAssertEqual(calls("DELETE", "/api/pair/devices/k1").first?.headers["authorization"], "Bearer ST")
 

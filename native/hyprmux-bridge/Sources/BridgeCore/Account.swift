@@ -225,21 +225,56 @@ public struct HubDevice: Equatable, Sendable {
   public var deviceId: String
 }
 
-/// Local loopback call to server.js with SERVER_TOKEN (revokes the paired key bound to that device).
+/// One paired key on this Mac (server.js GET /api/pair/devices): its local id and the hub ids it is bound to.
+public struct LocalDevice: Equatable, Sendable {
+  public var id: String
+  public var hubDeviceId: String?
+  public var installId: String?
+  public init(id: String, hubDeviceId: String?, installId: String?) {
+    self.id = id; self.hubDeviceId = hubDeviceId; self.installId = installId
+  }
+}
+
+/// Local loopback calls to server.js with SERVER_TOKEN: list this Mac's paired keys, revoke one (200 only).
 public protocol LocalServer: AnyObject {
+  func localDevices() -> [LocalDevice]?
   func revokeDevice(localId: String) -> Bool
+}
+
+/// What one "Remove from plan" did, shown in the menu. Only .removed means this Mac's key is dead.
+public enum RemovalResult: Equatable, Sendable {
+  case removed(keys: Int)
+  case notOnThisMac
+  case failed(String)
+
+  public var text: String {
+    switch self {
+    case .removed: return "Removed from your plan and from this Mac."
+    case .notOnThisMac: return "Removed from your plan, but not removed on this Mac: no key on this Mac belongs to it."
+    case .failed(let why): return "Not removed: \(why)"
+    }
+  }
 }
 
 public enum DeviceRemoval {
   public static func devicesPath(_ rowId: String) -> String { "/api/v1/apps/hyprmux/devices/\(rowId)" }
 
-  /// DELETE …/devices/{rowId} for the row whose deviceId = hubDeviceId, then revoke exactly that local key.
-  public static func remove(hubDeviceId: String, localId: String, rows: [HubDevice], transport: HubTransport,
-                            bearer: String, server: LocalServer) -> Bool {
-    guard let row = rows.first(where: { $0.deviceId == hubDeviceId }) else { return false }
+  /// This Mac's keys for a hub row: bound to the row id (hubDeviceId) or to its app install id (row deviceId).
+  public static func localKeys(for row: HubDevice, in locals: [LocalDevice]) -> [LocalDevice] {
+    locals.filter { $0.hubDeviceId == row.id || $0.installId == row.deviceId }
+  }
+
+  /// p63 0.6.62: this Mac's key(s) for the row first (core kills each key, writes the tombstone and the hub mark), then
+  /// DELETE …/devices/{rowId} (2xx, or 404 when core's hub mark already removed it). A key core did not revoke is a failure.
+  public static func remove(row: HubDevice, transport: HubTransport, bearer: String, server: LocalServer) -> RemovalResult {
+    guard let locals = server.localDevices() else { return .failed("this Mac's paired devices could not be read.") }
+    let keys = localKeys(for: row, in: locals)
+    for k in keys where !server.revokeDevice(localId: k.id) { return .failed("this Mac did not revoke its key.") }
     let r = transport.send(HubRequest(method: "DELETE", path: devicesPath(row.id), query: nil,
                                       headers: ["authorization": "Bearer \(bearer)"], body: nil), timeout: 10)
-    guard case .response(let s, _) = r, (200..<300).contains(s) || s == 404 else { return false }
-    return server.revokeDevice(localId: localId)
+    guard case .response(let s, _) = r, (200..<300).contains(s) || s == 404 else {
+      return .failed(keys.isEmpty ? "the hub did not remove it from your plan." : "its key on this Mac is revoked, but the hub did not remove it from your plan.")
+    }
+    return keys.isEmpty ? .notOnThisMac : .removed(keys: keys.count)
   }
 }

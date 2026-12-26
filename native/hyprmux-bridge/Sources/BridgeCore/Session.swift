@@ -434,9 +434,9 @@ public final class BridgeSession {
     }
   }
 
-  public func removeFromPlan(hubDeviceId: String, localId: String, server: LocalServer) -> Bool {
-    guard let b = bearer else { return false }
-    return DeviceRemoval.remove(hubDeviceId: hubDeviceId, localId: localId, rows: devices(), transport: hub, bearer: b, server: server)
+  public func removeFromPlan(row: HubDevice, server: LocalServer) -> RemovalResult {
+    guard let b = bearer else { return .failed("this Mac is signed out.") }
+    return DeviceRemoval.remove(row: row, transport: hub, bearer: b, server: server)
   }
 
   /// Upgrade (Free only): checkout returnTo bridge, then poll 10 s x 15 min fenced to this owner.

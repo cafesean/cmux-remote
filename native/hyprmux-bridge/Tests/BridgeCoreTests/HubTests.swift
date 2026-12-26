@@ -27,7 +27,10 @@ final class StubHub: HubTransport {
 
 final class FakeServer: LocalServer {
   var revoked: [String] = []
-  func revokeDevice(localId: String) -> Bool { revoked.append(localId); return true }
+  var locals: [LocalDevice]? = []
+  var revokeOK = true
+  func localDevices() -> [LocalDevice]? { locals }
+  func revokeDevice(localId: String) -> Bool { revoked.append(localId); return revokeOK }
 }
 
 final class HubTests: XCTestCase {
@@ -306,13 +309,33 @@ final class HubTests: XCTestCase {
 
   // AC8 + AC15
   func testRemoveFromPlan() {
+    // p63 0.6.62: the hub row maps to this Mac's keys by row id (hubDeviceId) or install id, never by passing the install id as a key id.
     let srv = FakeServer()
+    srv.locals = [LocalDevice(id: "k7", hubDeviceId: "r2", installId: nil), LocalDevice(id: "k8", hubDeviceId: nil, installId: "d-phone"),
+                  LocalDevice(id: "k9", hubDeviceId: "r1", installId: "d-other")]
     hub.replies = [.response(status: 204, body: Data())]
-    let rows = [HubDevice(id: "r1", deviceId: "d-other"), HubDevice(id: "r2", deviceId: "d-phone")]
-    XCTAssertTrue(DeviceRemoval.remove(hubDeviceId: "d-phone", localId: "k7", rows: rows, transport: hub, bearer: "AT", server: srv))
+    XCTAssertEqual(DeviceRemoval.remove(row: HubDevice(id: "r2", deviceId: "d-phone"), transport: hub, bearer: "AT", server: srv), .removed(keys: 2))
+    XCTAssertEqual(srv.revoked, ["k7", "k8"])
     XCTAssertEqual(hub.sent.map(\.path), ["/api/v1/apps/hyprmux/devices/r2"])
     XCTAssertEqual(hub.sent[0].method, "DELETE")
-    XCTAssertEqual(srv.revoked, ["k7"])
+  }
+
+  func testRemoveFromPlanNoLocalKeyIsNotDone() {
+    let srv = FakeServer()
+    srv.locals = [LocalDevice(id: "k9", hubDeviceId: "r1", installId: "d-other")]
+    hub.replies = [.response(status: 404, body: Data())]
+    XCTAssertEqual(DeviceRemoval.remove(row: HubDevice(id: "r2", deviceId: "d-phone"), transport: hub, bearer: "AT", server: srv), .notOnThisMac)
+    XCTAssertEqual(srv.revoked, [])
+  }
+
+  func testRemoveFromPlanRevokeRefusedIsAFailure() {
+    let srv = FakeServer()
+    srv.locals = [LocalDevice(id: "k7", hubDeviceId: "r2", installId: "d-phone")]
+    srv.revokeOK = false
+    if case .failed = DeviceRemoval.remove(row: HubDevice(id: "r2", deviceId: "d-phone"), transport: hub, bearer: "AT", server: srv) {} else { XCTFail("a refused revoke is shown as a failure") }
+    XCTAssertTrue(hub.sent.isEmpty, "the hub row stays until this Mac's key is dead")
+    srv.locals = nil
+    if case .failed = DeviceRemoval.remove(row: HubDevice(id: "r2", deviceId: "d-phone"), transport: hub, bearer: "AT", server: srv) {} else { XCTFail("an unreadable key list is a failure") }
   }
 
   // AC9
