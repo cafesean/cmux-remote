@@ -291,8 +291,8 @@ public enum RemovalResult: Equatable, Sendable {
 
   public var text: String {
     switch self {
-    case .removed: return "Removed from your plan and from this Mac."
-    case .removedFromThisMac: return "Removed from this Mac. Other Macs keep their key for it until you remove it there."
+    case .removed: return "Removed."
+    case .removedFromThisMac: return "Removed from this Mac."
     case .notOnThisMac: return "Removed from your plan, but not removed on this Mac: no key on this Mac belongs to it."
     case .failed(let why): return "Not removed: \(why)"
     }

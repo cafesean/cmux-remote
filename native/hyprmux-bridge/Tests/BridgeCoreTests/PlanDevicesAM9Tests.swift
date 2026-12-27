@@ -73,10 +73,10 @@ final class PlanDevicesAM9Tests: XCTestCase {
     let srv = FakeServer()
     let r = DeviceRemoval.removeLocal(keys: [LocalDevice(id: "c1", hubDeviceId: nil, installId: nil)], server: srv)
     XCTAssertEqual(srv.revoked, ["c1"])
-    XCTAssertTrue(r.text.contains("Removed from this Mac"), r.text)
-    XCTAssertFalse(r.text.contains("plan"), r.text)
+    XCTAssertEqual(r.text, "Removed from this Mac.")
     let withInstall = DeviceRemoval.removeLocal(keys: [LocalDevice(id: "a1", hubDeviceId: nil, installId: "inst-A")], server: srv)
-    XCTAssertEqual(withInstall, .removed(keys: 1), "an install id reaches the plan (hub mark), so it is removed from the plan")
+    XCTAssertEqual(withInstall, .removed(keys: 1), "an install id reaches the plan (hub mark), so it is removed everywhere")
+    XCTAssertEqual(withInstall.text, "Removed.")
   }
 
   /// Wired: real URLSession to core's loopback routes, the list body shaped as server.js list() sends it.

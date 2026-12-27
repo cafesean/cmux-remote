@@ -865,12 +865,12 @@ final class MenuController: NSObject, NSApplicationDelegate, NSMenuDelegate, NSW
       DispatchQueue.main.async {
         let alert = NSAlert()
         alert.messageText = "Devices on your plan"
-        alert.informativeText = rows.isEmpty ? "No devices." : "Pick a device to remove it from your plan and from this Mac."
+        alert.informativeText = rows.isEmpty ? "No devices." : "Pick a device to remove."
         alert.addButton(withTitle: "Close")
         // p63 0.6.62: the person picks the device (not only the first row).
         let pick = NSPopUpButton(frame: NSRect(x: 0, y: 0, width: 320, height: 26), pullsDown: false)
         for r in rows { pick.menu?.addItem(withTitle: r.title, action: nil, keyEquivalent: "") }   // two phones may share a name
-        if !rows.isEmpty { alert.accessoryView = pick; alert.addButton(withTitle: "Remove from plan") }
+        if !rows.isEmpty { alert.accessoryView = pick; alert.addButton(withTitle: "Remove") }
         guard alert.runModal() == .alertSecondButtonReturn, rows.indices.contains(pick.indexOfSelectedItem) else { return }
         let row = rows[pick.indexOfSelectedItem]
         guard let srv else { self?.showRemoval(row, .failed("this Mac's core is not running.")); return }
