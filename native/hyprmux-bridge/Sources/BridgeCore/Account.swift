@@ -233,9 +233,11 @@ public struct LocalDevice: Equatable, Sendable {
   public var installId: String?
   public var deviceName: String?
   public var createdAt: Double?
-  public init(id: String, hubDeviceId: String?, installId: String?, deviceName: String? = nil, createdAt: Double? = nil) {
+  /// true for this Mac's own window key (paired on the Mac itself, pairing.js mintLocal): not a phone.
+  public var local: Bool
+  public init(id: String, hubDeviceId: String?, installId: String?, deviceName: String? = nil, createdAt: Double? = nil, local: Bool = false) {
     self.id = id; self.hubDeviceId = hubDeviceId; self.installId = installId
-    self.deviceName = deviceName; self.createdAt = createdAt
+    self.deviceName = deviceName; self.createdAt = createdAt; self.local = local
   }
 }
 
@@ -249,11 +251,11 @@ public struct PlanDevice: Equatable, Sendable {
 
 public enum DeviceList {
   /// The union of the hub rows and this Mac's keys, one line per phone. Hub rows first, as the hub lists them; then each
-  /// phone with no hub row, by its device name and paired date.
+  /// phone with no hub row, by its device name and paired date. This Mac's own window key (local) is never listed.
   public static func merge(hub rows: [HubDevice], locals: [LocalDevice], timeZone: TimeZone = .current) -> [PlanDevice] {
     var out = rows.map { PlanDevice(title: $0.deviceId, row: $0, keys: DeviceRemoval.localKeys(for: $0, in: locals)) }
     var groups: [[LocalDevice]] = []
-    for k in locals where !rows.contains(where: { !DeviceRemoval.localKeys(for: $0, in: [k]).isEmpty }) {
+    for k in locals where !k.local && !rows.contains(where: { !DeviceRemoval.localKeys(for: $0, in: [k]).isEmpty }) {
       if let i = groups.firstIndex(where: { $0.contains(where: { samePhone($0, k) }) }) { groups[i].append(k) } else { groups.append([k]) }
     }
     out += groups.map { PlanDevice(title: title($0, timeZone: timeZone), row: nil, keys: $0) }
@@ -282,12 +284,15 @@ public protocol LocalServer: AnyObject {
 /// What one "Remove from plan" did, shown in the menu. Only .removed means this Mac's key is dead.
 public enum RemovalResult: Equatable, Sendable {
   case removed(keys: Int)
+  /// p63 AM-9: a phone with no install id: nothing names it to the hub, so only this Mac's key is gone.
+  case removedFromThisMac(keys: Int)
   case notOnThisMac
   case failed(String)
 
   public var text: String {
     switch self {
     case .removed: return "Removed from your plan and from this Mac."
+    case .removedFromThisMac: return "Removed from this Mac. Other Macs keep their key for it until you remove it there."
     case .notOnThisMac: return "Removed from your plan, but not removed on this Mac: no key on this Mac belongs to it."
     case .failed(let why): return "Not removed: \(why)"
     }
@@ -317,10 +322,11 @@ public enum DeviceRemoval {
   }
 
   /// p63 AM-9: a phone with no hub row. Each of its keys goes through core's DELETE /api/pair/devices/:id, which kills the
-  /// key, writes the tombstone and sets the hub mark by install id (AM-8), so its keys on the other Macs die too.
+  /// key, writes the tombstone and sets the hub mark by install id (AM-8), so its keys on the other Macs die too. With no
+  /// install id core has nothing to mark, so the result says this Mac only.
   public static func removeLocal(keys: [LocalDevice], server: LocalServer) -> RemovalResult {
     guard !keys.isEmpty else { return .failed("no key on this Mac belongs to it.") }
     for k in keys where !server.revokeDevice(localId: k.id) { return .failed("this Mac did not revoke its key.") }
-    return .removed(keys: keys.count)
+    return keys.contains { $0.installId != nil } ? .removed(keys: keys.count) : .removedFromThisMac(keys: keys.count)
   }
 }

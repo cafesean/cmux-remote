@@ -54,6 +54,31 @@ final class PlanDevicesAM9Tests: XCTestCase {
     if case .failed = DeviceRemoval.removeLocal(keys: [], server: srv) {} else { XCTFail("no key is never 'removed'") }
   }
 
+  /// Captain BACK 37ab5eab (1): the Mac's own window key (local: true) is not a phone; it is never listed, so never removed.
+  func testThisMacsOwnWindowKeyIsNotListed() {
+    let cfg = URLSessionConfiguration.ephemeral
+    cfg.protocolClasses = [StubHubProtocol.self]
+    StubHubProtocol.handler = { r in
+      (200, ["devices": [["id": "w1", "deviceName": "HyprMux on this Mac", "createdAt": 1_798_192_800_000, "local": true, "canInvite": true],
+                         ["id": "k5", "deviceName": "Phone", "createdAt": 1_798_192_800_000, "local": false, "installId": "inst-code"]]])
+    }
+    defer { StubHubProtocol.handler = nil }
+    let local = LoopbackServer(transport: HTTPHubTransport(base: URL(string: "http://127.0.0.1:4123")!, session: URLSession(configuration: cfg)), token: "ST")
+    let list = DeviceList.merge(hub: [], locals: local.localDevices() ?? [], timeZone: utc)
+    XCTAssertEqual(list.flatMap { $0.keys.map(\.id) }, ["k5"], "the Mac's own window key is left out")
+  }
+
+  /// Captain BACK 37ab5eab (2): a phone with no install id is removed from this Mac only, and the text says so.
+  func testPhoneWithNoInstallIdSaysRemovedFromThisMacOnly() {
+    let srv = FakeServer()
+    let r = DeviceRemoval.removeLocal(keys: [LocalDevice(id: "c1", hubDeviceId: nil, installId: nil)], server: srv)
+    XCTAssertEqual(srv.revoked, ["c1"])
+    XCTAssertTrue(r.text.contains("Removed from this Mac"), r.text)
+    XCTAssertFalse(r.text.contains("plan"), r.text)
+    let withInstall = DeviceRemoval.removeLocal(keys: [LocalDevice(id: "a1", hubDeviceId: nil, installId: "inst-A")], server: srv)
+    XCTAssertEqual(withInstall, .removed(keys: 1), "an install id reaches the plan (hub mark), so it is removed from the plan")
+  }
+
   /// Wired: real URLSession to core's loopback routes, the list body shaped as server.js list() sends it.
   func testWiredLoopbackListsAndRemovesCodeOnlyPhone() {
     let cfg = URLSessionConfiguration.ephemeral
