@@ -434,6 +434,17 @@ public final class BridgeSession {
     }
   }
 
+  /// p63 AM-9: the menu list, hub rows plus this Mac's keys with no hub row (code-paired phones); hub rows only without core.
+  public func planDevices(server: LocalServer?) -> [PlanDevice] {
+    DeviceList.merge(hub: devices(), locals: server?.localDevices() ?? [])
+  }
+
+  /// A hub row goes the 0.6.62 way (needs the sign-in); a phone with no hub row is removed through core alone.
+  public func removeFromPlan(_ entry: PlanDevice, server: LocalServer) -> RemovalResult {
+    guard let row = entry.row else { return DeviceRemoval.removeLocal(keys: entry.keys, server: server) }
+    return removeFromPlan(row: row, server: server)
+  }
+
   public func removeFromPlan(row: HubDevice, server: LocalServer) -> RemovalResult {
     guard let b = bearer else { return .failed("this Mac is signed out.") }
     return DeviceRemoval.remove(row: row, transport: hub, bearer: b, server: server)

@@ -225,13 +225,51 @@ public struct HubDevice: Equatable, Sendable {
   public var deviceId: String
 }
 
-/// One paired key on this Mac (server.js GET /api/pair/devices): its local id and the hub ids it is bound to.
+/// One paired key on this Mac (server.js GET /api/pair/devices): its local id, the hub ids it is bound to, its name and
+/// when it was paired (createdAt, ms since 1970).
 public struct LocalDevice: Equatable, Sendable {
   public var id: String
   public var hubDeviceId: String?
   public var installId: String?
-  public init(id: String, hubDeviceId: String?, installId: String?) {
+  public var deviceName: String?
+  public var createdAt: Double?
+  public init(id: String, hubDeviceId: String?, installId: String?, deviceName: String? = nil, createdAt: Double? = nil) {
     self.id = id; self.hubDeviceId = hubDeviceId; self.installId = installId
+    self.deviceName = deviceName; self.createdAt = createdAt
+  }
+}
+
+/// p63 AM-9: one line of "Devices on your plan". A hub row (with this Mac's keys for it), or a phone only this Mac knows
+/// (paired by code, no hub row): its keys, merged by hubDeviceId / installId.
+public struct PlanDevice: Equatable, Sendable {
+  public var title: String
+  public var row: HubDevice?
+  public var keys: [LocalDevice]
+}
+
+public enum DeviceList {
+  /// The union of the hub rows and this Mac's keys, one line per phone. Hub rows first, as the hub lists them; then each
+  /// phone with no hub row, by its device name and paired date.
+  public static func merge(hub rows: [HubDevice], locals: [LocalDevice], timeZone: TimeZone = .current) -> [PlanDevice] {
+    var out = rows.map { PlanDevice(title: $0.deviceId, row: $0, keys: DeviceRemoval.localKeys(for: $0, in: locals)) }
+    var groups: [[LocalDevice]] = []
+    for k in locals where !rows.contains(where: { !DeviceRemoval.localKeys(for: $0, in: [k]).isEmpty }) {
+      if let i = groups.firstIndex(where: { $0.contains(where: { samePhone($0, k) }) }) { groups[i].append(k) } else { groups.append([k]) }
+    }
+    out += groups.map { PlanDevice(title: title($0, timeZone: timeZone), row: nil, keys: $0) }
+    return out
+  }
+
+  static func samePhone(_ a: LocalDevice, _ b: LocalDevice) -> Bool {
+    (a.hubDeviceId != nil && a.hubDeviceId == b.hubDeviceId) || (a.installId != nil && a.installId == b.installId)
+  }
+
+  static func title(_ keys: [LocalDevice], timeZone: TimeZone) -> String {
+    let name = keys.compactMap(\.deviceName).first { !$0.isEmpty } ?? keys[0].id
+    guard let ms = keys.compactMap(\.createdAt).min() else { return name }
+    let f = DateFormatter()
+    f.locale = Locale(identifier: "en_US_POSIX"); f.timeZone = timeZone; f.dateFormat = "yyyy-MM-dd"
+    return "\(name), paired \(f.string(from: Date(timeIntervalSince1970: ms / 1000)))"
   }
 }
 
@@ -276,5 +314,13 @@ public enum DeviceRemoval {
       return .failed(keys.isEmpty ? "the hub did not remove it from your plan." : "its key on this Mac is revoked, but the hub did not remove it from your plan.")
     }
     return keys.isEmpty ? .notOnThisMac : .removed(keys: keys.count)
+  }
+
+  /// p63 AM-9: a phone with no hub row. Each of its keys goes through core's DELETE /api/pair/devices/:id, which kills the
+  /// key, writes the tombstone and sets the hub mark by install id (AM-8), so its keys on the other Macs die too.
+  public static func removeLocal(keys: [LocalDevice], server: LocalServer) -> RemovalResult {
+    guard !keys.isEmpty else { return .failed("no key on this Mac belongs to it.") }
+    for k in keys where !server.revokeDevice(localId: k.id) { return .failed("this Mac did not revoke its key.") }
+    return .removed(keys: keys.count)
   }
 }

@@ -80,7 +80,8 @@ public final class LoopbackServer: LocalServer {
     guard case .response(200, let d) = r, let j = HubEnvelope.json(d), let list = j["devices"] as? [[String: Any]] else { return nil }
     return list.compactMap {
       guard let id = $0["id"] as? String else { return nil }
-      return LocalDevice(id: id, hubDeviceId: $0["hubDeviceId"] as? String, installId: $0["installId"] as? String)
+      return LocalDevice(id: id, hubDeviceId: $0["hubDeviceId"] as? String, installId: $0["installId"] as? String,
+                         deviceName: $0["deviceName"] as? String, createdAt: ($0["createdAt"] as? NSNumber)?.doubleValue)
     }
   }
 

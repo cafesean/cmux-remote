@@ -859,8 +859,9 @@ final class MenuController: NSObject, NSApplicationDelegate, NSMenuDelegate, NSW
 
   @objc func showDevices() {
     guard let s = session else { return }
+    let srv = loopback()
     DispatchQueue.global().async { [weak self] in
-      let rows = s.devices()
+      let rows = s.planDevices(server: srv)   // p63 AM-9: code-paired phones (no hub row) are listed too
       DispatchQueue.main.async {
         let alert = NSAlert()
         alert.messageText = "Devices on your plan"
@@ -868,13 +869,13 @@ final class MenuController: NSObject, NSApplicationDelegate, NSMenuDelegate, NSW
         alert.addButton(withTitle: "Close")
         // p63 0.6.62: the person picks the device (not only the first row).
         let pick = NSPopUpButton(frame: NSRect(x: 0, y: 0, width: 320, height: 26), pullsDown: false)
-        pick.addItems(withTitles: rows.map(\.deviceId))
+        for r in rows { pick.menu?.addItem(withTitle: r.title, action: nil, keyEquivalent: "") }   // two phones may share a name
         if !rows.isEmpty { alert.accessoryView = pick; alert.addButton(withTitle: "Remove from plan") }
         guard alert.runModal() == .alertSecondButtonReturn, rows.indices.contains(pick.indexOfSelectedItem) else { return }
         let row = rows[pick.indexOfSelectedItem]
-        guard let srv = self?.loopback() else { self?.showRemoval(row, .failed("this Mac's core is not running.")); return }
+        guard let srv else { self?.showRemoval(row, .failed("this Mac's core is not running.")); return }
         DispatchQueue.global().async {
-          let result = s.removeFromPlan(row: row, server: srv)
+          let result = s.removeFromPlan(row, server: srv)
           CoreLog.append("remove-from-plan", [("result", "\(result)")], logsDir: paths.logsDir)
           DispatchQueue.main.async { self?.showRemoval(row, result) }
         }
@@ -882,9 +883,9 @@ final class MenuController: NSObject, NSApplicationDelegate, NSMenuDelegate, NSW
     }
   }
 
-  func showRemoval(_ row: HubDevice, _ result: RemovalResult) {
+  func showRemoval(_ row: PlanDevice, _ result: RemovalResult) {
     let a = NSAlert()
-    a.messageText = row.deviceId
+    a.messageText = row.title
     a.informativeText = result.text
     a.addButton(withTitle: "Close")
     a.runModal()
