@@ -1,17 +1,15 @@
 'use strict';
-// p6 S-002 / S-006(renderer) / S-007(contract) / S-010 — the CLI half of the handoff feature.
+// p6 S-002 / S-006(renderer) / S-007(contract) — the CLI half of the handoff feature.
 //
 // S-002  buildBrief renders `last seen by session …` / `origin unknown` per selected epic (§6.5).
 // S-006  buildBrief is widened to the four kind-prefixed selector forms (§6.8's table) — this file
 //        owns the RENDERER assertions.
 // S-007  the seed contract numbers (116-byte line, 117-byte join, 12171 max override).
-// S-010  `radar handoff` as an HTTP client with §M5's exact exit codes, proven against a stub
-//        server on an EPHEMERAL port — never 8080, never the real ~/.radar.
-const { test, before, after } = require('node:test');
+// RSW-10 `radar handoff` is gone (the server routes it called were removed).
+const { test } = require('node:test');
 const assert = require('node:assert');
 const fs = require('fs');
 const fsp = require('fs/promises');
-const http = require('http');
 const os = require('os');
 const path = require('path');
 const { Readable } = require('stream');
@@ -322,215 +320,14 @@ test('§6.8 seed contract: the appended line is 116 bytes, the join costs 117, t
     'one more override byte must blow the cap — a 12288-byte override is never acceptable');
 });
 
-// ---- S-010: `radar handoff` — an HTTP client with §M5's exact exit codes -------------------------
+// ---- RSW-10: `radar handoff` is gone with the server routes it called --------------------------
 
-const TOKEN_REF = 'RADAR_P6_TEST_TOKEN';
-before(() => { process.env[TOKEN_REF] = 'tok-123'; });
-after(() => { delete process.env[TOKEN_REF]; });
-
-// A stub server on an EPHEMERAL port. Every request is recorded so a test can assert what the CLI
-// sent — headers, URL shape, body — not just what it printed.
-async function withServer(handler, fn) {
-  const reqs = [];
-  const srv = http.createServer((req, res) => {
-    let raw = '';
-    req.setEncoding('utf8');
-    req.on('data', (d) => { raw += d; });
-    req.on('end', () => {
-      const rec = { method: req.method, url: req.url, headers: req.headers, body: raw ? JSON.parse(raw) : null };
-      reqs.push(rec);
-      handler(rec, res);
-    });
-  });
-  await new Promise((r) => srv.listen(0, '127.0.0.1', r));
-  const base = `http://127.0.0.1:${srv.address().port}`;
-  try {
-    return await fn(base, reqs);
-  } finally {
-    await new Promise((r) => srv.close(r));
-  }
-}
-
-async function cliDir(base) {
-  const dir = await fsp.mkdtemp(path.join(os.tmpdir(), 'radar-p6-cli-'));
-  await fsp.writeFile(path.join(dir, 'config.json'),
-    JSON.stringify({ configVersion: 1, serverBaseUrl: base, serverTokenRef: TOKEN_REF, repos: [] }));
-  return dir;
-}
-
-const reply = (res, status, body) => {
-  const s = JSON.stringify(body);
-  res.writeHead(status, { 'content-type': 'application/json' });
-  res.end(s);
-};
-
-const PREVIEW_OK = { v: 1, plan: { previewId: 'p-1', handoffId: 'h-1', sessionUuid: 'u-1', seedText: 'seed' }, hash: 'h'.repeat(64) };
-
-test('--dry posts preview ONLY: bearer header, no query string, plan printed, exit 0, nothing written', async () => {
-  await withServer((req, res) => reply(res, 200, PREVIEW_OK), async (base, reqs) => {
-    const dir = await cliDir(base);
-    const c = capture();
-    assert.strictEqual(await main(['--dir', dir, 'handoff', 'PROJ-900', 'worktrees', '--dry'], c.io), 0);
-    assert.strictEqual(reqs.length, 1, 'preview only — never a commit under --dry');
-    assert.strictEqual(reqs[0].method, 'POST');
-    assert.strictEqual(reqs[0].url, '/api/radar/handoff/preview');
-    assert.ok(!reqs[0].url.includes('?'), 'a token in the URL is a leak (§7.1)');
-    assert.strictEqual(reqs[0].headers.authorization, 'Bearer tok-123');
-    assert.deepStrictEqual(reqs[0].body, { selectors: ['PROJ-900', 'worktrees'] });
-    assert.match(c.stdout(), /p-1/);
-    // The CLI wrote NOTHING: config.json is still the only file in the radar dir (principle 8).
-    assert.deepStrictEqual((await fsp.readdir(dir)).sort(), ['config.json']);
-    await fsp.rm(dir, { recursive: true, force: true });
-  });
-});
-
-test('a typed `y` posts exactly one commit carrying {previewId, hash, idempotencyKey}', async () => {
-  await withServer((req, res) => {
-    if (req.url === '/api/radar/handoff/preview') return reply(res, 200, PREVIEW_OK);
-    return reply(res, 201, { handoffId: 'h-1', status: 'active', sessionId: 'u-1', factKeys: [] });
-  }, async (base, reqs) => {
-    const dir = await cliDir(base);
-    const c = capture('y\n');
-    assert.strictEqual(await main(['--dir', dir, 'handoff', 'PROJ-900'], c.io), 0);
-    assert.strictEqual(reqs.length, 2);
-    assert.strictEqual(reqs[1].url, '/api/radar/handoff');
-    assert.strictEqual(reqs[1].body.previewId, 'p-1');
-    assert.strictEqual(reqs[1].body.hash, 'h'.repeat(64));
-    assert.match(reqs[1].body.idempotencyKey, /^[A-Za-z0-9_-]{1,128}$/, 'the §7.1 key grammar');
-    assert.match(reqs[1].body.idempotencyKey, /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/, 'minted fresh, uuid v4');
-    assert.match(c.stdout(), /h-1/);
-    assert.deepStrictEqual((await fsp.readdir(dir)).sort(), ['config.json'], 'the CLI writes no p6 state');
-    await fsp.rm(dir, { recursive: true, force: true });
-  });
-});
-
-test('any answer but `y` declines: exit 1, nothing further posted', async () => {
-  await withServer((req, res) => reply(res, 200, PREVIEW_OK), async (base, reqs) => {
-    const dir = await cliDir(base);
-    const c = capture('n\n');
-    assert.strictEqual(await main(['--dir', dir, 'handoff', 'PROJ-900'], c.io), 1);
-    assert.strictEqual(reqs.length, 1, 'the commit was never posted');
-    assert.match(c.stderr(), /declined/);
-    await fsp.rm(dir, { recursive: true, force: true });
-  });
-});
-
-test('a 202 is a success: the dispatch is unconfirmed, not failed — exit 0', async () => {
-  await withServer((req, res) => {
-    if (req.url === '/api/radar/handoff/preview') return reply(res, 200, PREVIEW_OK);
-    return reply(res, 202, { handoffId: 'h-1', status: 'unconfirmed', sessionId: 'u-1', factKeys: [] });
-  }, async (base) => {
-    const dir = await cliDir(base);
-    const c = capture('y\n');
-    assert.strictEqual(await main(['--dir', dir, 'handoff', 'PROJ-900'], c.io), 0);
-    assert.match(c.stdout(), /unconfirmed/);
-    await fsp.rm(dir, { recursive: true, force: true });
-  });
-});
-
-test('server unreachable: the §M5 message names the base URL, exit 3, nothing was changed', async () => {
-  // Take a port the OS just proved free, then close it, so the connect is refused.
-  const srv = http.createServer(() => {});
-  await new Promise((r) => srv.listen(0, '127.0.0.1', r));
-  const base = `http://127.0.0.1:${srv.address().port}`;
-  await new Promise((r) => srv.close(r));
-  const dir = await cliDir(base);
-  const c = capture();
-  assert.strictEqual(await main(['--dir', dir, 'handoff', 'PROJ-900'], c.io), 3);
-  assert.ok(c.stderr().includes(`radar: the radar server at ${base} is not reachable (`), c.stderr());
-  assert.match(c.stderr(), /p6 state is written only by the server; nothing was changed\./);
-  assert.deepStrictEqual((await fsp.readdir(dir)).sort(), ['config.json']);
-  await fsp.rm(dir, { recursive: true, force: true });
-});
-
-test('a 401 answers exactly like unreachable: exit 3 with the changed-nothing message', async () => {
-  await withServer((req, res) => reply(res, 401, { error: 'unauthorized' }), async (base) => {
-    const dir = await cliDir(base);
-    const c = capture();
-    assert.strictEqual(await main(['--dir', dir, 'handoff', 'PROJ-900'], c.io), 3);
-    assert.match(c.stderr(), /HTTP 401/);
-    assert.match(c.stderr(), /nothing was changed/);
-    await fsp.rm(dir, { recursive: true, force: true });
-  });
-});
-
-test('409 viewer_readonly: exit 3, the body is surfaced naming leaderBaseUrl, nothing written', async () => {
-  await withServer((req, res) => reply(res, 409, { error: 'viewer_readonly', message: 'this server is a viewer', leaderBaseUrl: 'http://leader:8080' }), async (base) => {
-    const dir = await cliDir(base);
-    const c = capture();
-    assert.strictEqual(await main(['--dir', dir, 'handoff', 'PROJ-900'], c.io), 3);
-    assert.match(c.stderr(), /viewer_readonly/);
-    assert.match(c.stderr(), /http:\/\/leader:8080/);
-    assert.deepStrictEqual((await fsp.readdir(dir)).sort(), ['config.json']);
-    await fsp.rm(dir, { recursive: true, force: true });
-  });
-});
-
-test('any other non-2xx exits 5 and prints error + message + incidentId as bare lines — never a list (§7.3)', async () => {
-  await withServer((req, res) => reply(res, 422, { error: 'selector_unresolved', message: 'a selector resolved to nothing', incidentId: 'inc-1' }), async (base) => {
-    const dir = await cliDir(base);
-    const c = capture();
-    assert.strictEqual(await main(['--dir', dir, 'handoff', 'nope:x'], c.io), 5);
-    assert.strictEqual(c.stderr(), 'selector_unresolved\na selector resolved to nothing\ninc-1\n',
-      'exactly three lines — no selector list, no expansion');
-    await fsp.rm(dir, { recursive: true, force: true });
-  });
-});
-
-test('a body without incidentId prints exactly two lines (§7.1: the id is optional, per code)', async () => {
-  await withServer((req, res) => {
-    if (req.url === '/api/radar/handoff/preview') return reply(res, 200, PREVIEW_OK);
-    return reply(res, 409, { error: 'preview_expired', message: 'the plan expired' });
-  }, async (base) => {
-    const dir = await cliDir(base);
-    const c = capture('y\n');
-    assert.strictEqual(await main(['--dir', dir, 'handoff', 'PROJ-900'], c.io), 5);
-    assert.strictEqual(c.stderr(), 'preview_expired\nthe plan expired\n');
-    await fsp.rm(dir, { recursive: true, force: true });
-  });
-});
-
-test('handoff show GETs one id and prints the Handoff projection as one block', async () => {
-  const HANDOFF = { id: 'h-123', status: 'active', selectors: ['epic:PROJ-900'], factKeys: [], sessionId: 'u-1', machine: 'mac-test', pid: 1, psStartedAt: null, bridgeSessionId: null, logPath: '/l', transcriptPath: '/t', dispatchedAt: 'd', confirmedAt: null, unconfirmedAt: null, terminalAt: null };
-  await withServer((req, res) => reply(res, 200, HANDOFF), async (base, reqs) => {
-    const dir = await cliDir(base);
-    const c = capture();
-    assert.strictEqual(await main(['--dir', dir, 'handoff', 'show', 'h-123'], c.io), 0);
-    assert.strictEqual(reqs[0].method, 'GET');
-    assert.strictEqual(reqs[0].url, '/api/radar/handoff/h-123');
-    assert.strictEqual(reqs[0].headers.authorization, 'Bearer tok-123');
-    assert.strictEqual(JSON.parse(c.stdout()).id, 'h-123');
-    await fsp.rm(dir, { recursive: true, force: true });
-  });
-});
-
-test('handoff show: an unknown id prints the 404 body and exits 4', async () => {
-  await withServer((req, res) => reply(res, 404, { error: 'handoff_not_found', message: 'no such handoff' }), async (base) => {
-    const dir = await cliDir(base);
-    const c = capture();
-    assert.strictEqual(await main(['--dir', dir, 'handoff', 'show', 'h-nope'], c.io), 4);
-    assert.match(c.stderr(), /handoff_not_found/);
-    await fsp.rm(dir, { recursive: true, force: true });
-  });
-});
-
-test('usage is exit 1, and there is NO LISTING COMMAND of any kind (§M5, §8)', async () => {
-  const dir = await fsp.mkdtemp(path.join(os.tmpdir(), 'radar-p6-usage-'));
+test('radar handoff is an unknown command now: non-zero exit, help printed, not in HELP', async () => {
+  const dir = await fsp.mkdtemp(path.join(os.tmpdir(), 'radar-p6-nohandoff-'));
   await fsp.writeFile(path.join(dir, 'config.json'), JSON.stringify({ configVersion: 1, repos: [] }));
-
-  let c = capture();
-  assert.strictEqual(await main(['--dir', dir, 'handoff'], c.io), 1, 'no selectors is usage');
-  assert.match(c.stderr(), /usage: radar handoff/);
-
-  c = capture();
-  assert.strictEqual(await main(['--dir', dir, 'handoff', 'show'], c.io), 1, 'show with no id is usage');
-
-  c = capture();
-  assert.strictEqual(await main(['--dir', dir, 'handoff', 'show', 'h-1', 'h-2'], c.io), 1, 'show takes exactly one id');
-
-  // The plural is not a command: it falls through to unknown-command, and no request is made.
-  c = capture();
-  const plural = 'handoff' + 's';
-  assert.notStrictEqual(await main(['--dir', dir, plural], c.io), 0);
+  const c = capture();
+  assert.notStrictEqual(await main(['--dir', dir, 'handoff', 'PROJ-1'], c.io), 0);
+  assert.match(c.stderr(), /unknown command "handoff"/);
+  assert.doesNotMatch(require('../radar/radar-cli').HELP, /radar handoff/);
   await fsp.rm(dir, { recursive: true, force: true });
 });

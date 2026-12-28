@@ -599,8 +599,8 @@ npm run radar -- help            # tag / decide / decided / flag
 
 The server mounts no radar: the `/api/radar/*` routes, the Radar tab and the inbox were taken out
 in RSW-10 (radar never ran on a Bridge, which serves on a socket). Every `/api/radar/*` path answers
-404. The `radar` CLI above still scans and prints on its own; its `handoff` subcommand needed those
-routes and now gets a 404.
+404. The `radar` CLI above still scans and prints on its own; its `handoff` subcommand, which called
+those routes, is gone too.
 
 ### Deploy notes
 
@@ -622,7 +622,7 @@ and move / press / drag / release the left button (`/api/cmux/screen/mouse` `{ty
 moves capped 30/s and coalesced, a held button with no drag/up for 5 s gets a safety release).
 A Bridge with no `BRIDGE_SECRET` on a non-loopback host never serves the screen: every screen route
 answers `403 screen_disabled` there. A person can turn viewing or control off on one Mac by writing
-`SCREEN_VIEW=0` or `SCREEN_CONTROL=0` in its Bridge settings file (the Bridge writes neither key); that
+`SCREEN_VIEW=0` or `SCREEN_CONTROL=0` (or `false`, `no`, `off`) in its Bridge settings file (the Bridge writes neither key); that
 part then answers `403 screen_disabled`. macOS charges the grants to the binary the
 LaunchAgent runs (the `node` binary, or the compiled hypermux binary), not to `osascript`:
 Screen Recording (System Settings > Privacy & Security > Screen & System Audio Recording) for view,

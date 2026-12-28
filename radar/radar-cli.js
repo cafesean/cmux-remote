@@ -451,59 +451,6 @@ function buildBrief(state, selectors, opts) {
   return { text: out.join('\n') + '\n', items: items.length, unknown, repos: Array.from(repos) };
 }
 
-// ---- handoff client (§M5) ------------------------------------------------------------------------
-
-// The `radar handoff` subcommand is an HTTP CLIENT and nothing else. radar/store.js's queue
-// serialises writers within ONE process — no flock, no O_EXCL — so a CLI that wrote p6 state would
-// be the second writer principle 8 forbids. Every mutation goes to the server; if the server is
-// unreachable the command fails with a stated error and changes nothing. The token travels in the
-// Authorization header, NEVER in the URL (§7.1).
-function httpJson(method, url, token, body) {
-  return new Promise((resolve, reject) => {
-    const u = new URL(url);
-    const mod = u.protocol === 'https:' ? require('https') : require('http');
-    const payload = body === undefined ? null : JSON.stringify(body);
-    const headers = { accept: 'application/json', connection: 'close' };
-    if (token) headers.authorization = `Bearer ${token}`;
-    if (payload !== null) { headers['content-type'] = 'application/json'; headers['content-length'] = Buffer.byteLength(payload); }
-    // u.pathname only — a query string is where a token could leak, so none is ever sent.
-    const req = mod.request({ hostname: u.hostname, port: u.port || (u.protocol === 'https:' ? 443 : 80), path: u.pathname, method, headers }, (res) => {
-      let raw = '';
-      res.setEncoding('utf8');
-      res.on('data', (d) => { raw += d; });
-      res.on('end', () => {
-        let parsed = null;
-        try { parsed = JSON.parse(raw); } catch (_) { parsed = null; }
-        resolve({ status: res.statusCode, body: parsed, raw });
-      });
-    });
-    req.on('error', reject);
-    if (payload !== null) req.write(payload);
-    req.end();
-  });
-}
-
-// One line from stdin, for the typed confirmation. No readline machinery: collect until '\n' or EOF.
-function readLine(stream) {
-  return new Promise((resolve) => {
-    let buf = '';
-    const finish = (s) => {
-      stream.removeListener('data', onData);
-      stream.removeListener('end', onEnd);
-      stream.removeListener('error', onEnd);
-      if (typeof stream.pause === 'function') stream.pause();
-      resolve(s);
-    };
-    const onData = (d) => { buf += d; const i = buf.indexOf('\n'); if (i !== -1) finish(buf.slice(0, i)); };
-    const onEnd = () => finish(buf);
-    if (typeof stream.setEncoding === 'function') { try { stream.setEncoding('utf8'); } catch (_) { /* object-mode stream */ } }
-    stream.on('data', onData);
-    stream.on('end', onEnd);
-    stream.on('error', onEnd);
-    if (typeof stream.resume === 'function') stream.resume();
-  });
-}
-
 // observations.jsonl is append-only NDJSON (§4.5). An absent file means no observations — the
 // brief renders `origin unknown`, never an error — and a truncated final line is skipped, because
 // a half-written record must not cost the brief the whole relation.
@@ -549,8 +496,6 @@ const HELP = `radar — derived truth for the repos, worktrees and epics on this
   radar flag <epic> <on|off|n/a>              assert feature-flag state (never auto-detected)
   radar done <epic>                           check the 9 TRUE DONE conditions; exit 0 only if done
   radar brief <epic|worktrees|orphans> ...    print the handoff prompt for a selection
-  radar handoff <selector> [more...] [--dry]  dispatch the selection via the radar server (--dry: preview only)
-  radar handoff show <handoffId>              print one handoff by id (no listing command exists, by design)
   radar work [--selectable] [--source S] [--all]  list WorkRefs: native status, canonical, route
   radar route <urn>                           show the resolved target for one WorkRef, or why there is none
 
@@ -669,77 +614,6 @@ async function main(argv, io) {
         // Unresolved selectors are a failure, not a footnote: a brief that silently dropped one
         // would hand off less work than was selected and nobody would notice.
         return b.items && !b.unknown.length ? 0 : 1;
-      }
-      case 'handoff': {
-        // §M5: an HTTP client, never a writer. Config names the server and the ENV VAR holding the
-        // token; the value is read here at use time and sent as a bearer header only. Exit codes
-        // are the contract: 0 ok · 1 usage/declined · 3 unreachable/401/viewer_readonly · 4 a 404
-        // from `show` · 5 any other non-2xx. There is deliberately NO listing form of any kind —
-        // a list is user work whatever it is labelled (§1, §8).
-        const { config } = await loadConfig(flags.config || path.join(radarDir, 'config.json'));
-        const base = String(config.serverBaseUrl || '').replace(/\/+$/, '');
-        const token = process.env[config.serverTokenRef];
-        const unreachable = (detail) => {
-          stderr.write(`radar: the radar server at ${base} is not reachable (${detail}).\n`);
-          stderr.write('p6 state is written only by the server; nothing was changed.\n');
-          return 3;
-        };
-        // One response -> one exit code. 401 and viewer_readonly are "wrong door", not a failed
-        // request: the remedy is the token or serverBaseUrl, so both print the changed-nothing
-        // message and exit 3. Everything else non-2xx prints `error` and `message` as two lines,
-        // plus `incidentId` as a third ONLY when the body carries one — never a list (§7.3).
-        const refused = (res) => {
-          const b = res.body || {};
-          if (res.status === 401) return unreachable(`HTTP 401 ${b.error || 'unauthorized'}`);
-          if (res.status === 409 && b.error === 'viewer_readonly') {
-            stderr.write(`radar: viewer_readonly — ${b.message || 'this server is a viewer'} (leader: ${b.leaderBaseUrl || 'unknown'})\n`);
-            stderr.write('p6 state is written only by the server; nothing was changed.\n');
-            return 3;
-          }
-          stderr.write(`${b.error || `http_${res.status}`}\n`);
-          stderr.write(`${b.message || (res.raw || '').trim()}\n`);
-          if (b.incidentId) stderr.write(`${b.incidentId}\n`);
-          return 5;
-        };
-
-        if (positional[1] === 'show') {
-          const id = positional[2];
-          if (!id || positional.length > 3) throw new Error('usage: radar handoff show <handoffId>');
-          let res;
-          try { res = await httpJson('GET', `${base}/api/radar/handoff/${encodeURIComponent(id)}`, token); }
-          catch (e) { return unreachable((e && (e.code || e.message)) || e); }
-          if (res.status === 404) { stderr.write(JSON.stringify(res.body, null, 2) + '\n'); return 4; }
-          if (res.status < 200 || res.status >= 300) return refused(res);
-          stdout.write(JSON.stringify(res.body, null, 2) + '\n');
-          return 0;
-        }
-
-        const sels = positional.slice(1);
-        if (!sels.length) throw new Error('usage: radar handoff <selector> [more...] [--dry]  |  radar handoff show <handoffId>');
-        let res;
-        try { res = await httpJson('POST', `${base}/api/radar/handoff/preview`, token, { selectors: sels }); }
-        catch (e) { return unreachable((e && (e.code || e.message)) || e); }
-        if (res.status < 200 || res.status >= 300) return refused(res);
-        stdout.write(JSON.stringify(res.body, null, 2) + '\n');
-        if (flags.dry) return 0;
-
-        // Outward action is always confirmed (§8): a typed `y`, exactly, or nothing is posted.
-        stdout.write('hand off? type y to dispatch: ');
-        const answer = await readLine((io && io.stdin) || process.stdin);
-        if (answer.trim() !== 'y') { stderr.write('radar: declined — nothing was dispatched\n'); return 1; }
-        const envelope = res.body || {};
-        const commitReq = {
-          previewId: (envelope.plan || {}).previewId,
-          hash: envelope.hash,
-          // Minted once per confirmed run (§7.1); the server's idempotency, not the CLI's memory,
-          // is what makes an accidental re-run safe.
-          idempotencyKey: require('crypto').randomUUID(),
-        };
-        try { res = await httpJson('POST', `${base}/api/radar/handoff`, token, commitReq); }
-        catch (e) { return unreachable((e && (e.code || e.message)) || e); }
-        if (res.status < 200 || res.status >= 300) return refused(res);
-        stdout.write(JSON.stringify(res.body, null, 2) + '\n');
-        return 0;
       }
       case 'tag': {
         // `--spec` selects the mod-specs write (alias append) rather than the branch write
