@@ -1689,12 +1689,12 @@ const screenWs = require('./lib/screen-ws').createScreenWs({
   deviceOf: (ctx) => { const cred = planCred(ctx.req, ctx.u); const dev = cred.kind === 'device' ? pairing.byId(cred.dev.id) : null;
     return dev && dev.keyHash === cred.dev.keyHash ? dev.id : null; },
   udp: screenUdp ? { offer: (req, hooks) => screenUdp.offer(lanSession(req), hooks) } : null,
-  // RD2-f (p57 § 6.3.1): this server holds the device record. A device with fitToDevice on whose hello carries
-  // points gets a fit want (serial Q5, stored at first fit); the Bridge adds its gate, journal and limits.
+  // RD2-f (p57 § 6.3.1): this server holds the device record. A device whose pref is not off (absent = on) and whose
+  // hello asks for fit (an iPad) with points gets a fit want (serial Q5, stored at first fit); the Bridge adds its gate, journal and limits.
   fitWant: (ctx, hello) => {
     const cred = planCred(ctx.req, ctx.u);
     const dev = cred.kind === 'device' ? pairing.byId(cred.dev.id) : null;
-    if (!dev || dev.fitToDevice !== true || dev.keyHash !== cred.dev.keyHash) return null;
+    if (!dev || dev.fitToDevice === false || dev.keyHash !== cred.dev.keyHash) return null;   // RD-FIT: pref absent = on; the hello's fit flag asks
     return fitLib.fitWant(dev, hello, pairing.fitSerial(dev.id));
   },
   // HMX-216 RD-CTRL: the paired device a screen socket was opened with (tunnel or direct door alike), with or without

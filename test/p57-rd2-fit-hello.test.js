@@ -28,7 +28,7 @@ test('validHello: old hello still valid; ptsW/ptsH/scale optional, validated; HE
   for (const bad of [{ ptsW: 0 }, { ptsW: -3 }, { ptsH: '834' }, { ptsH: NaN }, { ptsW: Infinity }, { ptsW: 9000 }, { scale: 0 }, { scale: 9 }, { scale: '2' }]) {
     assert.strictEqual(validHello({ ...APP_HELLO, ...bad }), false, JSON.stringify(bad));
   }
-  assert.deepStrictEqual([...HELLO_KEYS], ['t', 'v', 'codecs', 'maxW', 'maxH', 'maxFps', 'clientTs', 'ptsW', 'ptsH', 'scale']);
+  assert.deepStrictEqual([...HELLO_KEYS], ['t', 'v', 'codecs', 'maxW', 'maxH', 'maxFps', 'clientTs', 'ptsW', 'ptsH', 'scale', 'fit']);   // fit: HMX-216 RD-FIT
   for (const k of Object.keys(APP_HELLO)) assert.ok(HELLO_KEYS.includes(k), k);
 });
 
@@ -136,12 +136,12 @@ test('screen-stream: start op without fit is byte-identical to today; with fit i
 });
 
 // ---- pairing: prefs + serial on the device record ----
-test('pairing: fitToDevice default off, set per device, persisted; fitSerial stable u32 stored at first fit', async () => {
+test('pairing: fitToDevice default on (RD-FIT; only false is off), set per device, persisted; fitSerial stable u32 stored at first fit', async () => {
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'rd2p-'));
   const file = path.join(dir, 'devices.json');
   fs.writeFileSync(file, JSON.stringify({ devices: [{ id: 'a1b2c3d4e5f6', deviceName: 'phone', keyHash: 'h'.repeat(64), createdAt: 1 }] }));
   const p = createPairing({ file, serverToken: 'example-token', log: { error() {} } });
-  assert.deepStrictEqual(p.screenPrefs('a1b2c3d4e5f6'), { fitToDevice: false });
+  assert.deepStrictEqual(p.screenPrefs('a1b2c3d4e5f6'), { fitToDevice: true });
   assert.strictEqual(p.screenPrefs('nope'), null);
   assert.strictEqual(p.setScreenPrefs('nope', { fitToDevice: true }), 'not_found');
   assert.strictEqual(p.setScreenPrefs('a1b2c3d4e5f6', { fitToDevice: true }), 'ok');
@@ -165,23 +165,23 @@ async function pairOne(base, name) {
   assert.strictEqual(r.status, 200);
   return r.json.deviceKey;
 }
-test('POST /api/screen/prefs: own device credential only; default off; revoked refused; stored on the record', async () => {
+test('POST /api/screen/prefs: own device credential only; default on (RD-FIT); revoked refused; stored on the record', async () => {
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'rd2s-'));
   const devices = path.join(dir, 'devices.json');
   const s = await bootServer({ env: { SERVER_TOKEN: TOKEN, DEVICES_FILE: devices, PUBLIC_URL: 'https://mux.example.test' } });
   try {
     const key = await pairOne(s.base);
     const other = await pairOne(s.base, 'tablet');
-    assert.deepStrictEqual((await call(s.base, 'GET', '/api/screen/prefs', { token: key })).json, { fitToDevice: false }, 'off on a new pairing');
+    assert.deepStrictEqual((await call(s.base, 'GET', '/api/screen/prefs', { token: key })).json, { fitToDevice: true }, 'on for a new pairing (RD-FIT)');
     assert.strictEqual((await call(s.base, 'POST', '/api/screen/prefs', { body: { fitToDevice: true } })).status, 401);
     assert.strictEqual((await call(s.base, 'POST', '/api/screen/prefs', { token: TOKEN, body: { fitToDevice: true } })).status, 403, 'server token is not a device');
     assert.strictEqual((await call(s.base, 'POST', '/api/screen/prefs', { token: key, body: { fitToDevice: 'yes' } })).status, 400);
     assert.strictEqual((await call(s.base, 'POST', '/api/screen/prefs', { token: key, body: { fitToDevice: true, id: 'x' } })).status, 400);
-    const ok = await call(s.base, 'POST', '/api/screen/prefs', { token: key, body: { fitToDevice: true } });
-    assert.strictEqual(ok.status, 200); assert.deepStrictEqual(ok.json, { fitToDevice: true });
+    const ok = await call(s.base, 'POST', '/api/screen/prefs', { token: key, body: { fitToDevice: false } });
+    assert.strictEqual(ok.status, 200); assert.deepStrictEqual(ok.json, { fitToDevice: false });
     const recs = JSON.parse(fs.readFileSync(devices, 'utf8')).devices;
-    assert.deepStrictEqual(recs.map((d) => d.fitToDevice === true), [true, false], 'only the presenting device');
-    assert.deepStrictEqual((await call(s.base, 'GET', '/api/screen/prefs', { token: other })).json, { fitToDevice: false });
+    assert.deepStrictEqual(recs.map((d) => d.fitToDevice === false), [true, false], 'only the presenting device');
+    assert.deepStrictEqual((await call(s.base, 'GET', '/api/screen/prefs', { token: other })).json, { fitToDevice: true });
     const id = recs[0].id;
     assert.strictEqual((await call(s.base, 'DELETE', `/api/pair/devices/${id}`, { token: TOKEN })).status, 200);
     assert.strictEqual((await call(s.base, 'POST', '/api/screen/prefs', { token: key, body: { fitToDevice: false } })).status, 401, 'revoked');
