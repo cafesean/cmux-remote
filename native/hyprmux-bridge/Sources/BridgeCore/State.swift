@@ -105,7 +105,7 @@ public struct BridgeState: Sendable {
   }
 
   /// An existing env file keeps every line as written; only missing default keys are appended, never rewritten
-  /// (a user's own line stays). Runs before the upgrade restart (menu launch and core launch both call
+  /// (a user's SCREEN_CONTROL=0 stays; the server keeps that part off). Runs before the upgrade restart (menu launch and core launch both call
   /// ensure() first), so restarted agents read the appended keys.
   func appendMissingKeys() throws {
     let text = try envTextForEdit()

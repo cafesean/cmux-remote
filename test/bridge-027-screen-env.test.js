@@ -1,5 +1,6 @@
 'use strict';
-// Bridge 0.2.7: the .env the HyprMux Bridge writes (State.swift ensure()); RSW-10: the Mac screen is on with no key.
+// Bridge 0.2.7: the .env the HyprMux Bridge writes (State.swift ensure()); RSW-10: the Mac screen is on with no key,
+// and a person's own 0 for a key keeps that part off.
 // A child node runs in a temp dir holding that .env, loads it with loadenv.js (as server/bridge do) and
 // builds lib/mac-screen with the resulting env. No real capture, no real input.
 const { test } = require('node:test');
@@ -44,9 +45,14 @@ test('quoted values with spaces load unquoted', () => {
   assert.equal(out.plan, STATE);
 });
 
-test('an old screen key left in a Mac\'s .env is ignored', () => {
-  const { out } = probe(bridgeEnv(STATE, ['SCREEN_VIEW=0', 'SCREEN_CONTROL=0']));
-  assert.deepEqual(out.flags, { view: true, control: true });
+test('a user SCREEN_CONTROL=0 keeps control off, view on', () => {
+  const { out } = probe(bridgeEnv(STATE, ['SCREEN_CONTROL=0']));
+  assert.deepEqual(out.flags, { view: true, control: false });
+});
+
+test('a user SCREEN_VIEW=0 + SCREEN_CONTROL=0 keeps both off; an old =1 line stays on', () => {
+  assert.deepEqual(probe(bridgeEnv(STATE, ['SCREEN_VIEW=0', 'SCREEN_CONTROL=0'])).out.flags, { view: false, control: false });
+  assert.deepEqual(probe(bridgeEnv(STATE, ['SCREEN_VIEW=1', 'SCREEN_CONTROL=1'])).out.flags, { view: true, control: true });
 });
 
 test('the quoted .env survives a shell source', () => {

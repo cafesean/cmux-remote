@@ -40,7 +40,7 @@ process.stdin.on('end', () => {
 });
 `);
 
-let on, dir;
+let off, on, dir;
 const rd = (f) => { try { return fs.readFileSync(path.join(dir, f), 'utf8'); } catch (_) { return ''; } };
 before(async () => {
   dir = await fsp.realpath(await fsp.mkdtemp(path.join(os.tmpdir(), 'd97-')));
@@ -48,13 +48,29 @@ before(async () => {
   const base = { FAKE_DIR: dir, NODE_ENV: 'test', 
     SCREEN_SCREENCAPTURE_BIN: path.join(dir, 'screencapture'), SCREEN_SIPS_BIN: path.join(dir, 'sips'), SCREEN_OSASCRIPT_BIN: path.join(dir, 'osascript'), SCREEN_CAFFEINATE_BIN: path.join(dir, 'caffeinate'),
     HYPERMUX_PRIVATE_FILE: path.join(dir, 'cfg', 'private-surfaces.json') };
+  // A person's own 0 in this Mac's Bridge settings file keeps that part off (RSW-10: no line = on).
+  off = await bootBridge({ env: { ...base, SCREEN_VIEW: '0', SCREEN_CONTROL: '0' } });
   on = await bootBridge({ env: { ...base, TMPDIR: dir, SCREEN_SHOT_MIN_MS: '60000', SCREEN_OSA_TIMEOUT_MS: '1500' } });
 });
-after(async () => { for (const b of [on]) if (b) await b.stop(); if (dir) await fsp.rm(dir, { recursive: true, force: true }); });
+after(async () => { for (const b of [off, on]) if (b) await b.stop(); if (dir) await fsp.rm(dir, { recursive: true, force: true }); });
 
 const get = async (b, p) => { const r = await fetch(b.base + p); const t = await r.text(); let j = null; try { j = JSON.parse(t); } catch (_) {} return { status: r.status, json: j, text: t }; };
 const post = async (b, p, body) => { const r = await fetch(b.base + p, { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify(body) }); const t = await r.text(); let j = null; try { j = JSON.parse(t); } catch (_) {} return { status: r.status, json: j, text: t }; };
 const pause = (ms) => new Promise((r) => setTimeout(r, ms));
+
+test('written 0 in the Bridge settings: every route 403 screen_disabled, says so, nothing spawned', async () => {
+  for (const p of ['/cmux/screen/info', '/cmux/screen/shot']) {
+    const r = await get(off, p);
+    assert.equal(r.status, 403); assert.equal(r.json.error, 'screen_disabled');
+    assert.equal(r.json.message, "Mac screen is off in this Mac's Bridge settings.");
+  }
+  for (const [p, b] of [['tap', { fx: 0.5, fy: 0.5 }], ['scroll', { dy: 10 }], ['type', { text: SECRET }], ['key', { key: 'return' }]]) {
+    const r = await post(off, '/cmux/screen/' + p, b);
+    assert.equal(r.status, 403); assert.equal(r.json.error, 'screen_disabled');
+    assert.equal(r.text.includes(SECRET), false);
+  }
+  assert.equal(rd('cap.log'), ''); assert.equal(rd('osa-argv.log'), '');
+});
 
 test('info: displays + permission preflight + settings paths', async () => {
   const r = await get(on, '/cmux/screen/info');
@@ -188,7 +204,7 @@ test('D102 osascript slower than the timeout: 502 cause timeout + one log line, 
   assert.equal(r.status, 200, r.text);
 });
 
-test('D103 shot wakes the display (caffeinate -u -t 30), at most once per 15 s', async () => {
+test('D103 shot wakes the display (caffeinate -u -t 30), at most once per 15 s; written 0 -> never', async () => {
   for (let k = 0; k < 20 && !rd('caff.log'); k++) await pause(50);   // detached child: give it a moment
   const lines = rd('caff.log').trim().split('\n').filter(Boolean);
   assert.equal(lines.length, 1, 'earlier shots asserted user activity exactly once');
@@ -197,6 +213,7 @@ test('D103 shot wakes the display (caffeinate -u -t 30), at most once per 15 s',
   assert.equal(r.status, 200, r.text);
   await pause(200);
   assert.equal(rd('caff.log').trim().split('\n').filter(Boolean).length, 1, 'inside 15 s: no second caffeinate');
+  assert.equal((await get(off, '/cmux/screen/shot')).status, 403);
 });
 
 test('D106 Secure Input typing: ASCII -> real US keycodes (+shift), other chars unicode; no 409 gate', () => {

@@ -1,7 +1,7 @@
 import XCTest
 @testable import BridgeCore
 
-/// 0.2.7: the Bridge .env defaults (screen keys retired in RSW-10), and quoted values with spaces.
+/// 0.2.7: the Bridge .env defaults (RSW-10: the screen keys are no longer written; a person's 0 stays), and quoted values with spaces.
 final class Fixes027Tests: XCTestCase {
   var home: String!
   var paths: BridgePaths!
@@ -50,11 +50,24 @@ final class Fixes027Tests: XCTestCase {
     XCTAssertEqual(try text(), env + "HMX_DISCOVERY_PORT=47380\n")
   }
 
-  /// RSW-10: the server no longer reads the old screen keys; a line left in a Mac's file stays as written.
-  func testOldScreenKeysLeftInTheFileAreKeptVerbatim() throws {
-    let env = "PORT=4123\nHMX_PLAN_STATE_DIR=\(paths.stateDir)\nHMX_HUB_URL=\(BridgeState.hubBase)\nSCREEN_VIEW=0\nSCREEN_CONTROL=0\n"
+  /// A person's SCREEN_CONTROL=0 (hand opt-out) stays as written: the server keeps control off for it.
+  func testExistingScreenControlZeroIsUntouched() throws {
+    let env = "PORT=4123\nHMX_PLAN_STATE_DIR=\(paths.stateDir)\nHMX_HUB_URL=\(BridgeState.hubBase)\nSCREEN_CONTROL=0"
     try seed(env)
     try state.ensure()
-    XCTAssertEqual(try text(), env + "HMX_DISCOVERY_PORT=47380\n")
+    XCTAssertEqual(try text(), env + "\nHMX_DISCOVERY_PORT=47380\n")
+    XCTAssertEqual(state.readEnv()["SCREEN_CONTROL"], "0")
+  }
+
+  func testExistingScreenViewOffIsUntouched() throws {
+    let env = "PORT=4123\nSCREEN_VIEW=0\nSCREEN_CONTROL=0\n"
+    try seed(env)
+    try state.ensure()
+    let t = try text()
+    XCTAssertTrue(t.hasPrefix(env))
+    XCTAssertFalse(t.contains("SCREEN_VIEW=1"))
+    XCTAssertFalse(t.contains("SCREEN_CONTROL=1"))
+    XCTAssertEqual(state.readEnv()["SCREEN_VIEW"], "0")
+    XCTAssertEqual(state.readEnv()["SCREEN_CONTROL"], "0")
   }
 }
