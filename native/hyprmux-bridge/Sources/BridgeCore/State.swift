@@ -83,16 +83,12 @@ public struct BridgeState: Sendable {
   public static let hubBase = "https://hub.appmatic.io"
   func planKeyLines() -> [String] { [Self.envLine("HMX_PLAN_STATE_DIR", paths.stateDir), "HMX_HUB_URL=\(Self.hubBase)"] }
 
-  /// 0.2.7: Remote Desktop on. lib/mac-screen.js serves the Mac screen only with these set; the Free plan's
-  /// view-only limit is enforced by server.js plan policy (402 PLAN_LIMIT remoteDesktop on input), not here.
-  public static let screenKeyLines = ["SCREEN_VIEW=1", "SCREEN_CONTROL=1"]
-
   /// Keys every Bridge .env must carry; appended to an existing file only when the key is missing.
   /// HMX-137 S1: the fixed loopback port the server answers `GET /api/pair/hello` on (lib/discovery.js), so the
   /// HyprMux app on this Mac finds this Bridge although its server port was picked at random.
   public static let discoveryPort = 47380
   public static let discoveryKeyLines = ["HMX_DISCOVERY_PORT=\(discoveryPort)"]
-  func defaultKeyLines() -> [String] { planKeyLines() + Self.screenKeyLines + Self.discoveryKeyLines }
+  func defaultKeyLines() -> [String] { planKeyLines() + Self.discoveryKeyLines }
 
   /// KEY=value, double-quoted when the value has a space ("Application Support"), so a shell `source` of the
   /// file works too. loadenv.js and readEnv() strip the quotes.
@@ -109,7 +105,7 @@ public struct BridgeState: Sendable {
   }
 
   /// An existing env file keeps every line as written; only missing default keys are appended, never rewritten
-  /// (a user's SCREEN_CONTROL=0 stays). Runs before the upgrade restart (menu launch and core launch both call
+  /// (a user's own line stays). Runs before the upgrade restart (menu launch and core launch both call
   /// ensure() first), so restarted agents read the appended keys.
   func appendMissingKeys() throws {
     let text = try envTextForEdit()

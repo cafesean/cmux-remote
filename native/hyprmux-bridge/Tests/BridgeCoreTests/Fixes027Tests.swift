@@ -1,7 +1,7 @@
 import XCTest
 @testable import BridgeCore
 
-/// 0.2.7: Remote Desktop flags (SCREEN_VIEW / SCREEN_CONTROL) in the Bridge .env, and quoted values with spaces.
+/// 0.2.7: the Bridge .env defaults (screen keys retired in RSW-10), and quoted values with spaces.
 final class Fixes027Tests: XCTestCase {
   var home: String!
   var paths: BridgePaths!
@@ -22,11 +22,11 @@ final class Fixes027Tests: XCTestCase {
     FileManager.default.createFile(atPath: paths.envPath, contents: Data(env.utf8), attributes: [.posixPermissions: 0o600])
   }
 
-  func testFreshEnvHasBothScreenKeys() throws {
+  func testFreshEnvWritesNoScreenKeys() throws {
     try state.ensure()
     let e = state.readEnv()
-    XCTAssertEqual(e["SCREEN_VIEW"], "1")
-    XCTAssertEqual(e["SCREEN_CONTROL"], "1")
+    XCTAssertNil(e["SCREEN_VIEW"])
+    XCTAssertNil(e["SCREEN_CONTROL"])
   }
 
   func testFreshEnvQuotesValuesWithSpaces() throws {
@@ -41,30 +41,20 @@ final class Fixes027Tests: XCTestCase {
     XCTAssertEqual(state.readEnv()["HMX_PLAN_STATE_DIR"], paths.stateDir)
   }
 
-  func testExistingEnvMissingScreenKeysGetsThemAppended() throws {
+  func testExistingEnvGetsOnlyTheMissingDefaultKeys() throws {
     let env = "PORT=4123\nSERVER_TOKEN=aaa\nDEVICES_FILE=\(paths.devicesPath)\nHMX_PLAN_STATE_DIR=\(paths.stateDir)\nHMX_HUB_URL=\(BridgeState.hubBase)\n"
     try seed(env)
     try state.ensure()
-    XCTAssertEqual(try text(), env + "SCREEN_VIEW=1\nSCREEN_CONTROL=1\nHMX_DISCOVERY_PORT=47380\n")
+    XCTAssertEqual(try text(), env + "HMX_DISCOVERY_PORT=47380\n")
     try state.ensure()   // idempotent
-    XCTAssertEqual(try text(), env + "SCREEN_VIEW=1\nSCREEN_CONTROL=1\nHMX_DISCOVERY_PORT=47380\n")
+    XCTAssertEqual(try text(), env + "HMX_DISCOVERY_PORT=47380\n")
   }
 
-  func testExistingScreenControlZeroIsUntouched() throws {
-    let env = "PORT=4123\nHMX_PLAN_STATE_DIR=\(paths.stateDir)\nHMX_HUB_URL=\(BridgeState.hubBase)\nSCREEN_CONTROL=0"
+  /// RSW-10: the server no longer reads the old screen keys; a line left in a Mac's file stays as written.
+  func testOldScreenKeysLeftInTheFileAreKeptVerbatim() throws {
+    let env = "PORT=4123\nHMX_PLAN_STATE_DIR=\(paths.stateDir)\nHMX_HUB_URL=\(BridgeState.hubBase)\nSCREEN_VIEW=0\nSCREEN_CONTROL=0\n"
     try seed(env)
     try state.ensure()
-    XCTAssertEqual(try text(), env + "\nSCREEN_VIEW=1\nHMX_DISCOVERY_PORT=47380\n")
-    XCTAssertEqual(state.readEnv()["SCREEN_CONTROL"], "0")
-  }
-
-  func testExistingScreenViewOffIsUntouched() throws {
-    let env = "PORT=4123\nSCREEN_VIEW=0\nSCREEN_CONTROL=0\n"
-    try seed(env)
-    try state.ensure()
-    let t = try text()
-    XCTAssertTrue(t.hasPrefix(env))
-    XCTAssertFalse(t.contains("SCREEN_VIEW=1"))
-    XCTAssertFalse(t.contains("SCREEN_CONTROL=1"))
+    XCTAssertEqual(try text(), env + "HMX_DISCOVERY_PORT=47380\n")
   }
 }
