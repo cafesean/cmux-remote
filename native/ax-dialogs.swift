@@ -8,7 +8,9 @@
 //   {op:'ocr', wid, frame}  | {op:'ocr', items:[...]} -> {lines:[{text, box:{fx,fy,fw,fh} (dialog fractions, top-left), conf}]}
 //      capture = screencapture -x -o -l <wid> (else -R frame) under the bridge's Screen Recording grant; Vision .accurate, en.
 //   {op:'windows', pid}                 -> {axError, windows:[{role,subrole,frame}]}   (diagnosis)
-//   {op:'focused'}                      -> {secure: Bool}   D201: is the focused UI element a password field? (no value read)
+//   {op:'focused'}                      -> {secure: Bool, editable: Bool}   D201: is the focused UI element a password field?
+//      HMX-216 RD-AUTO-KEYS: editable = an editable text element (AXTextField/AXTextArea/AXComboBox/AXSearchField/secure,
+//      AXEditable true, or a settable AXValue on an element with a text selection range). Roles and flags only, no value read.
 // error: not_trusted | no_windows | no_window | no_button | no_field | press_failed | bad_request
 import ApplicationServices
 import Foundation
@@ -168,9 +170,17 @@ case "focus": answer(focus(req))
 case "focused":   // D201: role/subrole of the system-wide focused element only — never its value
   let sys = AXUIElementCreateSystemWide()
   AXUIElementSetMessagingTimeout(sys, 0.5)   // a hung app must not stall the poll
-  guard let f = attr(sys, kAXFocusedUIElementAttribute), CFGetTypeID(f) == AXUIElementGetTypeID() else { answer(["secure": false]); break }
+  guard let f = attr(sys, kAXFocusedUIElementAttribute), CFGetTypeID(f) == AXUIElementGetTypeID() else { answer(["secure": false, "editable": false]); break }
   let el = f as! AXUIElement
-  answer(["secure": str(el, kAXRoleAttribute) == "AXSecureTextField" || str(el, kAXSubroleAttribute) == "AXSecureTextField"])
+  let role = str(el, kAXRoleAttribute), sub = str(el, kAXSubroleAttribute)
+  let secure = role == "AXSecureTextField" || sub == "AXSecureTextField"
+  var editable = secure || ["AXTextField", "AXTextArea", "AXComboBox", "AXSearchField"].contains(role) || sub == "AXSearchField"
+  if !editable, let e = attr(el, "AXEditable") as? NSNumber, e.boolValue { editable = true }
+  if !editable {   // a settable text value (it has a text selection range, so a slider or stepper does not count)
+    var settable: DarwinBoolean = false
+    if AXUIElementIsAttributeSettable(el, kAXValueAttribute as CFString, &settable) == .success, settable.boolValue, attr(el, kAXSelectedTextRangeAttribute) != nil { editable = true }
+  }
+  answer(["secure": secure, "editable": editable])
 case "windows":   // diagnosis: AX window frames of one pid (no text)
   let app = AXUIElementCreateApplication((req["pid"] as? NSNumber)?.int32Value ?? 0)
   var v: CFTypeRef?; let e = AXUIElementCopyAttributeValue(app, kAXWindowsAttribute as CFString, &v)

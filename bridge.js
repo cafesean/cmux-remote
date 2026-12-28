@@ -2842,7 +2842,7 @@ const macScreen = require('./lib/mac-screen').createMacScreen({ childEnv: () => 
 // JPEG routes; while a video viewer owns control the JPEG input routes answer 409 control_busy.
 const screenStream = require('./lib/screen-stream').createScreenStream({ flags: macScreen.flags,
   captureBlocked: () => screenRecordingTruth() === false, jxaRelease: () => macScreen.jxaRelease(),
-  jpegIdle: () => macScreen.jpegIdle(), focusSecure: (o) => macScreen.focusSecure(o),
+  jpegIdle: () => macScreen.jpegIdle(), focusSecure: (o) => macScreen.focusSecure(o), focusEditable: (o) => macScreen.focusEditable(o),
   lockState: (o) => macScreen.lockState(o), lockStale: () => macScreen.lockStale(), lockWake: (o) => macScreen.lockWake(o), onHelperExit: () => { fitWatchdog.check('helper_exit').catch(() => {}); } });
 macScreen.setInputGate(() => screenStream.jpegInputAllowed());
 macScreen.setViewerActive(() => screenStream.viewerCount() > 0);   // p56 S4f: dialog OCR only while a viewer streams
