@@ -3,10 +3,8 @@
 //
 // S-002  buildBrief renders `last seen by session …` / `origin unknown` per selected epic (§6.5).
 // S-006  buildBrief is widened to the four kind-prefixed selector forms (§6.8's table) — this file
-//        owns the RENDERER assertions; the protocol (preview/commit/routes) is radar/handoff.js's.
-// S-007  the seed contract numbers (116-byte line, 117-byte join, 12171 max override) and the
-//        SAFETY_NOTICE constant — asserted lazily, because radar/handoff.js owns the constant and
-//        may land after this file.
+//        owns the RENDERER assertions.
+// S-007  the seed contract numbers (116-byte line, 117-byte join, 12171 max override).
 // S-010  `radar handoff` as an HTTP client with §M5's exact exit codes, proven against a stub
 //        server on an EPHEMERAL port — never 8080, never the real ~/.radar.
 const { test, before, after } = require('node:test');
@@ -322,24 +320,6 @@ test('§6.8 seed contract: the appended line is 116 bytes, the join costs 117, t
   assert.strictEqual(Buffer.byteLength('a'.repeat(12171) + '\n' + FIRST_TURN, 'utf8'), seedMaxBytes);
   assert.ok(Buffer.byteLength('a'.repeat(12172) + '\n' + FIRST_TURN, 'utf8') > seedMaxBytes,
     'one more override byte must blow the cap — a 12288-byte override is never acceptable');
-});
-
-// §7.2's sentence, byte-for-byte. radar/handoff.js OWNS the constant; this story asserts it, so
-// the assertion activates the moment that file lands and skips (visibly) until then.
-//
-// The constant is the PLAIN TEXT of the sentence — 334 UTF-8 bytes. The `**` and the backticks in
-// the spec document are its markdown emphasis, not part of the string (§7.2 pins the count so the
-// two readings can never be confused again): no asterisks, no backticks, ASCII apostrophe in
-// Claude's, em dash retained.
-const SAFETY_NOTICE_LITERAL = 'The session is instructed to inspect and plan only on its first turn, and to ask before modifying, committing, pushing, merging or deleting anything. It runs without --dangerously-skip-permissions, so Claude\'s own permission prompts still apply — but your existing allowlists may already permit some commands. This is not a sandbox.';
-
-test('§7.2 SAFETY_NOTICE is byte-equal to the spec sentence (plain text, 334 bytes)', (t) => {
-  assert.strictEqual(Buffer.byteLength(SAFETY_NOTICE_LITERAL, 'utf8'), 334, 'the literal itself must match the §7.2 pin');
-  const handoffPath = path.join(__dirname, '..', 'radar', 'handoff.js');
-  if (!fs.existsSync(handoffPath)) { t.skip('radar/handoff.js has not landed yet — S-006 owns the file; this assertion activates with it'); return; }
-  const mod = require(handoffPath);
-  assert.strictEqual(typeof mod.SAFETY_NOTICE, 'string', 'radar/handoff.js must export SAFETY_NOTICE');
-  assert.strictEqual(mod.SAFETY_NOTICE, SAFETY_NOTICE_LITERAL);
 });
 
 // ---- S-010: `radar handoff` — an HTTP client with §M5's exact exit codes -------------------------

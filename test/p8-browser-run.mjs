@@ -394,7 +394,6 @@ async function main() {
       CMUX_MACHINE_URL: bridge.base,
       CMUX_MACHINE_SECRET: BRIDGE_SECRET,
       CMUX_MACHINE_LABEL: 'p8 fixture',
-      RADAR_ENABLED: '0',
     },
   });
   if (server.port === 8080 || bridge.port === 8799) {

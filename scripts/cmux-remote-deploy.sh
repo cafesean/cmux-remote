@@ -119,7 +119,7 @@ cmd_deploy() {
 
   # Syntax-gate the release itself, while the old one is still serving.
   local entry
-  for entry in server.js bridge.js radar-server.js; do
+  for entry in server.js bridge.js; do
     [ -f "$tmp/$entry" ] || continue
     (cd "$tmp" && node -c "$entry") || die "$entry fails to parse in $sha — nothing was activated"
   done

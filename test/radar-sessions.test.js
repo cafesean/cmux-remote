@@ -464,7 +464,7 @@ test('the session sweep has its own 60 s cadence, decoupled from the 10-minute g
     assert.deepStrictEqual(timers, [10 * 60 * 1000, 60 * 1000], 'two independent timers, git and sessions');
     assert.strictEqual(c.hasSweepTimer(), true);
     c.stop();
-    assert.strictEqual(c.hasSweepTimer(), false, 'stop() clears the sweep timer too — RADAR_ENABLED rollback');
+    assert.strictEqual(c.hasSweepTimer(), false, 'stop() clears the sweep timer too');
   } finally {
     global.setInterval = realSetInterval;
   }

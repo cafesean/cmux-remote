@@ -146,10 +146,10 @@ test('redactGrid: a row that is not full does not join the next row', () => {
   assert.deepEqual(redactGrid(grid).spans, grid.spans);
 });
 
-test('server.js, radar-server.js sendJson + server relay + alerts payload redact', () => {
+test('server.js sendJson + server relay + alerts payload redact', () => {
   const src = (f) => fs.readFileSync(path.join(__dirname, '..', f), 'utf8');
   const fnBody = (s, name) => { const i = s.indexOf(`function ${name}(`); return s.slice(i, s.indexOf('\n}\n', i)); };
-  for (const [f, fn] of [['server.js', 'sendJson'], ['server.js', 'relay'], ['radar-server.js', 'sendJson']]) {
+  for (const [f, fn] of [['server.js', 'sendJson'], ['server.js', 'relay']]) {
     assert.match(fnBody(src(f), fn), /redactTokens\(/, `${f} ${fn}`);
   }
   const { createAlerts } = require('../lib/alerts');

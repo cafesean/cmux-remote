@@ -226,33 +226,6 @@ if (SOCKET_MODE) {
   if (tcpLocal.length) process.exit(1);
 }
 
-// ---- radar (p5) -------------------------------------------------------------
-// OFF BY DEFAULT, and off means OFF: with RADAR_ENABLED unset, nothing under radar/ is required,
-// no timer is installed, no handler is registered, and every /api/radar/* path 404s exactly as it
-// did before radar was written. Rollback is `unset RADAR_ENABLED` + restart — there is no second
-// switch to find. See README → "Radar (p5)".
-//
-// The load is inside a try/catch on purpose. Radar is an add-on to a terminal mirror people depend
-// on: a broken collector has to degrade to "no radar", never to "no cmux".
-//
-// p19: radar is TCP-only and is NOT loaded in socket mode. Its reply/dispatch routes send the bridge
-// secret to its own bridge URLs, which default to http://127.0.0.1:8799 — exactly the fixed loopback
-// endpoint socket mode exists to retire. So with SERVER_SOCKET set or any unix: machine it stays off
-// (and /api/radar/* 404s), on either backend.
-const RADAR_ENABLED = /^(1|true|yes|on)$/i.test(String(process.env.RADAR_ENABLED || '').trim());
-let radar = null;
-if (RADAR_ENABLED && SOCKET_MODE) {
-  console.error('radar: NOT started — radar is TCP-only and this server runs in socket mode (SERVER_SOCKET or a unix: machine); its bridge calls would default to 127.0.0.1:8799');
-} else if (RADAR_ENABLED) {
-  try {
-    radar = require('./radar-server').createRadar();
-    radar.start();
-    console.log(`radar: enabled — ${radar.paths.dir}`);
-  } catch (e) {
-    radar = null;
-    console.error(`radar: failed to start, continuing WITHOUT it: ${(e && e.message) || e}`);
-  }
-}
 // BUG2: a registry id first (PWA, unchanged); else the bridge machineId the sessions list reports
 // (the native app sends session.machine) via the map lib/sessions-proxy.js learns. Callers that can
 // miss it await ensureMachine(id) first (readBody / handleApi below).
@@ -808,20 +781,6 @@ async function handleApi(req, res, u) {
       if (r === 'ok') return sendJson(res, 200, pairing.screenPrefs(cred.dev.id));
       return sendJson(res, r === 'not_found' ? 404 : 500, { error: r });
     });
-  }
-
-  // ----- radar (p5) — mounted only when RADAR_ENABLED is set; `radar &&` is the whole switch -----
-  // Wrapped here even though radar-server.js has its own error boundary, because handleApi is
-  // async: an escaped rejection would surface as an unhandled rejection, and Node kills the process
-  // on those. The terminal mirror is not allowed to die because a git scan threw.
-  if (radar && p.startsWith('/api/radar/')) {
-    try {
-      return await radar.handle(req, res, u);
-    } catch (e) {
-      console.error(`radar: dispatch ${req.method} ${p} failed: ${(e && e.stack) || e}`);
-      if (!res.headersSent) return sendJson(res, 500, { error: 'radar_error' });
-      try { return res.end(); } catch (_) { return; }
-    }
   }
 
   // ----- p41 S2c Claude accounts (names only; the token never passes through here) -----
@@ -1567,10 +1526,6 @@ const httpServer = http.createServer((req, res) => {
   if (u.pathname.startsWith('/api/')) return handleApi(req, res, u).catch((e) => { console.error(`api: ${(e && e.stack) || e}`); planPolicyLib.respond(res, e); });
   if (u.pathname === '/' || u.pathname === '/index.html') return serveStatic(req, res, 'index.html');
   if (u.pathname === '/app.js') return serveStatic(req, res, 'app.js');
-  // radar.js is served whether or not RADAR_ENABLED is set: the flag governs the API and the
-  // collector, and a static file that answers 404 half the time is a confusing way to say "off".
-  // With radar disabled the tab simply finds no /api/radar/state and says so.
-  if (u.pathname === '/radar.js') return serveStatic(req, res, 'radar.js');
   // p7: this handler is an ALLOW-LIST, not a directory. A new client module without a route here
   // 404s, the defensive load path skips the feature, and it ships dark with its flag reading on.
   if (u.pathname === '/menuparse.js') return serveStatic(req, res, 'menuparse.js');
@@ -1579,11 +1534,6 @@ const httpServer = http.createServer((req, res) => {
   // loads /gitbar.js, this allow-list did not, and the defensive mount in app.js turned the 404
   // into "Files browses with no bar" — silently, with the git panel on.
   if (u.pathname === '/gitbar.js') return serveStatic(req, res, 'gitbar.js');
-  // p9 inbox. Served like radar.js — whether or not RADAR_ENABLED is set, because a static file that
-  // answers 404 half the time is a confusing way to say "off". With radar disabled the tab simply
-  // finds no /api/radar/inbox and says so. There is no fallback route here: without this line the
-  // module 404s and the feature ships dark.
-  if (u.pathname === '/inbox.js') return serveStatic(req, res, 'inbox.js');
   // p17 sidebar. The third time this allow-list has been the thing that shipped a feature dark, so
   // test/p17-static-routes.test.js now reads index.html and fails if any <script src> has no route
   // here — the note above is a reminder, that test is the control.
@@ -1790,11 +1740,11 @@ if (SERVER_SOCKET) {
 }
 
 // p41 A18: SIGTERM/SIGINT -> every open SSE stream gets `event: restarting`, then a short drain and
-// exit. Radar's timers (if enabled) are stopped first.
+// exit.
 if (FRONT) {
   // Front door first (stop accepting; open streams closed after 5 s), then node's own drain + exit.
-  const h = () => { if (front) front.shutdown(); graceful.shutdown(() => { if (radar) radar.stop(); }); };
+  const h = () => { if (front) front.shutdown(); graceful.shutdown(); };
   process.on('SIGTERM', h); process.on('SIGINT', h);
-} else graceful.install(() => { if (radar) radar.stop(); });
+} else graceful.install();
 // D52/D93/D99 process guards: installed at the top of this file, before main() (see installProcessGuards).
 }

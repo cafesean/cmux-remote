@@ -391,7 +391,7 @@ function createCollector(opts) {
     return timer;
   }
 
-  // Idempotent, and the counterpart the server's RADAR_ENABLED rollback depends on.
+  // Idempotent.
   function stop() {
     if (timer) { clearInterval(timer); timer = null; }
     if (sweepTimer) { clearInterval(sweepTimer); sweepTimer = null; }

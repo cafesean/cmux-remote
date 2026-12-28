@@ -32,16 +32,12 @@ const REPO = path.resolve(__dirname, '..');
 const P11_FILES = [
   'radar/workref.js',
   'radar/eligibility.js',
-  'radar/dispatch.js',
   'radar/config.example.json',
   'test/radar-p11-config.test.js',
   'test/radar-p11-workref.test.js',
   'test/radar-p11-eligibility.test.js',
   'test/radar-p11-jira-agile.test.js',
   'test/radar-p11-state-additive.test.js',
-  'test/radar-p11-dispatch.test.js',
-  'test/radar-p11-dispatch-route.test.js',
-  'test/radar-p11-spawn.test.js',
   'test/radar-p11-privacy.test.js',
   'test/radar-p11-cli.test.js',
 ];

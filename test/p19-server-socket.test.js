@@ -1,6 +1,6 @@
 'use strict';
 // p19 STORY-004 — server.js on a UNIX socket (SERVER_SOCKET), bridges at `unix:` baseUrls, the one
-// upstream() seam, and the radar backstop (specs.md D1, D2, D12, D16, §7.2, §8, §15.2).
+// upstream() seam (specs.md D1, D2, D12, D16, §7.2, §8, §15.2).
 //
 // REAL server.js and bridge.js children (fake cmux, test/helpers/fake-cmux.js), plus test-owned
 // in-process fake bridges where the test must observe what the server sends upstream. Every socket
@@ -245,40 +245,6 @@ test('SERVER_SOCKET="" in the environment hiding a .env socket path refuses to s
   // an empty SERVER_SOCKET with no .env value is plain TCP, as before
   const plain = await runRefused({ SERVER_SOCKET: '' }, `SERVER_TOKEN=${TOKEN}\n`, up);
   assert.ok(plain.matched && /cmux-remote server on http:\/\//.test(plain.out), plain.out + plain.err);
-});
-
-test('radar backstop: not loaded in socket mode (SERVER_SOCKET or a unix: machine); TCP with http machines still loads it', async () => {
-  // SERVER_SOCKET, no machines
-  const d = tmp();
-  const s1 = await bootServer({ socket: path.join(d, 's.sock'), env: { SERVER_TOKEN: TOKEN, RADAR_ENABLED: '1', RADAR_DIR: path.join(d, '.radar') } });
-  try {
-    await waitFor(() => s1.stderr().includes('radar: NOT started'), { what: 'the backstop line' });
-    assert.ok(s1.stderr().includes('radar: NOT started — radar is TCP-only and this server runs in socket mode'), s1.stderr());
-    assert.ok(!s1.stdout().includes('radar: enabled'));
-    const st = await call(s1.socketPath, 'GET', '/api/radar/state', { token: TOKEN });
-    assert.equal(st.status, 404);
-    assert.equal(fs.existsSync(path.join(d, '.radar')), false, 'radar never touched its directory');
-  } finally { await s1.stop(); }
-
-  // TCP listener, but a unix: machine
-  const d2 = tmp();
-  const s2 = await bootServer({ env: { SERVER_TOKEN: TOKEN, RADAR_ENABLED: '1', RADAR_DIR: path.join(d2, '.radar'),
-    CMUX_MACHINE_URL: `unix:${d2}/bridge.sock`, CMUX_MACHINE_SECRET: SECRET } });
-  try {
-    await waitFor(() => s2.stderr().includes('radar: NOT started'), { what: 'the backstop line' });
-    assert.equal((await call(s2.base, 'GET', '/api/radar/state', { token: TOKEN })).status, 404);
-  } finally { await s2.stop(); }
-
-  // TCP with an http machine: radar starts exactly as before
-  const d3 = tmp();
-  const s3 = await bootServer({ env: { SERVER_TOKEN: TOKEN, RADAR_ENABLED: '1', RADAR_DIR: path.join(d3, '.radar'),
-    CMUX_MACHINE_URL: 'http://127.0.0.1:9', CMUX_MACHINE_SECRET: SECRET } });
-  try {
-    await waitFor(() => /radar: enabled — /.test(s3.stdout()) || s3.stderr().includes('radar:'), { what: 'a radar line' });
-    assert.match(s3.stdout(), /radar: enabled — /, s3.stderr());
-    assert.ok(!s3.stderr().includes('radar: NOT started'));
-    assert.notEqual((await call(s3.base, 'GET', '/api/radar/state', { token: TOKEN })).status, 404, 'radar routes are mounted');
-  } finally { await s3.stop(); }
 });
 
 test('TCP unchanged: SERVER_SOCKET unset with an http machine -> the same boot and machine lines as before', async () => {

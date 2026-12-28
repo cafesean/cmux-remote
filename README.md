@@ -285,8 +285,6 @@ trusted LAN. Both processes print a warning at startup when a secret is missing.
 | `FS_ROOTS` | `workspace-cwds` | directories the Files tab may read: colon-separated absolute paths and/or the literal `workspace-cwds`. `FS_ROOTS=/` exposes the whole disk — see Security notes |
 | `FS_READ_MAX` | `1048576` | max bytes read from one file; larger files are shown truncated |
 | `FS_PAGE_MAX` | `500` | ceiling on the per-page entry count a client may request |
-| `RADAR_ENABLED` | unset (**off**) | set to `1` to mount the radar collector and its `/api/radar/*` routes — see [Radar](#radar-p5) |
-| `RADAR_DIR` | `~/.radar` | radar's own directory: config, snapshot, aliases, decisions |
 | `PUBLIC_URL` | request `Host` | the address the native app pairs with, put in the pairing QR (e.g. `https://mux.example.test`); run `cmux-remote-pair` on the host to show the QR |
 | `DEVICES_FILE` | `~/.config/cmux-remote/devices.json` | paired native-app devices: sha256 of each device key, never the key (0600) |
 
@@ -373,8 +371,6 @@ reports in `/cmux/tree`):
 - **No browser tabs.** The `+🌐` button and "+ Browser tab here" are hidden; every `/cmux/browser/*`
   route answers `501 {"error":"unsupported_backend","backend":"tmux"}`.
 - **No sidebar statuses.** tmux has no status source, so tabs never show running / needs-input.
-- **No radar.** The Radar and Inbox buttons are hidden, and radar's dispatch, inbox reply and
-  handoff routes answer `501 {"error":"unsupported_backend","backend":"tmux",…}` without touching a pane.
 - **One tab per pane.** "New tab" splits the pane instead; split-off always refuses.
 - **Sessions do not survive a reboot.** A fresh `main` workspace appears when the tmux server
   restarts.
@@ -454,11 +450,6 @@ ingress:
 cloudflared must run as the same user (it has to enter the 0700 directory). Check the file with
 `cloudflared tunnel --config ~/.cloudflared/config.yml ingress validate` before restarting it.
 
-**Radar stays TCP-only.** Radar's reply and dispatch routes reach bridges by `http(s)` URL, and an
-unconfigured install defaults to `http://127.0.0.1:8799` — exactly the kind of fixed port this mode
-avoids. So in socket mode (`SERVER_SOCKET` set, or any `unix:` machine) the server does not load
-radar, even with `RADAR_ENABLED=1`, and logs `radar: NOT started — …`; `/api/radar/*` answers 404.
-The `radar handoff` CLI also talks to the server over `http(s)` only.
 
 ---
 
@@ -604,67 +595,12 @@ npm run radar -- scan            # force a scan and publish state.json
 npm run radar -- help            # tag / decide / decided / flag
 ```
 
-### The Radar tab
+### No radar in the server
 
-With `RADAR_ENABLED=1` the web UI grows a **◎** control next to **📁** in the tab strip. It is the
-same board the CLI prints, in the reading order that is also the priority order: **one hero** (the
-single most urgent thing) → **a queue of at most four rows** with a `+N more` expander → folded
-sections for `moving`, `parked` and `worktrees to clean`. Folds are remembered per browser.
-
-Two colours carry meaning and nothing else does. **Green is action or live** — the Jump button,
-`● live now`, the sweep. **Red is urgent** — the NOW label, the hero frame, a cache deadline, a
-ladder violation. Everything else, *including finished ladder stages*, is neutral and reads by
-shape: filled = done, outlined = current, hatched = **unknown**. Unknown never looks like progress.
-
-The tab fetches only its own server's `/api/radar/state`, once a minute. On a machine configured as
-`role: "viewer"` that route is proxied to the leader **by the viewer's server** using
-`leaderBaseUrl` + `leaderTokenRef` — so the browser stays same-origin and never holds a leader
-credential. If a fetch fails the last snapshot keeps rendering behind a `state stale — fetch failed`
-badge and the next tick retries; a `401` raises a re-auth prompt.
-
-Every write (`tag`, `decide`, `close`, `flag`) is optimistic: the row disappears immediately, and if
-the server refuses, the row comes back with the server's message as an inline chip beside it.
-`runbook` and `context` popovers are read-only — radar merges nothing, deploys nothing, and removes
-no worktree; cleanup is a command string with a copy button.
-
-The whole tab is one self-contained file (`public/radar.js`) that ships its own styles and DOM and
-is reached through a single global. If it fails to load or throws while mounting, no chip renders
-and the terminal mirror is untouched.
-
-```bash
-# browser proof (Playwright is borrowed — this repo has no dependencies)
-PLAYWRIGHT_DIR=/path/to/node_modules/playwright/index.mjs node test/p5-radar-smoke.mjs
-# and the same UI against YOUR real repos, with screenshots
-RADAR_DIR=/tmp/radar-real SHOT_DIR=/tmp/shots \
-  PLAYWRIGHT_DIR=/path/to/node_modules/playwright/index.mjs node test/p5-radar-real.mjs
-```
-
-### Turning it on in the server
-
-Radar is **off by default**, and off means the module is never even loaded: with `RADAR_ENABLED`
-unset, nothing under `radar/` is required, no timer is installed, no handler is registered, and
-every `/api/radar/*` path 404s exactly as it did before radar existed.
-
-```bash
-RADAR_ENABLED=1 node server.js          # or set RADAR_ENABLED=1 in the release .env, then restart
-```
-
-| Method & path | Purpose |
-|---|---|
-| `GET /api/radar/state` | the last atomic snapshot, verbatim (`radar/state.schema.json` is the contract). `503 no_snapshot` before the first scan — an empty board and a board that was never computed must not look alike |
-| `POST /api/radar/scan` | force a scan; coalesced, so concurrent callers join the one in-flight scan instead of starting a second git fan-out. Returns a receipt (`ok`, `published`, `durationMs`, `warnings`), not the snapshot |
-| `POST /api/radar/tag` | `{kind:"branch", repo, branch, epic}` — pin an orphan branch to an epic (`branchOverrides`). `{kind:"spec", specFolder, epic}` — pin an orphan spec folder (appends its p-numeral to `aliases.epics[epic]`). Both take effect on the next scan |
-| `POST /api/radar/decide` | `{title, context?, epic?}` — open a decision item |
-| `POST /api/radar/decisions/:id/close` | close one (reopening is a new `decide` with a new id) |
-| `POST /api/radar/flag` | `{epic, state:"on"\|"off"\|"n/a"}` — assert feature-flag state. Radar never detects a flag; the response says `asserted: true` |
-
-All of them sit behind the same `SERVER_TOKEN` gate as `/api/cmux/*`, with **one extra rule**: a
-radar route refuses a token in the URL. The shared gate accepts `?token=` because `EventSource`
-cannot set headers, and no radar route is an `EventSource` — so a token in a radar URL (which would
-land in browser history, referrers, and every access log that records query strings) is answered
-`401 token_in_url` even when the token is valid. **`Authorization: Bearer <SERVER_TOKEN>` only.**
-Bodies are capped at 16 KB (`413`); malformed input is `400`; a well-formed request naming something
-radar does not know is `422`.
+The server mounts no radar: the `/api/radar/*` routes, the Radar tab and the inbox were taken out
+in RSW-10 (radar never ran on a Bridge, which serves on a socket). Every `/api/radar/*` path answers
+404. The `radar` CLI above still scans and prints on its own; its `handoff` subcommand needed those
+routes and now gets a 404.
 
 ### Deploy notes
 
@@ -676,17 +612,6 @@ cd /path/to/cmux-remote
 npm test && ./scripts/cmux-remote-deploy.sh deploy   # deploy syntax-gates the release itself
 ```
 
-**Rollback is unsetting one variable.** Remove `RADAR_ENABLED` from `.env` (or the environment) and
-restart. That is the entire procedure — there is no second switch, no migration, and no state to
-undo. The collector's interval is cleared on shutdown, and with the variable unset it is never
-created in the first place.
-
-Radar is an add-on to a terminal mirror people depend on, so it is wired to fail alone: the module
-load, the scheduler, the boot scan, and every request handler each sit in their own `try`/`catch`,
-and a collector that throws on every single call still leaves `/api/cmux/*` and the UI answering
-`200` (`test/radar-server.test.js` proves exactly that against a real server child with a poisoned
-collector). A failure shows up as a radar-scoped error and a line on stderr, never as a dead cmux.
-
 ---
 
 ### Mac screen
@@ -696,7 +621,9 @@ and click, scroll, type and press allow-listed keys (`/api/cmux/screen/tap|scrol
 and move / press / drag / release the left button (`/api/cmux/screen/mouse` `{type: move|down|drag|up, fx, fy}`;
 moves capped 30/s and coalesced, a held button with no drag/up for 5 s gets a safety release).
 A Bridge with no `BRIDGE_SECRET` on a non-loopback host never serves the screen: every screen route
-answers `403 screen_disabled` there. macOS charges the grants to the binary the
+answers `403 screen_disabled` there. A person can turn viewing or control off on one Mac by writing
+`SCREEN_VIEW=0` or `SCREEN_CONTROL=0` in its Bridge settings file (the Bridge writes neither key); that
+part then answers `403 screen_disabled`. macOS charges the grants to the binary the
 LaunchAgent runs (the `node` binary, or the compiled hypermux binary), not to `osascript`:
 Screen Recording (System Settings > Privacy & Security > Screen & System Audio Recording) for view,
 Accessibility (System Settings > Privacy & Security > Accessibility) for control. Restart the server
@@ -754,7 +681,6 @@ cmux-remote/
 ├── fsbrowse.js            # filesystem browse: roots, realpath jail, paged listing, file reads
 ├── panelayout.js          # pane geometry: cmux pixel frames → bbox fractions + derived dividers
 ├── server.js              # UI host + /api/cmux/* proxy (:8080); owns the machine registry
-├── radar-server.js        # /api/radar/* routes — required ONLY when RADAR_ENABLED is set
 ├── radar/                 # the radar collector: config, git module, derivations, CLI, schema
 ├── loadenv.js             # tiny zero-dep .env loader (used by both)
 ├── lib/                   # tmux backend (tmux-cli.js …), UNIX-socket listener + client (unix-listen.js, unix-fetch.js)
