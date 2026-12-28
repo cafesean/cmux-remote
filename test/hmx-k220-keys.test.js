@@ -54,7 +54,7 @@ test('JPEG /key route keeps KEY_ALLOW: cmd+q answers 400 bad_key, nothing posted
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'k220k-'));
   const osa = path.join(dir, 'osascript');
   fs.writeFileSync(osa, '#!/bin/sh\necho called >> ' + JSON.stringify(path.join(dir, 'osa.log')) + '\necho ok\n', { mode: 0o755 });
-  const ms = createMacScreen({ env: { SCREEN_VIEW: '1', SCREEN_CONTROL: '1', SCREEN_OSASCRIPT_BIN: osa }, secret: 's', host: '127.0.0.1', log: () => {} });
+  const ms = createMacScreen({ env: { SCREEN_OSASCRIPT_BIN: osa }, secret: 's', host: '127.0.0.1', log: () => {} });
   const r = await ms.input('key', { key: 'q', mods: ['cmd'] });
   assert.strictEqual(r.status, 400); assert.strictEqual(r.body.error, 'bad_key');
   assert.strictEqual(fs.existsSync(path.join(dir, 'osa.log')), false);

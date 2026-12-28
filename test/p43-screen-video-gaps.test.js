@@ -54,10 +54,10 @@ const alive = (pid) => { try { process.kill(pid, 0); return true; } catch (e) { 
 before(async () => {
   dir = await fsp.realpath(await fsp.mkdtemp(path.join(os.tmpdir(), 'p43g-')));
   for (const [n, src] of [['osascript', FAKE_OSA], ['caffeinate', FAKE_CAFF], ['hm-screen-stream', FAKE_HELPER], ['screencapture', FAKE_CAP], ['sips', FAKE_SIPS]]) fs.writeFileSync(path.join(dir, n), src, { mode: 0o755 });
-  base = { FAKE_DIR: dir, NODE_ENV: 'test', COMPLETIONS_ENABLED: '0', TMPDIR: dir, BRIDGE_SECRET: SECRET,
+  base = { FAKE_DIR: dir, NODE_ENV: 'test', TMPDIR: dir, BRIDGE_SECRET: SECRET,
     SCREEN_OSASCRIPT_BIN: path.join(dir, 'osascript'), SCREEN_CAFFEINATE_BIN: path.join(dir, 'caffeinate'),
     SCREEN_SCREENCAPTURE_BIN: path.join(dir, 'screencapture'), SCREEN_SIPS_BIN: path.join(dir, 'sips'), SCREEN_SHOT_MIN_MS: '500',
-    SCREEN_STREAM_BIN: path.join(dir, 'hm-screen-stream'), SCREEN_VIEW: '1', SCREEN_CONTROL: '1',
+    SCREEN_STREAM_BIN: path.join(dir, 'hm-screen-stream'), 
     HYPERMUX_PRIVATE_FILE: path.join(dir, 'cfg', 'private-surfaces.json') };
   on = await bootBridge({ env: base });
 });

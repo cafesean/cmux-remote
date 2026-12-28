@@ -36,7 +36,7 @@ function mkScreen(t) {
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'lockwake-'));
   t.after(() => fs.rmSync(dir, { recursive: true, force: true }));
   for (const [n, src] of [['osascript', FAKE_OSA], ['caffeinate', FAKE_CAFF]]) fs.writeFileSync(path.join(dir, n), src, { mode: 0o755 });
-  const env = { SCREEN_VIEW: '1', SCREEN_CONTROL: '1', SCREEN_OSASCRIPT_BIN: path.join(dir, 'osascript'), SCREEN_CAFFEINATE_BIN: path.join(dir, 'caffeinate') };
+  const env = { SCREEN_OSASCRIPT_BIN: path.join(dir, 'osascript'), SCREEN_CAFFEINATE_BIN: path.join(dir, 'caffeinate') };
   const lines = [];
   const ms = createMacScreen({ env, host: '127.0.0.1', log: (l) => lines.push(l), childEnv: () => ({ PATH: '/usr/bin:/bin', FAKE_DIR: dir }) });
   const set = (n, v) => (v == null ? fs.rmSync(path.join(dir, n), { force: true }) : fs.writeFileSync(path.join(dir, n), v));

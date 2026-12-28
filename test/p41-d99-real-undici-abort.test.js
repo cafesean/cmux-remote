@@ -53,7 +53,7 @@ test('D99 control: the real undici abort kills an unguarded node process (repro 
 });
 
 test('D99: the real server.js survives the real undici abort and logs uncaught_transport', async (t) => {
-  const srv = await bootServer({ env: { CMUX_MACHINE_URL: 'http://127.0.0.1:9', CMUX_MACHINE_SECRET: SECRET, PUSH_ENABLED: '0', RADAR_ENABLED: '0' }, nodeArgs: ['--require', preloadFile()] });
+  const srv = await bootServer({ env: { CMUX_MACHINE_URL: 'http://127.0.0.1:9', CMUX_MACHINE_SECRET: SECRET, RADAR_ENABLED: '0' }, nodeArgs: ['--require', preloadFile()] });
   t.after(() => srv.stop());
   assert.ok(await until(() => /uncaught_transport /.test(srv.stderr())), `no uncaught_transport line:\n${srv.stderr()}`);
   await new Promise((r) => setTimeout(r, 300));

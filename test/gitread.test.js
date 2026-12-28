@@ -424,7 +424,7 @@ test('U2: a symlinked spelling resolves to the same repo; the tuple is the realp
 test('U3: a repo outside every discovered toplevel is refused by the read gate AND the untouched write gate', async () => {
   const { gr } = makeRead();
   await rejects403(gr.authorizeRead(F.outside));
-  const panel = createGitPanel({ workspaceCwds: async () => [{ label: 't', path: F.parent }], writesEnabled: true });
+  const panel = createGitPanel({ workspaceCwds: async () => [{ label: 't', path: F.parent }] });
   await assert.rejects(panel.write('stage', F.outside, ['external-secret.txt']),
     (e) => e.code === 'unknown_repo' && e.status === 403);
 });
@@ -469,7 +469,7 @@ test('U10: the two-gate split — nested child readable, never writable; sibling
   const { gr } = makeRead();
   const t = await gr.authorizeRead(F.child);
   assert.equal(t.top, F.child);
-  const panel = createGitPanel({ workspaceCwds: async () => [{ label: 't', path: F.parent }], writesEnabled: true });
+  const panel = createGitPanel({ workspaceCwds: async () => [{ label: 't', path: F.parent }] });
   const list = await panel.repos();
   assert.ok(!list.some((r) => r.path === F.child), 'repos() does not list the nested child');
   await assert.rejects(panel.write('stage', F.child, ['dirty.txt']), (e) => e.status === 403);
@@ -481,7 +481,7 @@ test('U11: the tuple rule — crafted gitfile rejected with the outside index un
   const { gr } = makeRead();
   const idxBefore = await fsp.readFile(path.join(F.outside, '.git', 'index'));
   await rejects403(gr.authorizeRead(F.crafted));
-  const panel = createGitPanel({ workspaceCwds: async () => [{ label: 't', path: F.parent }], writesEnabled: true });
+  const panel = createGitPanel({ workspaceCwds: async () => [{ label: 't', path: F.parent }] });
   await assert.rejects(panel.write('stage', F.crafted, ['x']), (e) => e.status === 403);
   const idxAfter = await fsp.readFile(path.join(F.outside, '.git', 'index'));
   assert.ok(idxBefore.equals(idxAfter), 'the outside index is byte-identical after both attempts');
@@ -509,7 +509,7 @@ test('U14: strip-one-newline parsing — space-ending survives byte-for-byte; in
   await rejects403(grNl.authorizeRead(F.nlTop));          // strict parse: ≠3 lines
 
   // The same fixture keeps its FULL p7 journey — listed, status-loadable, stageable.
-  const panel = createGitPanel({ workspaceCwds: async () => [{ label: 'n', path: F.nlTop }], writesEnabled: true });
+  const panel = createGitPanel({ workspaceCwds: async () => [{ label: 'n', path: F.nlTop }] });
   const list = await panel.repos();
   assert.ok(list.some((r) => r.path === F.nlTop), 'repos() still lists the newline repo');
   const st = await panel.status(F.nlTop);
@@ -624,26 +624,21 @@ test("U19: the jail gates every widened route, and spawns bind to the jail's ret
   assert.equal(candidateSpawns.length, 0, 'the unjailed target never appears in the runner log');
 });
 
-test('U20: canWrite — equality true, containment false, disabled false; derived through the injected oracle', async () => {
-  const panel = createGitPanel({ workspaceCwds: async () => [{ label: 't', path: F.parent }], writesEnabled: true });
+test('U20: canWrite — equality true, containment false; derived through the injected oracle', async () => {
+  const panel = createGitPanel({ workspaceCwds: async () => [{ label: 't', path: F.parent }] });
   let oracleCalls = 0;
   const { gr } = makeRead({
-    writesEnabled: true,
     assertRepo: (p) => { oracleCalls++; return panel.assertRepo(p); },
   });
   const stAnchor = await gr.status(F.parent);
-  assert.equal(stAnchor.canWrite, true, 'equality anchor with writes on');
+  assert.equal(stAnchor.canWrite, true, 'equality anchor');
   const stChild = await gr.status(F.child);
   assert.equal(stChild.canWrite, false, 'containment-only repo');
   assert.ok(oracleCalls >= 2, 'derived through the oracle, fresh each time');
 
-  const { gr: grOff } = makeRead({ writesEnabled: false, assertRepo: (p) => panel.assertRepo(p) });
-  const stOff = await grOff.status(F.parent);
-  assert.equal(stOff.canWrite, false, 'writes disabled');
-
   // Hint honesty: the anchor's workspace disappears between status and write — the write 403s.
   let cwds = [{ label: 't', path: F.parent }];
-  const panel2 = createGitPanel({ workspaceCwds: async () => cwds, writesEnabled: true });
+  const panel2 = createGitPanel({ workspaceCwds: async () => cwds });
   cwds = [];
   await assert.rejects(panel2.write('stage', F.parent, ['p.txt']), (e) => e.status === 403);
 });
@@ -819,7 +814,7 @@ test('U21: p7 parity through a real bridge child — and the p8 routes are live 
   ] });
   const br = await bootBridge({ env: {
     CMUX_BIN: shim, WS_JSON: wsJson,
-    GIT_PANEL_ENABLED: '1', GIT_WRITES_ENABLED: '1', BRIDGE_SECRET: 'u21s',
+    BRIDGE_SECRET: 'u21s',
   } });
   t.after(async () => { await br.stop(); await fsp.rm(shimDir, { recursive: true, force: true }); });
 
@@ -1303,7 +1298,6 @@ async function bootProbeBridge(cwd, secret) {
   return bootBridge({ env: {
     CMUX_BIN: shim,
     WS_JSON: JSON.stringify({ workspaces: [{ current_directory: F.parent, ref: 'r1' }] }),
-    GIT_PANEL_ENABLED: '1',
     BRIDGE_SECRET: secret,
   } });
 }
@@ -3598,7 +3592,7 @@ test('U8 detection: gitread.status() sees BOTH rebase backends and the markerles
         (e) => e.code === 'sync_blocked', `${label}: and so does generation`);
 
       // THE CONTRAST, and the reason this story exists: p7's shipped detector, on the same repo.
-      const panel = createGitPanel({ workspaceCwds: async () => [{ label: 'p7', path: f.repo }], writesEnabled: false });
+      const panel = createGitPanel({ workspaceCwds: async () => [{ label: 'p7', path: f.repo }] });
       const p7 = await panel.status(f.repo);
       if (label.includes('--exec false')) {
         assert.equal(p7.inProgress.rebase, false,

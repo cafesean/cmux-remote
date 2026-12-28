@@ -142,7 +142,7 @@ const tmpFile = () => path.join(fs.mkdtempSync(path.join(os.tmpdir(), 'd133-')),
 
 test('D133 route: timeout -> 202 queued -> retried with the same sendId -> status sent; unknown -> 404', async (t) => {
   const up = await stubBridge((i) => (i === 0 ? 'hang' : { status: 200, body: { ok: true } }));
-  const env = { CMUX_MACHINE_URL: up.base, CMUX_MACHINE_SECRET: 'd133-secret', PUSH_ENABLED: '0', SEND_IDS_FILE: tmpFile(),
+  const env = { CMUX_MACHINE_URL: up.base, CMUX_MACHINE_SECRET: 'd133-secret', SEND_IDS_FILE: tmpFile(),
     SEND_RELAY_TIMEOUT_MS: '300', SEND_QUEUE_BACKOFF_MS: '200,200' };
   const srv = await bootServer({ env });
   t.after(async () => { await srv.stop(); await up.close(); });
@@ -174,7 +174,7 @@ test('D133 route: timeout -> 202 queued -> retried with the same sendId -> statu
 
 test('D133 route: a bridge write-phase 502 is passed through unchanged (not queued)', async (t) => {
   const up = await stubBridge(() => ({ status: 502, body: { error: 'text_command_unconfirmed' } }));
-  const env = { CMUX_MACHINE_URL: up.base, CMUX_MACHINE_SECRET: 'd133-secret', PUSH_ENABLED: '0', SEND_IDS_FILE: tmpFile(), SEND_QUEUE_BACKOFF_MS: '100' };
+  const env = { CMUX_MACHINE_URL: up.base, CMUX_MACHINE_SECRET: 'd133-secret', SEND_IDS_FILE: tmpFile(), SEND_QUEUE_BACKOFF_MS: '100' };
   const srv = await bootServer({ env });
   t.after(async () => { await srv.stop(); await up.close(); });
   await learn(srv.base);
@@ -187,7 +187,7 @@ test('D133 route: a bridge write-phase 502 is passed through unchanged (not queu
 
 test('D133 route: a bridge WITHOUT x-cmux-send-idem gets no queue and no retry (old timeout error)', async (t) => {
   const up = await stubBridge(() => 'hang', { idem: false });
-  const env = { CMUX_MACHINE_URL: up.base, CMUX_MACHINE_SECRET: 'd133-secret', PUSH_ENABLED: '0', SEND_IDS_FILE: tmpFile(),
+  const env = { CMUX_MACHINE_URL: up.base, CMUX_MACHINE_SECRET: 'd133-secret', SEND_IDS_FILE: tmpFile(),
     SEND_RELAY_TIMEOUT_MS: '300', SEND_QUEUE_BACKOFF_MS: '100' };
   const srv = await bootServer({ env });
   t.after(async () => { await srv.stop(); await up.close(); });

@@ -60,12 +60,12 @@ test('e2e: hello -> welcome/reset, ready{gen} -> helper grant ops -> binary type
   const helperOps = () => rd('helper.log').split('\n').filter(Boolean).map((l) => JSON.parse(l));
   try {
     for (const [n, src] of [['osascript', FAKE_OSA], ['caffeinate', FAKE_CAFF], ['hm-screen-stream', FAKE_HELPER]]) fs.writeFileSync(path.join(dir, n), src, { mode: 0o755 });
-    br = await bootBridge({ env: { FAKE_DIR: dir, SCREEN_LIB: LIB, NODE_ENV: 'test', COMPLETIONS_ENABLED: '0', TMPDIR: dir, BRIDGE_SECRET: SECRET,
+    br = await bootBridge({ env: { FAKE_DIR: dir, SCREEN_LIB: LIB, NODE_ENV: 'test', TMPDIR: dir, BRIDGE_SECRET: SECRET,
       SCREEN_OSASCRIPT_BIN: path.join(dir, 'osascript'), SCREEN_CAFFEINATE_BIN: path.join(dir, 'caffeinate'),
       SCREEN_SCREENCAPTURE_BIN: path.join(dir, 'no-screencapture'), SCREEN_SIPS_BIN: path.join(dir, 'no-sips'),
-      SCREEN_STREAM_BIN: path.join(dir, 'hm-screen-stream'), SCREEN_VIEW: '1', SCREEN_CONTROL: '0',
+      SCREEN_STREAM_BIN: path.join(dir, 'hm-screen-stream'), 
       HYPERMUX_PRIVATE_FILE: path.join(dir, 'cfg', 'private-surfaces.json') } });
-    sv = await bootServer({ env: { NODE_ENV: 'test', COMPLETIONS_ENABLED: '0', SERVER_TOKEN: TOKEN, TMPDIR: dir,
+    sv = await bootServer({ env: { NODE_ENV: 'test', SERVER_TOKEN: TOKEN, TMPDIR: dir,
       CMUX_MACHINES: JSON.stringify([{ id: 'm1', label: 'M1', baseUrl: br.base, secret: SECRET }]) } });
 
     const texts = [], bins = [];

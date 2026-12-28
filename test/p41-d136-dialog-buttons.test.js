@@ -20,9 +20,9 @@ const READ = { buttons: [{ title: 'Deny', frame: { x: 700, y: 360, w: 80, h: 28 
   text: '"node" would like to control this computer using accessibility features.', password: false, fields: 0 };
 const setAx = (o) => fs.writeFileSync(path.join(dir, 'ax.json'), JSON.stringify(o));
 const setWins = (w) => fs.writeFileSync(path.join(dir, 'windows.json'), JSON.stringify({ displays: DISPLAYS, windows: w }));
-function screen(flags = { SCREEN_VIEW: '1', SCREEN_CONTROL: '1' }) {
+function screen() {
   const logs = [];
-  const env = { ...flags, SCREEN_OSASCRIPT_BIN: path.join(dir, 'osa'), AX_HELPER_BIN: path.join(dir, 'ax') };
+  const env = { SCREEN_OSASCRIPT_BIN: path.join(dir, 'osa'), AX_HELPER_BIN: path.join(dir, 'ax') };
   const s = createMacScreen({ env, log: (m) => logs.push(m), captureGranted: () => true /* p56 S4c: OCR needs a KNOWN grant */, childEnv: () => ({ PATH: '/usr/bin:/bin', FAKE_DIR: dir }) });
   s.setViewerActive(() => true);   // p56 S4f: OCR only while a viewer is watching
   return { s, logs };
@@ -45,21 +45,14 @@ test('enrich: helper answer -> buttons with display fractions + default, text ca
   assert.deepEqual(enrich({ error: 'no_window' }, DISPLAYS, 1), { buttons: [], axError: 'no_window' });
 });
 
-test('read: SCREEN_CONTROL on -> buttons/text/password; off -> D135 shape, helper never run', async () => {
+test('read: buttons/text/password', async () => {
   const { s } = screen();
   const d = (await s.dialogs()).body.dialogs[0];
   assert.equal(d.buttons.length, 2); assert.equal(d.password, false); assert.match(d.text, /accessibility/);
   assert.equal(JSON.stringify(d).includes('"win"'), false);
-  fs.writeFileSync(path.join(dir, 'ax-req.log'), '');
-  const v = screen({ SCREEN_VIEW: '1' }).s;
-  const d2 = (await v.dialogs()).body.dialogs[0];
-  assert.equal(d2.buttons, undefined);
-  assert.equal(fs.readFileSync(path.join(dir, 'ax-req.log'), 'utf8'), '');
 });
 
-test('press: 403 without SCREEN_CONTROL, 409 gone, 404 no_button, ok via AX, click fallback', async () => {
-  const off = screen({ SCREEN_VIEW: '1' }).s;
-  assert.equal((await off.dialogPress({ id: 'abcdefabcdef', button: 'Deny' })).status, 403);
+test('press: 409 gone, 404 no_button, ok via AX, click fallback', async () => {
   const { s, logs } = screen();
   const id = await idOf(s);
   assert.equal((await s.dialogPress({ id: '000000000000', button: 'Deny' })).body.error, 'dialog_gone');
@@ -91,7 +84,6 @@ test('type: never logs text, 256 cap, needs a field, focus then stdin type', asy
   assert.match(ax, /"op":"focus".*"kind":"secure"/);
   assert.equal(ax.includes(SECRET), false);   // the helper never sees the text
   assert.ok(fs.readFileSync(path.join(dir, 'osa-stdin.log'), 'utf8').includes(SECRET));   // only osascript stdin
-  assert.equal((await screen({ SCREEN_VIEW: '1' }).s.dialogType({ id, text: 'a' })).status, 403);
 });
 
 // Real Vision lines from this Mac's open universalAccessAuthWarn dialog (2026-11-06).

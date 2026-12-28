@@ -78,7 +78,7 @@ before(async () => {
     CMUX_BIN: bin, FAKE_CMUX_TREE: path.join(dir, 'tree.json'), FAKE_CMUX_LOG: log,
     CMUX_SOCKET_PATH: sock, CMUX_SOCKET_PASSWORD: SOCK_PW,
     HYPERMUX_PRIVATE_FILE: path.join(dir, 'cfg', 'private-surfaces.json'),
-    P41_PROCS_FIXTURE: path.join(dir, 'procs.json'), NODE_ENV: 'test', COMPLETIONS_ENABLED: '0',
+    P41_PROCS_FIXTURE: path.join(dir, 'procs.json'), NODE_ENV: 'test', 
     BROWSER_SHOT_MIN_MS: '3600000', BROWSER_SCROLL_SHOT_MIN_MS: '200',
   } });
 });

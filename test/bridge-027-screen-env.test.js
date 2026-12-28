@@ -1,5 +1,5 @@
 'use strict';
-// Bridge 0.2.7: the .env the HyprMux Bridge writes (State.swift ensure()) turns the Mac screen on.
+// Bridge 0.2.7: the .env the HyprMux Bridge writes (State.swift ensure()); RSW-10: the Mac screen is on with no key.
 // A child node runs in a temp dir holding that .env, loads it with loadenv.js (as server/bridge do) and
 // builds lib/mac-screen with the resulting env. No real capture, no real input.
 const { test } = require('node:test');
@@ -33,32 +33,27 @@ function probe(envText) {
 
 const STATE = '/Users/someone/Library/Application Support/HyprMux';
 
-test('Bridge .env with SCREEN_VIEW=1 / SCREEN_CONTROL=1 turns mac-screen view + control on', () => {
-  const { out } = probe(bridgeEnv(STATE, ['SCREEN_VIEW=1', 'SCREEN_CONTROL=1']));
+test('Bridge .env with no screen keys: mac-screen view + control on', () => {
+  const { out } = probe(bridgeEnv(STATE));
   assert.deepEqual(out.flags, { view: true, control: true });
 });
 
 test('quoted values with spaces load unquoted', () => {
-  const { out } = probe(bridgeEnv(STATE, ['SCREEN_VIEW=1', 'SCREEN_CONTROL=1']));
+  const { out } = probe(bridgeEnv(STATE));
   assert.equal(out.devices, STATE + '/devices.json');
   assert.equal(out.plan, STATE);
 });
 
-test('a .env without the flags (0.2.6 and earlier) keeps the screen off', () => {
-  const { out } = probe(bridgeEnv(STATE));
-  assert.deepEqual(out.flags, { view: false, control: false });
-});
-
-test('a user SCREEN_CONTROL=0 keeps control off, view on', () => {
-  const { out } = probe(bridgeEnv(STATE, ['SCREEN_CONTROL=0', 'SCREEN_VIEW=1']));
-  assert.deepEqual(out.flags, { view: true, control: false });
+test('an old screen key left in a Mac\'s .env is ignored', () => {
+  const { out } = probe(bridgeEnv(STATE, ['SCREEN_VIEW=0', 'SCREEN_CONTROL=0']));
+  assert.deepEqual(out.flags, { view: true, control: true });
 });
 
 test('the quoted .env survives a shell source', () => {
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'b027sh-'));
   try {
-    fs.writeFileSync(path.join(dir, '.env'), bridgeEnv(STATE, ['SCREEN_VIEW=1', 'SCREEN_CONTROL=1']), { mode: 0o600 });
-    const got = execFileSync('/bin/sh', ['-c', 'set -a; . ./.env; printf %s "$DEVICES_FILE|$SCREEN_VIEW"'], { cwd: dir, encoding: 'utf8', env: { PATH: '/usr/bin:/bin' } });
-    assert.equal(got, STATE + '/devices.json|1');
+    fs.writeFileSync(path.join(dir, '.env'), bridgeEnv(STATE), { mode: 0o600 });
+    const got = execFileSync('/bin/sh', ['-c', 'set -a; . ./.env; printf %s "$DEVICES_FILE|$PORT"'], { cwd: dir, encoding: 'utf8', env: { PATH: '/usr/bin:/bin' } });
+    assert.equal(got, STATE + '/devices.json|4123');
   } finally { fs.rmSync(dir, { recursive: true, force: true }); }
 });

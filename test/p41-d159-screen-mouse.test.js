@@ -17,7 +17,7 @@ process.stdin.on('end',()=>{const m=s.match(/var PARAMS=(\{.*\});\s*$/);
   const slow=fs.existsSync(D+'/slow')?250:0;
   setTimeout(()=>process.stdout.write(fs.existsSync(D+'/deny-ax')?'noax\n':'ok\n'),slow);});
 `;
-let off, on, dir;
+let on, dir;
 const params = () => { try { return fs.readFileSync(path.join(dir, 'params.log'), 'utf8').trim().split('\n').filter(Boolean).map((l) => JSON.parse(l)); } catch (_) { return []; } };
 const reset = () => { try { fs.unlinkSync(path.join(dir, 'params.log')); } catch (_) {} };
 const post = async (b, body) => { const r = await fetch(b.base + '/cmux/screen/mouse', { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify(body) }); return { status: r.status, json: await r.json().catch(() => null) }; };
@@ -26,18 +26,11 @@ const pause = (ms) => new Promise((r) => setTimeout(r, ms));
 before(async () => {
   dir = await fsp.realpath(await fsp.mkdtemp(path.join(os.tmpdir(), 'd159-')));
   fs.writeFileSync(path.join(dir, 'osascript'), FAKE_OSA, { mode: 0o755 });
-  const base = { FAKE_DIR: dir, NODE_ENV: 'test', COMPLETIONS_ENABLED: '0', SCREEN_OSASCRIPT_BIN: path.join(dir, 'osascript'),
+  const base = { FAKE_DIR: dir, NODE_ENV: 'test', SCREEN_OSASCRIPT_BIN: path.join(dir, 'osascript'),
     SCREEN_CAFFEINATE_BIN: '/usr/bin/true', HYPERMUX_PRIVATE_FILE: path.join(dir, 'cfg', 'private-surfaces.json') };
-  off = await bootBridge({ env: { ...base } });
-  on = await bootBridge({ env: { ...base, SCREEN_VIEW: '1', SCREEN_CONTROL: '1', TMPDIR: dir, SCREEN_OSA_TIMEOUT_MS: '3000', SCREEN_MOUSE_HOLD_MAX_MS: '400' } });
+  on = await bootBridge({ env: { ...base, TMPDIR: dir, SCREEN_OSA_TIMEOUT_MS: '3000', SCREEN_MOUSE_HOLD_MAX_MS: '400' } });
 });
-after(async () => { for (const b of [off, on]) if (b) await b.stop(); if (dir) await fsp.rm(dir, { recursive: true, force: true }); });
-
-test('SCREEN_CONTROL off: 403, nothing spawned', async () => {
-  const r = await post(off, { type: 'move', fx: 0.5, fy: 0.5 });
-  assert.equal(r.status, 403); assert.equal(r.json.flag, 'SCREEN_CONTROL');
-  assert.deepEqual(params(), []);
-});
+after(async () => { for (const b of [on]) if (b) await b.stop(); if (dir) await fsp.rm(dir, { recursive: true, force: true }); });
 
 test('validation: bad type / coords / display; drag without down -> 409', async () => {
   assert.equal((await post(on, { type: 'click', fx: 0.5, fy: 0.5 })).json.error, 'bad_type');
@@ -80,7 +73,7 @@ test('move rate cap: over SCREEN_MOUSE_MOVE_MAX_PER_SEC in one rolling second ->
   const { createMacScreen, LIMITS } = require('../lib/mac-screen');
   const sh = path.join(dir, 'osa-fast');
   fs.writeFileSync(sh, '#!/bin/sh\ncat >/dev/null\necho ok\n', { mode: 0o755 });
-  const ms = createMacScreen({ env: { SCREEN_CONTROL: '1', SCREEN_OSASCRIPT_BIN: sh }, host: '127.0.0.1', now: () => 1000, log: () => {}, axHelper: { run: async () => ({}) } });
+  const ms = createMacScreen({ env: { SCREEN_OSASCRIPT_BIN: sh }, host: '127.0.0.1', now: () => 1000, log: () => {}, axHelper: { run: async () => ({}) } });
   const out = [];
   for (let i = 0; i < LIMITS.SCREEN_MOUSE_MOVE_MAX_PER_SEC + 2; i++) out.push(await ms.mouse({ type: 'move', fx: 0.5, fy: 0.5 }));
   assert.equal(out.filter((r) => r.status === 200).length, LIMITS.SCREEN_MOUSE_MOVE_MAX_PER_SEC);

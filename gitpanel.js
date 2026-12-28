@@ -81,7 +81,6 @@ function createGitPanel(opts = {}) {
   const test = opts.gitTest || gitTest;
   const log = opts.log || (() => {});
   const now = opts.now || (() => new Date().toISOString());
-  const writesEnabled = !!opts.writesEnabled;
 
   // ---- repos ---------------------------------------------------------------------------------
 
@@ -206,7 +205,6 @@ function createGitPanel(opts = {}) {
   // ---- writes: exactly two, both index-only -------------------------------------------------
 
   async function write(verb, repo, paths) {
-    if (!writesEnabled) throw new GitPanelError('writes_disabled', 403);
     if (verb !== 'stage' && verb !== 'unstage') throw new GitPanelError('unknown_verb');
     if (!Array.isArray(paths) || paths.length === 0) throw new GitPanelError('no_paths');
     if (paths.length > MAX_PATHS_PER_WRITE) throw new GitPanelError('too_many_paths', 413);

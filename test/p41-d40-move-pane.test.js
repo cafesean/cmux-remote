@@ -67,7 +67,7 @@ before(async () => {
   bridge = await bootBridge({ cwd: dir, env: {
     CMUX_BIN: bin, FAKE_CMUX_TREE: path.join(dir, 'tree.json'), FAKE_CMUX_LOG: log, FAKE_CMUX_FAIL: failFile,
     HYPERMUX_PRIVATE_FILE: path.join(dir, 'cfg', 'private-surfaces.json'),
-    P41_PROCS_FIXTURE: path.join(dir, 'procs.json'), NODE_ENV: 'test', COMPLETIONS_ENABLED: '0',
+    P41_PROCS_FIXTURE: path.join(dir, 'procs.json'), NODE_ENV: 'test', 
   } });
 });
 after(async () => { if (bridge) await bridge.stop(); if (dir) await fsp.rm(dir, { recursive: true, force: true }); });

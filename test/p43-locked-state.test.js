@@ -28,7 +28,7 @@ const FAKE_PS = fake("if (process.argv.includes('405')) process.stdout.write('/S
 function mkScreen() {
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'p43lock-'));
   for (const [n, src] of [['osascript', FAKE_OSA], ['ioreg', FAKE_IOREG], ['ps', FAKE_PS]]) fs.writeFileSync(path.join(dir, n), src, { mode: 0o755 });
-  const env = { SCREEN_VIEW: '1', SCREEN_CONTROL: '1', SCREEN_OSASCRIPT_BIN: path.join(dir, 'osascript'), SCREEN_IOREG_BIN: path.join(dir, 'ioreg'), SCREEN_PS_BIN: path.join(dir, 'ps') };
+  const env = { SCREEN_OSASCRIPT_BIN: path.join(dir, 'osascript'), SCREEN_IOREG_BIN: path.join(dir, 'ioreg'), SCREEN_PS_BIN: path.join(dir, 'ps') };
   const ms = createMacScreen({ env, host: '127.0.0.1', log: () => {}, childEnv: () => ({ PATH: '/usr/bin:/bin', FAKE_DIR: dir }) });
   return { ms, dir, posted: () => { try { return fs.readFileSync(path.join(dir, 'posted.log'), 'utf8').split('\n').filter(Boolean).length; } catch (_) { return 0; } } };
 }

@@ -142,7 +142,7 @@ function msFixture(probeJson) {
   const w = (n, body) => { const f = path.join(dir, n); fs.writeFileSync(f, '#!/bin/sh\n' + body + '\n', { mode: 0o755 }); return f; };
   fs.writeFileSync(path.join(dir, 'probe.json'), probeJson);
   const vars = {
-    SCREEN_VIEW: '1', SCREEN_CONTROL: '1',
+    
     SCREEN_OSASCRIPT_BIN: w('osascript', `in=$(cat); case "$in" in *screenRecording*) cat "${dir}/probe.json";; *) echo ok;; esac`),
     SCREEN_SCREENCAPTURE_BIN: w('screencapture', 'for a; do last="$a"; done; printf "\\377\\330\\377\\340abcdefgh" > "$last"'),
     SCREEN_SIPS_BIN: w('sips', 'prev=""; for a; do if [ "$prev" = "--out" ]; then o="$a"; fi; [ "$a" = "--out" ] && src="$p2"; p2="$a"; prev="$a"; done; cp "$src" "$o"'),

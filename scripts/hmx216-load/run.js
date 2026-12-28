@@ -29,8 +29,7 @@ const argv = rt === 'bun' ? ['--preload', pre, path.join(root, 'bridge.js')] : [
 const child = spawn(rt === 'bun' ? 'bun' : process.execPath, argv, { cwd: tmp, stdio: ['ignore', 'pipe', 'pipe'], env: {
   PATH: process.env.PATH, HOME: tmp, TMPDIR: tmp, BRIDGE_PORT: '0', BRIDGE_HOST: '127.0.0.1', BRIDGE_SECRET: SECRET, BRIDGE_SOCKET: '',
   CMUX_BIN: path.join(here, 'fake-cmux'), TMUX_BIN: path.join(here, 'fake-tmux'), TMUX_SOCKET: sock, FAKE_TMUX_SOCKET: sock,
-  FAKE_TMUX_SESSIONS: String(N), HMX_FAKE_PS: path.join(here, 'fake-ps'), HMX_CALLERS_OUT: out,
-  GIT_PANEL_ENABLED: '0', COMPLETIONS_ENABLED: '0' } });
+  FAKE_TMUX_SESSIONS: String(N), HMX_FAKE_PS: path.join(here, 'fake-ps'), HMX_CALLERS_OUT: out } });
 let log = ''; child.stderr.on('data', (d) => { log += d; });
 const H = { 'x-bridge-secret': SECRET };
 const read = () => { try { return JSON.parse(fs.readFileSync(out, 'utf8')); } catch (_) { return {}; } };

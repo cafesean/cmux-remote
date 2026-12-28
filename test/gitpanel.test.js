@@ -101,7 +101,7 @@ test('setup: a real scratch repo', async () => {
   await g('add', '.');
   await g('commit', '-qm', 'first');
   await fsp.writeFile(path.join(repo, 'b.txt'), 'two\n');
-  panel = createGitPanel({ workspaceCwds: async () => [{ label: 'scratch', path: repo }], writesEnabled: true });
+  panel = createGitPanel({ workspaceCwds: async () => [{ label: 'scratch', path: repo }] });
 });
 
 test('a repo we never discovered is refused, however real it is', async () => {
@@ -120,11 +120,6 @@ test('stage then unstage round-trips through the real index', async () => {
   assert.strictEqual((await panel.status(repo)).counts.staged, 1);
   await panel.write('unstage', repo, ['b.txt']);
   assert.strictEqual((await panel.status(repo)).counts.staged, 0);
-});
-
-test('writes are refused wholesale when the flag is off', async () => {
-  const ro = createGitPanel({ workspaceCwds: async () => [{ label: 's', path: repo }], writesEnabled: false });
-  await assert.rejects(() => ro.write('stage', repo, ['b.txt']), (e) => e.code === 'writes_disabled' && e.status === 403);
 });
 
 test('the verb set is exactly two, and everything else is refused', async () => {
@@ -162,7 +157,7 @@ test('diff is capped and says so', async () => {
 
 test('writes are logged with an outcome and no file contents', async () => {
   const seen = [];
-  const p = createGitPanel({ workspaceCwds: async () => [{ label: 's', path: repo }], writesEnabled: true, log: (r) => seen.push(r) });
+  const p = createGitPanel({ workspaceCwds: async () => [{ label: 's', path: repo }], log: (r) => seen.push(r) });
   await p.write('stage', repo, ['b.txt']);
   assert.strictEqual(seen.length, 1);
   assert.strictEqual(seen[0].verb, 'stage');

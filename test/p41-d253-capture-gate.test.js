@@ -42,7 +42,7 @@ function fakeBin(dir, name, body) {
 test('/screen/shot: captureGranted false -> screen_permission, screencapture never runs; null -> captures', async () => {
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'd253-'));
   const log = path.join(dir, 'cap.log');
-  const env = { SCREEN_VIEW: '1',
+  const env = { 
     SCREEN_SCREENCAPTURE_BIN: fakeBin(dir, 'cap', `require('fs').appendFileSync(${JSON.stringify(log)}, 'x\\n'); require('fs').writeFileSync(process.argv[process.argv.length - 1], Buffer.alloc(64, 9));`),
     SCREEN_SIPS_BIN: fakeBin(dir, 'sips', `const a = process.argv.slice(2); require('fs').copyFileSync(a[a.indexOf('--out') - 1], a[a.indexOf('--out') + 1]);`),
     SCREEN_CAFFEINATE_BIN: fakeBin(dir, 'caff', ''),

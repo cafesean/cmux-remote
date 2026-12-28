@@ -87,7 +87,7 @@ test('pinned launch: no --bare, no built-in tools, only hmx-assist, hooks off, C
   assert.equal(A.launchArgv({ mcpConfig: '/m', settings: '/s', claudeMd: '/c', account: 'default' })[1], 'a', "'default' = the Mac's own login, as new-session maps it");
   // no token or env value in argv: only the launcher, the account name, fixed flags and our own file paths
   assert.ok(argv.every((a) => !/TOKEN|OAUTH|sk-ant|=/.test(a)), 'no env assignment or token in argv');
-  assert.equal(A.LAUNCH_ENV_PREFIX, 'CMUX_CLAUDE_HOOKS_DISABLED=1 HYPERMUX_SKIP_PERMISSIONS= ', 'the command prefix is fixed literals only');
+  assert.equal(A.LAUNCH_ENV_PREFIX, 'CMUX_CLAUDE_HOOKS_DISABLED=1 ', 'the command prefix is fixed literals only');
   assert.ok(!argv.includes('--bare'), '--bare drops OAuth/keychain auth');
   assert.equal(argv[argv.indexOf('--append-system-prompt-file') + 1], '/x/CLAUDE.md');
   assert.equal(argv[argv.indexOf('--settings') + 1], '/x/settings.json');
@@ -452,7 +452,7 @@ function req(base, method, p, token, body) {
 }
 
 test('server: open mode start -> 409 assistant_needs_auth', async () => {
-  const s = await bootServer({ env: { ...fakeClaudeEnv(INIT_OK), PUSH_ENABLED: '0' } });
+  const s = await bootServer({ env: { ...fakeClaudeEnv(INIT_OK) } });
   try {
     const r = await req(s.base, 'POST', '/api/assistant/start', null, { machine: 'default', account: 'default' });
     assert.deepEqual([r.status, r.body && r.body.error], [409, 'assistant_needs_auth']);
@@ -462,7 +462,7 @@ test('server: open mode start -> 409 assistant_needs_auth', async () => {
 test('server: an extra tool in the real init event refuses start (500 assistant_config_rejected), nothing launched', async () => {
   const br = await fakeBridgeTcp();
   const TOKEN = 'p54-server-token';
-  const s = await bootServer({ env: { ...fakeClaudeEnv({ ...INIT_OK, tools: [...INIT_OK.tools, 'Bash'] }), SERVER_TOKEN: TOKEN, CMUX_MACHINE_URL: br.url, CMUX_MACHINE_SECRET: 'p54-secret', PUSH_ENABLED: '0' } });
+  const s = await bootServer({ env: { ...fakeClaudeEnv({ ...INIT_OK, tools: [...INIT_OK.tools, 'Bash'] }), SERVER_TOKEN: TOKEN, CMUX_MACHINE_URL: br.url, CMUX_MACHINE_SECRET: 'p54-secret' } });
   br.serverPort = s.port;
   try {
     const r = await req(s.base, 'POST', '/api/assistant/start', TOKEN, { machine: 'default', account: 'default' });
@@ -474,7 +474,7 @@ test('server: an extra tool in the real init event refuses start (500 assistant_
 test('server: start requires auth, launches one workspace, read key gets only reads; mutations 403 read_only', async () => {
   const br = await fakeBridgeTcp();
   const TOKEN = 'p54-server-token';
-  const s = await bootServer({ env: { ...fakeClaudeEnv(INIT_OK), SERVER_TOKEN: TOKEN, CMUX_MACHINE_URL: br.url, CMUX_MACHINE_SECRET: 'p54-secret', PUSH_ENABLED: '0' } });
+  const s = await bootServer({ env: { ...fakeClaudeEnv(INIT_OK), SERVER_TOKEN: TOKEN, CMUX_MACHINE_URL: br.url, CMUX_MACHINE_SECRET: 'p54-secret' } });
   br.serverPort = s.port;
   try {
     assert.equal((await req(s.base, 'POST', '/api/assistant/start', null, { machine: 'default', account: 'default' })).status, 401);

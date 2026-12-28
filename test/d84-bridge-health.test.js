@@ -37,7 +37,7 @@ async function bootBridge(fx) {
   const child = spawn(process.execPath, [path.join(REPO, 'bridge.js')], {
     cwd: fx.dir,
     env: { ...process.env, HOME: fx.dir, CMUX_BIN: fx.bin, BRIDGE_PORT: '0', BRIDGE_HOST: '127.0.0.1',
-      BRIDGE_SECRET: SECRET, BRIDGE_SOCKET: '', GIT_PANEL_ENABLED: '0', COMPLETIONS_ENABLED: '0' },
+      BRIDGE_SECRET: SECRET, BRIDGE_SOCKET: '' },
     stdio: ['ignore', 'pipe', 'pipe'],
   });
   const port = await new Promise((resolve, reject) => {

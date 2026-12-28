@@ -96,7 +96,7 @@ test('helper missing -> helper_missing fallback; flags off -> screen_disabled; D
   assert.strictEqual(ss.attach(1, 1, sink()).error, 'helper_missing');
   const off = S.createScreenStream({ spawn: () => assert.fail('spawned'), flags: { view: false, control: false }, log: () => {} });
   assert.strictEqual(off.attach(1, 1, sink()).error, 'screen_disabled');
-  assert.strictEqual((await off.input({ gen: 1, epoch: 1, items: [] })).body.flag, 'SCREEN_CONTROL');
+  assert.strictEqual((await off.input({ gen: 1, epoch: 1, items: [] })).body.error, 'screen_disabled');
   const d253 = S.createScreenStream({ spawn: () => assert.fail('spawned'), flags: { view: true, control: true }, captureBlocked: () => true, log: () => {} });
   assert.strictEqual(d253.attach(1, 1, sink()).need, 'screen_recording');
 });

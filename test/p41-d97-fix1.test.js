@@ -2,7 +2,7 @@
 // p41 D97 fix round 1 (security review): FAKE screencapture / sips / osascript only — never the real
 // screen, never real input.
 //   P1 server: no SERVER_TOKEN -> every /api/cmux/screen/* 503 not_secured, bridge never contacted.
-//   P2 bridge: no BRIDGE_SECRET + non-loopback BRIDGE_HOST -> SCREEN_VIEW/SCREEN_CONTROL forced off.
+//   P2 bridge: no BRIDGE_SECRET + non-loopback BRIDGE_HOST -> Mac screen forced off.
 //   P2 mac-screen: one shot in flight across ALL displays; a concurrent one -> 429 busy + retryMs.
 const { test, before, after } = require('node:test');
 const assert = require('node:assert/strict');
@@ -35,7 +35,7 @@ const rd = (f) => { try { return fs.readFileSync(path.join(dir, f), 'utf8'); } c
 before(async () => {
   dir = await fsp.realpath(await fsp.mkdtemp(path.join(os.tmpdir(), 'd97f-')));
   for (const [n, src] of [['screencapture', FAKE_CAP], ['sips', FAKE_SIPS], ['osascript', FAKE_OSA]]) fs.writeFileSync(path.join(dir, n), src, { mode: 0o755 });
-  env = { FAKE_DIR: dir, SCREEN_VIEW: '1', SCREEN_CONTROL: '1',
+  env = { FAKE_DIR: dir,
     SCREEN_SCREENCAPTURE_BIN: path.join(dir, 'screencapture'), SCREEN_SIPS_BIN: path.join(dir, 'sips'), SCREEN_OSASCRIPT_BIN: path.join(dir, 'osascript') };
 });
 after(async () => { if (dir) await fsp.rm(dir, { recursive: true, force: true }); });
@@ -91,19 +91,17 @@ test('P2 mac-screen: no secret + non-loopback host -> view/control forced off, l
     assert.deepEqual(createMacScreen({ env, ...o, log: (l) => l2.push(l) }).flags, { view: true, control: true }, JSON.stringify(o));
     assert.equal(l2.length, 0);
   }
-  assert.deepEqual(createMacScreen({ env: {}, secret: '', host: '0.0.0.0', log: (l) => logs.push(l) }).flags, { view: false, control: false });
-  assert.equal(logs.length, 1, 'no warning when the flags were never asked for');
 });
 
 test('P2 bridge: BRIDGE_SECRET empty + BRIDGE_HOST 0.0.0.0 -> /cmux/screen/* 403 screen_disabled + boot warning', async () => {
-  const b = await bootBridge({ env: { ...env, BRIDGE_HOST: '0.0.0.0', COMPLETIONS_ENABLED: '0', NODE_ENV: 'test' } });
+  const b = await bootBridge({ env: { ...env, BRIDGE_HOST: '0.0.0.0', NODE_ENV: 'test' } });
   try {
     const base = b.base.replace('0.0.0.0', '127.0.0.1');
     const r = await fetch(base + '/cmux/screen/shot'); const j = await r.json();
     assert.equal(r.status, 403); assert.equal(j.error, 'screen_disabled');
     const t = await fetch(base + '/cmux/screen/tap', { method: 'POST', headers: { 'content-type': 'application/json' }, body: '{"fx":0.5,"fy":0.5}' });
     assert.equal(t.status, 403);
-    assert.match(b.stdout(), /SCREEN_VIEW\/SCREEN_CONTROL forced OFF/);
+    assert.match(b.stdout(), /Mac screen forced OFF/);
     assert.equal(rd('cap.log'), '');
   } finally { await b.stop(); }
 });

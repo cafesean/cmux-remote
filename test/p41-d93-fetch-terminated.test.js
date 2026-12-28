@@ -68,7 +68,7 @@ const ROUTES = [
 
 test('D93: a bridge cutting the socket mid-body on any route does not kill the server', async (t) => {
   const up = await cuttingBridge();
-  const srv = await bootServer({ env: { CMUX_MACHINE_URL: up.base, CMUX_MACHINE_SECRET: SECRET, PUSH_ENABLED: '0', RADAR_ENABLED: '0' }, nodeArgs: ['--trace-uncaught'] });
+  const srv = await bootServer({ env: { CMUX_MACHINE_URL: up.base, CMUX_MACHINE_SECRET: SECRET, RADAR_ENABLED: '0' }, nodeArgs: ['--trace-uncaught'] });
   t.after(async () => { await srv.stop(); await up.close(); });
   for (const r of ROUTES) {
     await get(srv.base, r);
@@ -99,7 +99,7 @@ for (const [name, body, cause] of [
   ['mini bridge h2 stream reset', "throw new TypeError('terminated', { cause: Object.assign(new Error('Stream closed with error code NGHTTP2_INTERNAL_ERROR'), { code: 'ERR_HTTP2_STREAM_ERROR' }) });", 'ERR_HTTP2_STREAM_ERROR'],
 ]) {
   test(`D93: an uncaught undici "terminated" (${name}) is logged and survived`, async (t) => {
-    const srv = await bootServer({ env: { CMUX_MACHINE_URL: 'http://127.0.0.1:9', CMUX_MACHINE_SECRET: SECRET, PUSH_ENABLED: '0', RADAR_ENABLED: '0' }, nodeArgs: ['--require', preload(body)] });
+    const srv = await bootServer({ env: { CMUX_MACHINE_URL: 'http://127.0.0.1:9', CMUX_MACHINE_SECRET: SECRET, RADAR_ENABLED: '0' }, nodeArgs: ['--require', preload(body)] });
     t.after(() => srv.stop());
     assert.ok(await until(() => /uncaught_transport /.test(srv.stderr())), `no uncaught_transport line:\n${srv.stderr()}`);
     assert.ok(srv.alive(), `server must survive:\n${srv.stderr()}`);
@@ -110,7 +110,7 @@ for (const [name, body, cause] of [
 }
 
 test('D93: any OTHER uncaught exception still exits the server (no blanket swallow)', async (t) => {
-  const srv = await bootServer({ env: { CMUX_MACHINE_URL: 'http://127.0.0.1:9', CMUX_MACHINE_SECRET: SECRET, PUSH_ENABLED: '0', RADAR_ENABLED: '0' }, nodeArgs: ['--require', preload("throw new TypeError('d93 genuine bug');")] });
+  const srv = await bootServer({ env: { CMUX_MACHINE_URL: 'http://127.0.0.1:9', CMUX_MACHINE_SECRET: SECRET, RADAR_ENABLED: '0' }, nodeArgs: ['--require', preload("throw new TypeError('d93 genuine bug');")] });
   t.after(() => srv.stop());
   assert.ok(await until(() => !srv.alive()), 'a genuine bug must still exit');
   assert.match(srv.stderr(), /d93 genuine bug/);

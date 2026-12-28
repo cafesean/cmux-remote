@@ -13,9 +13,9 @@ const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'd201-'));
 const osa = path.join(dir, 'osa');
 fs.writeFileSync(osa, '#!/bin/sh\nIN=$(cat)\ncase "$IN" in *canCapture*) echo \'{"displays":[{"index":1,"x":0,"y":0,"w":10,"h":10,"scale":1}],"canCapture":true,"canControl":true,"secureInput":true}\';; *) echo ok;; esac\n', { mode: 0o755 });
 
-function mk({ control = true, answer = { secure: true } } = {}) {
+function mk({ answer = { secure: true } } = {}) {
   let t = 1000; const reqs = [];
-  const ms = createMacScreen({ env: { SCREEN_VIEW: '1', ...(control ? { SCREEN_CONTROL: '1' } : {}), SCREEN_OSASCRIPT_BIN: osa },
+  const ms = createMacScreen({ env: { SCREEN_OSASCRIPT_BIN: osa },
     host: '127.0.0.1', now: () => t, log: () => {},
     axHelper: { run: async (r) => { reqs.push(r); return typeof answer === 'function' ? answer() : answer; } } });
   return { ms, reqs, tick: (ms2) => { t += ms2; } };
@@ -29,11 +29,8 @@ test('AX secure field focused -> info.focusSecure true; request is role-only (no
   assert.deepEqual(reqs, [{ op: 'focused' }]);
 });
 
-test('plain field -> false; SCREEN_CONTROL off -> null (unknown); helper error -> null', async () => {
+test('plain field -> false; helper error -> null', async () => {
   assert.equal((await mk({ answer: { secure: false } }).ms.info()).body.focusSecure, false);
-  const off = mk({ control: false });
-  assert.equal((await off.ms.info()).body.focusSecure, null);
-  assert.equal(off.reqs.length, 0, 'no AX query without SCREEN_CONTROL');
   assert.equal((await mk({ answer: { error: 'not_trusted' } }).ms.info()).body.focusSecure, null);
 });
 
@@ -53,7 +50,7 @@ test('cached for SCREEN_FOCUS_CACHE_MS; a tap drops the cache', async () => {
 
 test('D206: helper build pending -> info answers at once with focusSecure null, uncached; build kicked', async () => {
   let isReady = false, readyCalls = 0; const reqs = [];
-  const ms = createMacScreen({ env: { SCREEN_VIEW: '1', SCREEN_CONTROL: '1', SCREEN_OSASCRIPT_BIN: osa },
+  const ms = createMacScreen({ env: { SCREEN_OSASCRIPT_BIN: osa },
     host: '127.0.0.1', now: () => 1000, log: () => {},
     axHelper: { ready: () => { readyCalls++; return isReady; },
       run: async (r) => { reqs.push(r); await new Promise((res) => setTimeout(res, 30000).unref()); return { secure: true }; } } });
@@ -65,7 +62,7 @@ test('D206: helper build pending -> info answers at once with focusSecure null, 
   assert.equal(reqs.length, 0, 'no helper run while not ready');
   assert.ok(readyCalls >= 1, 'ready() asked (starts the background build)');
   isReady = true;
-  const fast = createMacScreen({ env: { SCREEN_VIEW: '1', SCREEN_CONTROL: '1', SCREEN_OSASCRIPT_BIN: osa },
+  const fast = createMacScreen({ env: { SCREEN_OSASCRIPT_BIN: osa },
     host: '127.0.0.1', now: () => 1000, log: () => {}, axHelper: { ready: () => isReady, run: async () => ({ secure: true }) } });
   assert.equal((await fast.info()).body.focusSecure, true, 'ready -> real answer');
   // the first screen was not cached as null: once ready it runs the helper

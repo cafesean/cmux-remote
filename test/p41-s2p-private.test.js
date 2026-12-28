@@ -188,7 +188,6 @@ before(async () => {
     CMUX_BIN: bin, FAKE_CMUX_TREE: path.join(dir, 'tree.json'), FAKE_CMUX_LOG: cmuxLog,
     FAKE_CMUX_NOTES: JSON.stringify(NOTES), HYPERMUX_PRIVATE_FILE: markFile,
     P41_PROCS_FIXTURE: path.join(dir, 'procs.json'), CMUX_SUBMIT_SETTLE_MS: '0', NODE_ENV: 'test',
-    COMPLETIONS_ENABLED: '0',
   } });
 });
 after(async () => { if (bridge) await bridge.stop(); if (dir) await fsp.rm(dir, { recursive: true, force: true }); });

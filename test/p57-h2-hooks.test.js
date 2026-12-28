@@ -168,7 +168,7 @@ test('POST /cmux/health/fix: 403 without secret, 400 unknown id, 200 installs + 
   const s = scratch('p57h2-route-');
   write(s.settings, { theme: 'dark' });
   // bridge HOME = s.home (helper sets HOME to cwd); the test bundle root stands in for the app bundle
-  const b = await bootBridge({ cwd: s.home, env: { BRIDGE_SECRET: SECRET, HYPRMUX_TEST_BUNDLE_ROOT: s.root, GIT_PANEL_ENABLED: '0', COMPLETIONS_ENABLED: '0' } });
+  const b = await bootBridge({ cwd: s.home, env: { BRIDGE_SECRET: SECRET, HYPRMUX_TEST_BUNDLE_ROOT: s.root } });
   let server = null;
   try {
     assert.equal((await call(b.base, 'POST', '/cmux/health/fix', { body: { id: 'hooks' } })).status, 403);
@@ -202,7 +202,7 @@ test('POST /cmux/health/fix: 403 without secret, 400 unknown id, 200 installs + 
 test('POST /cmux/health/fix on a node (dev) bridge with no bundle: 409 not_bundled, settings untouched', async () => {
   const s = scratch('p57h2-dev-');
   write(s.settings, { theme: 'dark' });
-  const b = await bootBridge({ cwd: s.home, env: { BRIDGE_SECRET: SECRET, GIT_PANEL_ENABLED: '0', COMPLETIONS_ENABLED: '0' } });
+  const b = await bootBridge({ cwd: s.home, env: { BRIDGE_SECRET: SECRET } });
   try {
     const r = await call(b.base, 'POST', '/cmux/health/fix', { headers: { 'x-bridge-secret': SECRET }, body: { id: 'hooks' } });
     assert.equal(r.status, 409);

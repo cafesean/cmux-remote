@@ -22,13 +22,10 @@ const tmuxIds = require('../lib/tmux-ids');
 
 const LIMITS = {
   orphansMax: 64,          // names listed / accepted per request
-  cosStopTimeoutMs: 30000, // HYPERMUX_COS_STOP_BIN run
 };
 
 // tmux session names we accept from a client (tmux itself forbids ':' and '.').
 const SESSION_RE = /^[A-Za-z0-9_][A-Za-z0-9_@+=-]{0,63}$/;
-// chief-of-staff worker names (stop.sh NAME).
-const COS_NAME_RE = /^[a-z0-9][a-z0-9-]{0,63}$/;
 const SHELLS = new Set(['sh', 'bash', 'zsh', 'fish', 'dash', 'ksh', 'tcsh', 'csh', 'login']);
 const isShell = (cmd) => SHELLS.has(String(cmd || '').replace(/^-/, '').replace(/^.*\//, ''));
 
@@ -121,30 +118,4 @@ async function closeOrphans(names, snap, hostedSocket, run, deps) {
   return { closed, skipped };
 }
 
-/**
- * The chief-of-staff worker name for a tmux session, or null. Opt-in: needs both
- * HYPERMUX_COS_STOP_BIN (absolute) and a match — the session name has a task file in
- * HYPERMUX_TASKS_DIR, or the claude process env says COS_WORKER=<name> (envOf(pid) -> {}).
- */
-async function cosWorkerOf(snap, sessionName, opts) {
-  const o = opts || {};
-  if (!o.stopBin || !sessionName) return null;
-  if (COS_NAME_RE.test(sessionName) && o.taskExists && await o.taskExists(sessionName)) return sessionName;
-  if (o.envOf && snap && snap.table) {
-    const s = (snap.sessions || []).find((x) => x.name === sessionName && (!o.socket || x.socket === o.socket));
-    for (const p of (s && s.panes) || []) {
-      const a = findAgent(snap.table, p.pid);
-      if (!a) continue;
-      let env = {};
-      try { env = (await o.envOf(a.pid)) || {}; } catch (_) { env = {}; }
-      const n = String(env.COS_WORKER || '');
-      if (COS_NAME_RE.test(n)) return n;
-    }
-  }
-  return null;
-}
-
-/** The stop argv for execFile(bin, argv). Never a shell string. */
-const cosStopArgv = (name) => (COS_NAME_RE.test(String(name)) ? [String(name), 'STOPPED', '--force'] : null);
-
-module.exports = { closePlan, tmuxOnlyPlan, listOrphans, parseNames, closeOrphans, cosWorkerOf, cosStopArgv, isShell, LIMITS, SESSION_RE, COS_NAME_RE };
+module.exports = { closePlan, tmuxOnlyPlan, listOrphans, parseNames, closeOrphans, isShell, LIMITS, SESSION_RE };

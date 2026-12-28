@@ -36,7 +36,7 @@ function mkScreen(clock) {
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'p58stale-'));
   fs.writeFileSync(path.join(dir, 'osascript'), FAKE_OSA, { mode: 0o755 });
   fs.writeFileSync(path.join(dir, 'locked'), '1');
-  const env = { SCREEN_VIEW: '1', SCREEN_CONTROL: '1', SCREEN_OSASCRIPT_BIN: path.join(dir, 'osascript') };
+  const env = { SCREEN_OSASCRIPT_BIN: path.join(dir, 'osascript') };
   const ms = createMacScreen({ env, host: '127.0.0.1', log: () => {}, now: clock.now, childEnv: () => ({ PATH: '/usr/bin:/bin', FAKE_DIR: dir }) });
   return { ms, dir, unlockMac: () => fs.rmSync(path.join(dir, 'locked'), { force: true }) };
 }

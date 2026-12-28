@@ -187,7 +187,7 @@ before(async () => {
     BRIDGE_SECRET: SECRET, CMUX_BIN: path.join(dir, 'fake-cmux'), FAKE_CMUX_TREE: treeFile, FAKE_CMUX_LOG: cmuxLog,
     HYPERMUX_SECURITY_BIN: path.join(sec, 'security'), FAKE_SEC_DIR: sec, USER: 'tester',
     HYPERMUX_ACCOUNTS_FILE: path.join(dir, 'accounts.json'), HYPERMUX_PRIVATE_FILE: path.join(dir, 'private.json'),
-    P41_PROCS_FIXTURE: path.join(dir, 'procs.json'), NODE_ENV: 'test', COMPLETIONS_ENABLED: '0',
+    P41_PROCS_FIXTURE: path.join(dir, 'procs.json'), NODE_ENV: 'test', 
   } });
 });
 after(async () => { if (br) await br.stop(); });
@@ -422,7 +422,7 @@ async function bridgeWithBin(binDir) {
     BRIDGE_SECRET: SECRET, CMUX_BIN: path.join(dir, 'fake-cmux'), FAKE_CMUX_TREE: treeFile, FAKE_CMUX_LOG: cmuxLog,
     HYPERMUX_SECURITY_BIN: path.join(sec, 'security'), FAKE_SEC_DIR: sec, USER: 'tester',
     HYPERMUX_ACCOUNTS_FILE: path.join(dir, 'accounts.json'), HYPERMUX_PRIVATE_FILE: path.join(dir, 'private-b.json'),
-    P41_PROCS_FIXTURE: path.join(dir, 'procs.json'), NODE_ENV: 'test', COMPLETIONS_ENABLED: '0',
+    P41_PROCS_FIXTURE: path.join(dir, 'procs.json'), NODE_ENV: 'test', 
     HYPERMUX_BIN_DIR: binDir,
   } });
 }

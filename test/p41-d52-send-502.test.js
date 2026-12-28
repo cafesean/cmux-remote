@@ -52,7 +52,7 @@ function stubBridge(port) {
 
 test('D52: an SSE upstream dying mid-stream does not crash the server', async (t) => {
   const up = await stubBridge();
-  const srv = await bootServer({ env: { CMUX_MACHINE_URL: up.base, CMUX_MACHINE_SECRET: SECRET, PUSH_ENABLED: '0' } });
+  const srv = await bootServer({ env: { CMUX_MACHINE_URL: up.base, CMUX_MACHINE_SECRET: SECRET } });
   t.after(async () => { await srv.stop(); await up.close(); });
   for (let i = 0; i < 3; i++) {
     await new Promise((resolve) => {
@@ -71,7 +71,7 @@ test('D52: an SSE upstream dying mid-stream does not crash the server', async (t
 
 test('D52: send to a bridge that is restarting retries once, then 503 bridge_restarting', async (t) => {
   const port = await freePort();
-  const srv = await bootServer({ env: { CMUX_MACHINE_URL: `http://127.0.0.1:${port}`, CMUX_MACHINE_SECRET: SECRET, PUSH_ENABLED: '0' } });
+  const srv = await bootServer({ env: { CMUX_MACHINE_URL: `http://127.0.0.1:${port}`, CMUX_MACHINE_SECRET: SECRET } });
   t.after(async () => { await srv.stop(); });
 
   // nothing listening: one retry, then 503 + Retry-After

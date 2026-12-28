@@ -332,10 +332,10 @@ async function bridge(m, pathAndQuery, opt = {}) {
   }
 }
 
-// p20 phone alerts: cmux notifications -> Web Push. On by default; PUSH_ENABLED=0 turns it off.
+// p20 phone alerts: cmux notifications -> Web Push. Always on (RSW-10).
 // A broken state file must not take the terminal mirror down with it.
 let alerts = null;
-if (!/^(0|false|no|off)$/i.test(String(process.env.PUSH_ENABLED || '').trim())) {
+{
   try {
     alerts = require('./lib/alerts').createAlerts({ machines: MACHINES, bridge,
       isDevice: (id) => pairing.list().some((d) => d.id === id) });   // D96: a revoked device's Expo token is dropped
@@ -367,14 +367,14 @@ async function pollChromePrompt(m) {
     } else chromePrompts.set(m.id, { present: false, error: d && d.error });
   } catch (_) { /* bridge down: keep the last answer */ }
 }
-if (process.platform === 'darwin' && process.env.NODE_ENV !== 'test' && !/^(0|false|no|off)$/i.test(String(process.env.CHROME_PROMPT_ENABLED || '').trim())) {
+if (process.platform === 'darwin' && process.env.NODE_ENV !== 'test') {
   const t = setInterval(() => { for (const m of MACHINES) pollChromePrompt(m); }, 8000);
   if (t.unref) t.unref();
 }
 
-// p41 D135: system dialogs on each Mac (bridge /cmux/screen/dialogs, SCREEN_VIEW-gated) -> one NEEDS-YOU
-// push per new dialog. Detect + alert only. MAC_DIALOGS_ENABLED=0 turns the poll off.
-if (alerts && process.env.NODE_ENV !== 'test' && !/^(0|false|no|off)$/i.test(String(process.env.MAC_DIALOGS_ENABLED || '').trim())) {
+// p41 D135: system dialogs on each Mac (bridge /cmux/screen/dialogs, view-gated) -> one NEEDS-YOU
+// push per new dialog. Detect + alert only. Always on (RSW-10).
+if (alerts && process.env.NODE_ENV !== 'test') {
   require('./lib/mac-dialogs').createDialogWatch({ machines: MACHINES, bridge, notify: (pl) => alerts.notify(pl),
     active: () => alerts.count() + alerts.expoCount() > 0 }).start();
 }
@@ -1345,7 +1345,7 @@ async function handleApi(req, res, u) {
       relay(res, bridge(m, '/cmux/close-tab', {
         method: 'POST', headers: { 'content-type': 'application/json' },
         body: JSON.stringify({ surface: b.surface }),
-        timeout: 45000,   // D188: may wait on HYPERMUX_COS_STOP_BIN (30 s cap)
+        timeout: 45000,   // D188: close + tmux kill
       }));
     });
   }
@@ -1456,7 +1456,7 @@ async function handleApi(req, res, u) {
       relay(res, bridge(m, '/cmux/rd-setup/remind', { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ clear: !!b.clear }), timeout: 10000 }));
     });
   }
-  // p41 D97: Mac screen — info + one frame (bridge gates on SCREEN_VIEW, rate-limits, size-caps).
+  // p41 D97: Mac screen — info + one frame (bridge gates on view, rate-limits, size-caps).
   // HMX k110 step 2: system key combos for Remote Desktop, on THIS (viewing) Mac. Loopback-only: a phone or a web
   // page never turns the keyboard tap on; the device key (authed above) is required too. lib/key-capture.js.
   if (p === '/api/keys/capture' && req.method === 'POST') {
@@ -1488,7 +1488,7 @@ async function handleApi(req, res, u) {
     const qs = new URLSearchParams(d ? { display: d } : {});
     return relay(res, bridge(m, `${p.slice(4)}${d ? '?' + qs : ''}`, { timeout: 20000 }));
   }
-  // p41 D97: Mac screen input — body relayed (never logged); bridge gates on SCREEN_CONTROL.
+  // p41 D97: Mac screen input — body relayed (never logged); bridge gates on control.
   if (req.method === 'POST' && p.startsWith('/api/cmux/screen/')) {
     const sub = p.slice('/api/cmux/screen/'.length);
     if (!['tap', 'scroll', 'type', 'key', 'mouse', 'dialogs/press', 'dialogs/type'].includes(sub)) return sendJson(res, 404, { error: 'not_found' });   // D136: + dialogs/press|type
@@ -1577,7 +1577,7 @@ const httpServer = http.createServer((req, res) => {
   if (u.pathname === '/git.js') return serveStatic(req, res, 'git.js');
   // p8. Exactly the failure the note above describes, caught by the browser proof: index.html
   // loads /gitbar.js, this allow-list did not, and the defensive mount in app.js turned the 404
-  // into "Files browses with no bar" — silently, with GIT_PANEL_ENABLED reading on.
+  // into "Files browses with no bar" — silently, with the git panel on.
   if (u.pathname === '/gitbar.js') return serveStatic(req, res, 'gitbar.js');
   // p9 inbox. Served like radar.js — whether or not RADAR_ENABLED is set, because a static file that
   // answers 404 half the time is a confusing way to say "off". With radar disabled the tab simply

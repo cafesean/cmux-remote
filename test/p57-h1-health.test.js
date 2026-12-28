@@ -149,7 +149,7 @@ esac
 
 test('GET /cmux/health: 200 with checks behind x-bridge-secret, 403 without; /api/health relays with auth, 401 without', async () => {
   const dir = fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), 'p57h1-')));
-  const b = await bootBridge({ cwd: dir, env: { BRIDGE_SECRET: SECRET, CMUX_BIN: fakeCmux(dir), GIT_PANEL_ENABLED: '0', COMPLETIONS_ENABLED: '0' } });
+  const b = await bootBridge({ cwd: dir, env: { BRIDGE_SECRET: SECRET, CMUX_BIN: fakeCmux(dir) } });
   let server = null;
   try {
     const denied = await call(b.base, 'GET', '/cmux/health', {});

@@ -29,7 +29,7 @@ function mk(probe) {
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'p031cap-'));
   fs.writeFileSync(path.join(dir, 'osascript'), FAKE_OSA, { mode: 0o755 });
   fs.writeFileSync(path.join(dir, 'screencapture'), FAKE_CAP, { mode: 0o755 });
-  const env = { SCREEN_VIEW: '1', SCREEN_OSASCRIPT_BIN: path.join(dir, 'osascript'), SCREEN_SCREENCAPTURE_BIN: path.join(dir, 'screencapture') };
+  const env = { SCREEN_OSASCRIPT_BIN: path.join(dir, 'osascript'), SCREEN_SCREENCAPTURE_BIN: path.join(dir, 'screencapture') };
   const ms = createMacScreen({ env, host: '127.0.0.1', log: () => {}, probeCapture: probe, childEnv: () => ({ PATH: '/usr/bin:/bin', FAKE_DIR: dir }) });
   const caps = () => { try { return fs.readFileSync(path.join(dir, 'cap.log'), 'utf8').split('\n').filter(Boolean).map((l) => JSON.parse(l)); } catch (_) { return []; } };
   return { ms, dir, caps };

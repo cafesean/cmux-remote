@@ -77,7 +77,7 @@ before(async () => {
     CMUX_BIN: bin, FAKE_CMUX_TREE: treeFile, FAKE_CMUX_LOG: log, FAKE_CMUX_FAIL: failFile, FAKE_CMUX_NOWS: noWs,
     FAKE_NEW_WS: JSON.stringify(NEW_WS('')),
     HYPERMUX_PRIVATE_FILE: path.join(dir, 'cfg', 'private-surfaces.json'),
-    P41_PROCS_FIXTURE: path.join(dir, 'procs.json'), NODE_ENV: 'test', COMPLETIONS_ENABLED: '0',
+    P41_PROCS_FIXTURE: path.join(dir, 'procs.json'), NODE_ENV: 'test', 
   } });
 });
 after(async () => { if (bridge) await bridge.stop(); if (dir) await fsp.rm(dir, { recursive: true, force: true }); });

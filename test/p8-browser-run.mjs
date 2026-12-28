@@ -383,8 +383,6 @@ async function main() {
       // inert stub pointed at a scratch directory.
       HOME: home,
       UPLOAD_DIR: path.join(fixtureRoot, '_uploads'),
-      GIT_PANEL_ENABLED: '1',
-      GIT_WRITES_ENABLED: '1',
       // B4 needs a repo that is BROWSABLE but OUT OF SCOPE. Under the default `workspace-cwds` no
       // such directory exists and B4 would pass because the path is unreachable (§8.3).
       FS_ROOTS: `workspace-cwds:${fixtureRoot}`,

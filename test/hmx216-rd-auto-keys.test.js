@@ -20,9 +20,9 @@ fs.writeFileSync(osa, '#!/bin/sh\nIN=$(cat)\ncase "$IN" in *canCapture*) echo \'
 const tick = (ms = 0) => new Promise((r) => setTimeout(r, ms));
 const until = async (f, ms = 3000) => { const t0 = Date.now(); while (!f()) { if (Date.now() - t0 > ms) throw new Error('timeout'); await tick(10); } };
 
-function mk({ control = true, answer } = {}) {
+function mk({ answer } = {}) {
   const reqs = [];
-  const ms = createMacScreen({ env: { SCREEN_VIEW: '1', ...(control ? { SCREEN_CONTROL: '1' } : {}), SCREEN_OSASCRIPT_BIN: osa },
+  const ms = createMacScreen({ env: { SCREEN_OSASCRIPT_BIN: osa },
     host: '127.0.0.1', now: () => 1000, log: () => {},
     axHelper: { run: async (r) => { reqs.push(r); return typeof answer === 'function' ? answer() : answer; } } });
   return { ms, reqs };
@@ -41,10 +41,7 @@ test('Bridge reports editable for a text field and not for a button (info.focusE
   assert.deepEqual([p.focusSecure, p.focusEditable], [true, true], 'a secure field is editable');
 });
 
-test('focusEditable is null (unknown) when control is off, the helper errors, or an old helper answers without it', async () => {
-  const off = mk({ control: false, answer: { secure: false, editable: true } });
-  assert.equal((await off.ms.info()).body.focusEditable, null);
-  assert.equal(off.reqs.length, 0);
+test('focusEditable is null (unknown) when the helper errors, or an old helper answers without it', async () => {
   assert.equal((await mk({ answer: { error: 'not_trusted' } }).ms.info()).body.focusEditable, null);
   const old = mk({ answer: { secure: false } });
   const o = (await old.ms.info()).body;

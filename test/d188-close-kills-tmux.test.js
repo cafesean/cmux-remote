@@ -110,21 +110,6 @@ test('close: plain cmux pane, a detached stale match, or a session on another so
   assert.equal(tc.closePlan(snap(sess('mine', { surfaceId: SURF, attached: 1, socket: OTHER })), SURF, HOSTED), null);
 });
 
-// ---- chief-of-staff stop (opt-in) -----------------------------------------------------------------
-
-test('cos worker: off without the bin; task-file match; COS_WORKER env of the claude pid; argv only', async () => {
-  const s = sess('m-live', { panes: [pane('%1', 300, { command: 'claude' })] });
-  assert.equal(await tc.cosWorkerOf(snap(s), 'm-live', { taskExists: async () => true }), null);
-  assert.equal(await tc.cosWorkerOf(snap(s), 'm-live', { stopBin: '/x/stop.sh', taskExists: async (n) => n === 'm-live' }), 'm-live');
-  const envOf = async (pid) => (pid === 301 ? { COS_WORKER: 'm-real' } : {});
-  assert.equal(await tc.cosWorkerOf(snap(s), 'm-live', { stopBin: '/x/stop.sh', taskExists: async () => false, envOf }), 'm-real');
-  const bad = async () => ({ COS_WORKER: 'x; rm -rf /' });
-  assert.equal(await tc.cosWorkerOf(snap(s), 'm-live', { stopBin: '/x/stop.sh', taskExists: async () => false, envOf: bad }), null);
-  assert.deepEqual(tc.cosStopArgv('m-live'), ['m-live', 'STOPPED', '--force']);
-  assert.equal(tc.cosStopArgv('M-Live'), null);
-  assert.equal(tc.cosStopArgv('a b'), null);
-});
-
 test('snapshot parses the appended window/command/dead fields and still reads the old 9-field shape', async () => {
   const SEP = '|^|';
   const line = (extra) => ['m-a', '%1', '310', '1', '1', '0', '1', '/x', '1', ...extra].join(SEP);

@@ -256,7 +256,6 @@ test('p8 STORY-003: GET /api/cmux/gitread/probe answers { repo, name, branch, st
   const br = await bootBridge({ env: {
     CMUX_BIN: shim,
     WS_JSON: JSON.stringify({ workspaces: [{ current_directory: repo, ref: 'r1' }] }),
-    GIT_PANEL_ENABLED: '1',
     BRIDGE_SECRET: 'p8probe',
   } });
   const srv = await bootServer({ env: {
@@ -322,7 +321,6 @@ test('p8 STORY-004: POST /api/cmux/gitread/command through real server + bridge 
   const br = await bootBridge({ env: {
     CMUX_BIN: shim,
     WS_JSON: JSON.stringify({ workspaces: [{ current_directory: repo, ref: 'r1' }] }),
-    GIT_PANEL_ENABLED: '1',
     BRIDGE_SECRET: 'p8cmd',
   } });
   const srv = await bootServer({ env: {
@@ -441,7 +439,6 @@ test('p8 STORY-005: sync_blocked/409 and empty_message/400 through real server +
   const br = await bootBridge({ env: {
     CMUX_BIN: shim,
     WS_JSON: JSON.stringify({ workspaces: [{ current_directory: repo, ref: 'r1' }] }),
-    GIT_PANEL_ENABLED: '1',
     BRIDGE_SECRET: 'p8sync',
   } });
   const srv = await bootServer({ env: {

@@ -33,7 +33,7 @@ test('info() before any shot answers the grant truth and never captures (also wi
   const { dir, caps } = fakes();
   t.after(() => fs.rmSync(dir, { recursive: true, force: true }));
   let truth = null, refreshed = 0;
-  const env = { SCREEN_VIEW: '1', SCREEN_OSASCRIPT_BIN: path.join(dir, 'osascript'), SCREEN_SCREENCAPTURE_BIN: path.join(dir, 'screencapture') };
+  const env = { SCREEN_OSASCRIPT_BIN: path.join(dir, 'osascript'), SCREEN_SCREENCAPTURE_BIN: path.join(dir, 'screencapture') };
   const ms = createMacScreen({ env, host: '127.0.0.1', log: () => {}, probeCapture: false, captureGranted: () => truth,
     refreshGrant: async () => { refreshed++; }, childEnv: () => ({ PATH: '/usr/bin:/bin' }) });
   let r = await ms.info();
@@ -51,7 +51,7 @@ test('info() before any shot answers the grant truth and never captures (also wi
 
 test('dialog OCR is viewer-only: granted alone does not capture; a streaming viewer allows it (D253 kept)', () => {
   let viewer = false, truth = true;
-  const ms = createMacScreen({ env: { SCREEN_VIEW: '1' }, host: '127.0.0.1', log: () => {}, captureGranted: () => truth });
+  const ms = createMacScreen({ env: {}, host: '127.0.0.1', log: () => {}, captureGranted: () => truth });
   ms.setViewerActive(() => viewer);
   assert.equal(ms.ocrAllowed(), false, 'background dialog poll with a known grant: no OCR capture');
   viewer = true;

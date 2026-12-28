@@ -520,10 +520,9 @@ function cmuxHealth(res) {
 }
 
 // ---------- compose-box completions (p7 §6.2) --------------------------------
-// Off unless switched on, and off means off: no module required, no route registered.
-const COMPLETIONS_ENABLED = !/^(0|false|no|off)$/i.test(String(process.env.COMPLETIONS_ENABLED ?? '1').trim());
+// Always on (RSW-10): a module that fails to load leaves the box without completions, never the mirror.
 let completions = null;
-if (COMPLETIONS_ENABLED) {
+{
   try {
     // A surface's cwd is its WORKSPACE's cwd. `tree --json` carries none, and `workspace list
     // --json` is per WINDOW — so the two are correlated by workspace ref, which is the only key
@@ -545,32 +544,17 @@ if (COMPLETIONS_ENABLED) {
   }
 }
 // ---------- source control (p7 Track C) --------------------------------------
-// Reads and writes have SEPARATE switches, and the asymmetry is deliberate.
-//
-// THE PANEL IS ON BY DEFAULT (opt-out, same shape as COMPLETIONS_ENABLED above). p7 shipped it
-// default-off and it stayed off for its whole life, because the switch does not live where anyone
-// looks: `loadenv.js` reads a `.env` from the process CWD, and the plists set CWD to the release
-// directory — so "the flag" is a file that a deploy replaces. A default that is only ever reached
-// through a file nobody edits is not a safety property, it is a feature nobody has.
-//
-// WRITES STAY OPT-OUT-OF-NOTHING — off unless explicitly set. §12.6's position is unchanged and is
-// the reason this line is not symmetric with the one above: direct writes add UNTRACED execution.
-// They grant no authority a shell did not already have, but a commit made through the panel is not
-// in the terminal scrollback. Reads are bounded by authorizeRead's pinned tuple and were hardened
-// against five measured escapes; writes are a different bet. This file is public, and a clone with
-// no `.env` also has no SERVER_TOKEN — an open UI (see server.js) that can read git in the open
-// workspaces is a very different thing from an open UI that can commit and push.
-const GIT_PANEL_ENABLED = !/^(0|false|no|off)$/i.test(String(process.env.GIT_PANEL_ENABLED ?? '1').trim());
-const GIT_WRITES_ENABLED = /^(1|true|yes|on)$/i.test(String(process.env.GIT_WRITES_ENABLED || '').trim());
+// The panel and its writes are always on (RSW-10), behind the same auth as every other panel route.
+// Reads are bounded by authorizeRead's pinned tuple; writes go through gitpanel's own repo oracle
+// (assertRepo: only repos open in a workspace) and are logged as `git-write` lines.
 let gitPanel = null;
-if (GIT_PANEL_ENABLED) {
+{
   try {
     gitPanel = require('./gitpanel').createGitPanel({
       workspaceCwds: cmuxWorkspaceCwds,
-      writesEnabled: GIT_WRITES_ENABLED,
       log: (rec) => console.log(`git-write ${JSON.stringify(rec)}`),
     });
-    console.log(`git panel: enabled (writes ${GIT_WRITES_ENABLED ? 'ON' : 'off'})`);
+    console.log('git panel: enabled');
   } catch (e) {
     gitPanel = null;
     console.error(`git panel: failed to load, continuing without it: ${(e && e.message) || e}`);
@@ -584,13 +568,12 @@ function sendGitError(res, e) {
 // its block above are never edited (specs.md §2.2). Same defensive shape: a broken gitread must
 // degrade to "no bar", never to "no mirror".
 let gitRead = null;
-if (GIT_PANEL_ENABLED) {
+{
   try {
     gitRead = require('./gitread').createGitRead({
       workspaceCwds: cmuxWorkspaceCwds,
       jail: (p) => fsBrowse._jail(p),
       assertRepo: (p) => (gitPanel ? gitPanel.assertRepo(p) : Promise.reject(new Error('git_panel_disabled'))),
-      writesEnabled: GIT_WRITES_ENABLED,
       log: (rec) => console.log(`gitread ${JSON.stringify(rec)}`),
     });
     console.log('gitread: enabled');
@@ -1753,7 +1736,7 @@ function cmuxNewSurface(req, res) {
         }
         // the launcher checks $PWD's .claude settings, so it must start IN the folder: cd first too (a cmux
         // without --working-directory then fails loudly rather than starting in the wrong folder)
-        args.push('--command', `${cwd ? `cd ${shq(cwd)} && ` : ''}${SKIP_PERMS_PREFIX}${shq(ACCOUNT_BIN_DIR + '/hypermux-claude')} ${account === 'default' ? 'a' : account}`);
+        args.push('--command', `${cwd ? `cd ${shq(cwd)} && ` : ''}${shq(ACCOUNT_BIN_DIR + '/hypermux-claude')} ${account === 'default' ? 'a' : account}`);
       }
       const pre = await loadTree();
       if (pre) for (const w of pre) for (const t of w.tabs) before.add(t.id);
@@ -1877,37 +1860,14 @@ function cmuxNewWorkspace(req, res) {
 // ---------- p41 D188: close kills the pane's tmux session; orphan cleanup (sessions/tmux-close.js) ----------
 const tmuxClose = require('./sessions/tmux-close');
 const d188Snapshot = () => { const k = p41ProcSnapshotKnob(); return k ? k() : require('./sessions/procs').snapshot(); };
-// Opt-in (public repo): HYPERMUX_COS_STOP_BIN = absolute path to the chief-of-staff stop.sh. Unset = off.
-const COS_STOP_BIN = (() => { const b = process.env.HYPERMUX_COS_STOP_BIN; return b && path.isAbsolute(b) ? b : null; })();
 async function d188ClosePlan(surfaceId) {
   if (tmuxCli || !surfaceId) return null;
   const snap = await d188Snapshot();
   const plan = tmuxClose.closePlan(snap, surfaceId, HOSTED_TMUX_SOCKET);
   if (!plan) return null;
-  const tdir = require('./lib/tasks').tasksDir();
-  const cos = await tmuxClose.cosWorkerOf(snap, plan.session, {
-    stopBin: COS_STOP_BIN, socket: HOSTED_TMUX_SOCKET,
-    taskExists: async (n) => !!tdir && fs.existsSync(path.join(tdir, `${n}.md`)),
-    envOf: d188EnvOf,
-  }).catch(() => null);
-  return { plan, cos };
+  return { plan };
 }
-// A live pid's environment (`ps eww`, own user only) -> { COS_WORKER } when present.
-function d188EnvOf(pid) {
-  return new Promise((resolve) => require('child_process').execFile('/bin/ps', ['eww', '-o', 'command=', '-p', String(Number(pid))], { timeout: 3000 },
-    (e, so) => { const m = !e && /(?:^|\s)COS_WORKER=([a-z0-9][a-z0-9-]{0,63})(?=\s|$)/.exec(String(so)); resolve(m ? { COS_WORKER: m[1] } : {}); }));
-}
-function d188CosStop(name) {
-  const argv = tmuxClose.cosStopArgv(name);
-  if (!COS_STOP_BIN || !argv) return Promise.resolve(null);
-  return new Promise((resolve) => require('child_process').execFile(COS_STOP_BIN, argv, { timeout: tmuxClose.LIMITS.cosStopTimeoutMs },
-    (e, so, se) => {
-      const code = e ? (typeof e.code === 'number' ? e.code : 1) : 0;
-      if (code) console.log(`d188: cos stop ${name} exited ${code}: ${String(se || '').slice(0, 200)}`);
-      resolve({ code });
-    }));
-}
-// Kill what the plan says, once the cmux pane is gone. Already gone (stop.sh did it) = ok.
+// Kill what the plan says, once the cmux pane is gone. Already gone = ok.
 async function d188TmuxClose(plan) {
   if (!plan.args || !hostedTmux) return { session: plan.session, action: plan.action, ok: true };
   if (plan.action === 'kill-session') {
@@ -1917,24 +1877,17 @@ async function d188TmuxClose(plan) {
   const r = await hostedTmux._run(plan.args);
   return { session: plan.session, action: plan.action, ok: r.code === 0 };
 }
-// D188b: Close on a tmux-only row (minted id, no cmux pane): the chief stop first (it kills the pid
-// itself), then kill-session =NAME on the hosted socket. Re-resolved at request time; other sockets never.
+// D188b: Close on a tmux-only row (minted id, no cmux pane): kill-session =NAME on the hosted socket.
+// Re-resolved at request time; other sockets never.
 async function d188bCloseTmuxOnly(res, surface) {
   if (tmuxCli || !hostedTmux) return send(res, 404, { error: 'no_such_surface' });
   const snap = await d188Snapshot().catch(() => null);
   const plan = tmuxClose.tmuxOnlyPlan(snap, surface, HOSTED_TMUX_SOCKET);
   if (!plan) return send(res, 404, { error: 'no_such_surface' });
-  const tdir = require('./lib/tasks').tasksDir();
-  const name = await tmuxClose.cosWorkerOf(snap, plan.session, {
-    stopBin: COS_STOP_BIN, socket: HOSTED_TMUX_SOCKET,
-    taskExists: async (n) => !!tdir && fs.existsSync(path.join(tdir, `${n}.md`)),
-    envOf: d188EnvOf,
-  }).catch(() => null);
-  const cos = name ? await d188CosStop(name) : null;
   const tmux = await d188TmuxClose(plan);
   if (!tmux.ok) return send(res, 502, { error: 'tmux_failed' });
   const workspaces = await treePayload();
-  send(res, 200, { ok: true, closed: surface, tmux, ...(cos ? { cos: { name, code: cos.code } } : {}), workspaces: workspaces || [] });
+  send(res, 200, { ok: true, closed: surface, tmux, workspaces: workspaces || [] });
 }
 // GET /cmux/orphans · POST /cmux/orphans/close {names:[…]} — idle tmux sessions no cmux pane shows.
 async function d188Orphans() {
@@ -1982,18 +1935,12 @@ function cmuxCloseTab(req, res) {
     (async () => {
       const tree = await loadTree();
       if (tree == null) return send(res, 502, { error: 'cmux_failed', detail: 'tree unavailable' });
-      let ws = tree.find((w) => (w.tabs || []).some((t) => t.id === surface || t.ref === surface));
+      const ws = tree.find((w) => (w.tabs || []).some((t) => t.id === surface || t.ref === surface));
       if (!ws) return d188bCloseTmuxOnly(res, surface);
       // D188: what this close does to the tmux session the pane shows (planned BEFORE the attach client goes).
       const tab = ws.tabs.find((t) => t.id === surface || t.ref === surface);
       const d188 = await d188ClosePlan(tab && tab.id).catch(() => null);
-      const cos = d188 && d188.cos ? await d188CosStop(d188.cos) : null;
-      if (cos && cos.code === 0) {
-        // stop.sh closes the worker's cmux pane itself: never close it twice.
-        const t2 = await loadTree();
-        ws = t2 && t2.find((w) => (w.tabs || []).some((t) => t.id === surface || t.ref === surface));
-      }
-      if (ws) {
+      {
         // And cmux will not close a workspace's LAST surface at all (`invalid_state: Cannot close the
         // last surface`). Closing that tab used to take the workspace with it, so it still does.
         const args = (ws.tabs || []).length <= 1
@@ -2005,7 +1952,7 @@ function cmuxCloseTab(req, res) {
       const tmux = d188 && d188.plan ? await d188TmuxClose(d188.plan) : null;
       // HMX-216 pane-speed: no fresh tree in the answer (it cost ~1 s); the sessions list and layout
       // streams carry the new state, refreshed on 'finish' (handleCmux).
-      send(res, 200, { ok: true, closed: surface, ...(tmux ? { tmux } : {}), ...(cos ? { cos: { name: d188.cos, code: cos.code } } : {}) });
+      send(res, 200, { ok: true, closed: surface, ...(tmux ? { tmux } : {}) });
     })();
   });
 }
@@ -2848,7 +2795,7 @@ macScreen.setInputGate(() => screenStream.jpegInputAllowed());
 macScreen.setViewerActive(() => screenStream.viewerCount() > 0);   // p56 S4f: dialog OCR only while a viewer streams
 // GET /cmux/screen/video?displayId=&gen=&epoch= -> chunked body of framed helper packets until the client goes.
 function cmuxScreenVideo(req, res, u) {
-  if (!macScreen.flags.view) return send(res, 403, { error: 'screen_disabled', flag: 'SCREEN_VIEW' });
+  if (!macScreen.flags.view) return send(res, 403, macScreen.disabledBody());
   const displayId = Number(u.searchParams.get('displayId'));
   const gen = Number(u.searchParams.get('gen') || 0), epoch = Number(u.searchParams.get('epoch') || 0);
   if (!Number.isInteger(displayId) || displayId < 1 || displayId > 0xffffffff) return send(res, 400, { error: 'bad_display' });
@@ -3225,9 +3172,6 @@ const accountUsage = require('./lib/accounts-usage').createUsage({ accounts: acc
 // The pane command is shell-quoted (shq), so spaces are fine — releases live under
 // "~/Library/Application Support/…". Quotes, backslashes and control chars are still refused as a
 // second line of defence (no legitimate install path has them).
-// D178: server setting HYPERMUX_SKIP_PERMISSIONS=1 (default off). The pane env comes from cmux, not the
-// bridge, so the launcher gets the switch as a fixed literal prefix; only the exact value "1" enables it.
-const SKIP_PERMS_PREFIX = process.env.HYPERMUX_SKIP_PERMISSIONS === '1' ? 'HYPERMUX_SKIP_PERMISSIONS=1 ' : '';
 const ACCOUNT_BIN_DIR_OK = /^[^\x00-\x1f\x7f'"\\]+$/.test(ACCOUNT_BIN_DIR);
 // POSIX single-quote: 'a'\''b' — same as gitpanel shellQuote.
 const shq = (v) => "'" + String(v).split("'").join("'\\''") + "'";
@@ -3590,7 +3534,7 @@ function dispatchCmux(req, res, u) {
   if (req.method === 'POST' && p === '/cmux/browser/nav') return cmuxBrowserNav(req, res);
   if (req.method === 'POST' && p === '/cmux/browser/zoom') return cmuxBrowserZoom(req, res);
 
-  // ----- p41 D97 Mac screen (whole desktop; off unless SCREEN_VIEW / SCREEN_CONTROL) -----
+  // ----- p41 D97 Mac screen (whole desktop; off only on an open host with no BRIDGE_SECRET) -----
   // p41 D189: Remote Desktop setup status (?fresh=1 re-probes, floor 2 s) + the phone's "Remind on Mac" flag.
   if (req.method === 'GET' && p === '/cmux/rd-setup') {
     return rdSetup.status({ fresh: u.searchParams.get('fresh') === '1' }).then((s) => send(res, s ? 200 : 404, s ? { ok: true, screen: s } : { error: 'not_mac' }), () => send(res, 502, { error: 'probe_failed' }));
@@ -3600,7 +3544,7 @@ function dispatchCmux(req, res, u) {
   }
   if (req.method === 'GET' && p === '/cmux/screen/video') return cmuxScreenVideo(req, res, u);   // p43
   if (req.method === 'POST' && p === '/cmux/screen/video/in') {   // p43: items pass today's allow-list + clamps
-    if (!macScreen.flags.control) return send(res, 403, { error: 'screen_disabled', flag: 'SCREEN_CONTROL' });
+    if (!macScreen.flags.control) return send(res, 403, macScreen.disabledBody());
     return cmuxReadBody(req, (b) => {
       if (!b) return send(res, 400, { error: 'bad_json' });
       const { videoItem } = require('./lib/mac-screen');
@@ -3608,8 +3552,8 @@ function dispatchCmux(req, res, u) {
       screenStream.input({ ...b, items }).then((r) => send(res, r.status, r.body), () => send(res, 502, { error: 'screen_failed' }));
     }, 64 * 1024);
   }
-  if (req.method === 'POST' && p === '/cmux/screen/video/op') {   // p43: grant/keyframe/rate/time (SCREEN_VIEW), release (+ SCREEN_CONTROL)
-    if (!macScreen.flags.view) return send(res, 403, { error: 'screen_disabled', flag: 'SCREEN_VIEW' });
+  if (req.method === 'POST' && p === '/cmux/screen/video/op') {   // p43: grant/keyframe/rate/time, release
+    if (!macScreen.flags.view) return send(res, 403, macScreen.disabledBody());
     return cmuxReadBody(req, (b) => {
       if (!b) return send(res, 400, { error: 'bad_json' });
       screenStream.op(b).then((r) => send(res, r.status, r.body), () => send(res, 502, { error: 'screen_failed' }));
@@ -3627,7 +3571,7 @@ function dispatchCmux(req, res, u) {
         () => send(res, 200, { ready: false, reason: 'helper_unavailable' }));
   }
   if (req.method === 'POST' && p === '/cmux/screen/unlock/open') {
-    if (!macScreen.flags.control) return send(res, 403, { error: 'screen_disabled', flag: 'SCREEN_CONTROL' });
+    if (!macScreen.flags.control) return send(res, 403, macScreen.disabledBody());
     return cmuxReadBody(req, (b) => {
       if (!b) return send(res, 400, { error: 'bad_json' });
       screenStream.unlockOpen(b).then((r) => send(res, 200, r), () => send(res, 200, { result: 'helper_crashed', bridgeSide: true }));

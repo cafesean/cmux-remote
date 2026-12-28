@@ -33,7 +33,7 @@ test('k250: the local machine has a per-Mac id from the server id, the same acro
   const b = await fakeBridge();
   t.after(() => b.close());
   const dir = tmp();
-  const env = { CMUX_MACHINE_URL: b.base, CMUX_MACHINE_SECRET: SECRET, CMUX_MACHINE_LABEL: 'Example Mac', DEVICES_FILE: path.join(dir, 'devices.json'), PUSH_ENABLED: '0', PAIR_LOCAL: 'off' };
+  const env = { CMUX_MACHINE_URL: b.base, CMUX_MACHINE_SECRET: SECRET, CMUX_MACHINE_LABEL: 'Example Mac', DEVICES_FILE: path.join(dir, 'devices.json'), PAIR_LOCAL: 'off' };
   const ids = [];
   for (let i = 0; i < 2; i++) {
     const s = await bootServer({ env });
@@ -71,7 +71,7 @@ test('k250: the local machine has a per-Mac id from the server id, the same acro
 test("k250: a request naming machine=default still reaches the local machine", async (t) => {
   const b = await fakeBridge();
   t.after(() => b.close());
-  const s = await bootServer({ env: { CMUX_MACHINE_URL: b.base, CMUX_MACHINE_SECRET: SECRET, CMUX_MACHINE_LABEL: 'Example Mac', DEVICES_FILE: path.join(tmp(), 'devices.json'), PUSH_ENABLED: '0' } });
+  const s = await bootServer({ env: { CMUX_MACHINE_URL: b.base, CMUX_MACHINE_SECRET: SECRET, CMUX_MACHINE_LABEL: 'Example Mac', DEVICES_FILE: path.join(tmp(), 'devices.json') } });
   t.after(() => s.stop());
   const id = (await get(s.base, '/api/cmux/machines')).json.machines[0].id;
   assert.match(id, ID_RE);
@@ -94,7 +94,7 @@ test('k250: explicit CMUX_CONFIG ids are untouched (and an explicit "default" ro
   const dir = tmp();
   const cfg = path.join(dir, 'machines.json');
   fs.writeFileSync(cfg, JSON.stringify({ machines: [{ id: 'studio', label: 'Studio', baseUrl: 'http://192.0.2.10:8799', secret: SECRET }] }));
-  const s = await bootServer({ env: { CMUX_MACHINE_URL: b.base, CMUX_MACHINE_SECRET: SECRET, CMUX_CONFIG: cfg, DEVICES_FILE: path.join(dir, 'devices.json'), PUSH_ENABLED: '0' } });
+  const s = await bootServer({ env: { CMUX_MACHINE_URL: b.base, CMUX_MACHINE_SECRET: SECRET, CMUX_CONFIG: cfg, DEVICES_FILE: path.join(dir, 'devices.json') } });
   try {
     const ids = (await get(s.base, '/api/cmux/machines')).json.machines.map((m) => m.id);
     assert.equal(ids.length, 2);
@@ -104,12 +104,12 @@ test('k250: explicit CMUX_CONFIG ids are untouched (and an explicit "default" ro
 
   const cfg2 = path.join(dir, 'machines2.json');
   fs.writeFileSync(cfg2, JSON.stringify({ machines: [{ id: 'default', label: 'Mine', baseUrl: b.base, secret: SECRET }, { id: 'studio', label: 'Studio', baseUrl: 'http://192.0.2.10:8799', secret: SECRET }] }));
-  const s2 = await bootServer({ env: { CMUX_MACHINE_URL: b.base, CMUX_MACHINE_SECRET: SECRET, CMUX_CONFIG: cfg2, DEVICES_FILE: path.join(dir, 'devices.json'), PUSH_ENABLED: '0' } });
+  const s2 = await bootServer({ env: { CMUX_MACHINE_URL: b.base, CMUX_MACHINE_SECRET: SECRET, CMUX_CONFIG: cfg2, DEVICES_FILE: path.join(dir, 'devices.json') } });
   try {
     assert.deepEqual((await get(s2.base, '/api/cmux/machines')).json.machines, [{ id: 'default', label: 'Mine' }, { id: 'studio', label: 'Studio' }]);
   } finally { await s2.stop(); }
 
-  const s3 = await bootServer({ env: { CMUX_CONFIG: cfg, DEVICES_FILE: path.join(dir, 'devices.json'), PUSH_ENABLED: '0' } });
+  const s3 = await bootServer({ env: { CMUX_CONFIG: cfg, DEVICES_FILE: path.join(dir, 'devices.json') } });
   try {
     assert.deepEqual((await get(s3.base, '/api/cmux/machines')).json.machines, [{ id: 'studio', label: 'Studio' }]);
   } finally { await s3.stop(); }

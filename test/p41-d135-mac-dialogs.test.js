@@ -1,6 +1,6 @@
 'use strict';
 // p41 D135 — Mac dialogs: detect + alert (never clicks). Pure parse/mapping, the REAL bridge route with a
-// FAKE osascript (403 when SCREEN_VIEW unset, nothing spawned), and the server-side watch pushing once
+// FAKE osascript, and the server-side watch pushing once
 // per new dialog id. This test never reads the real window list.
 const { test, before, after } = require('node:test');
 const assert = require('node:assert/strict');
@@ -52,29 +52,20 @@ fs.appendFileSync(D + '/osa-argv.log', JSON.stringify(process.argv.slice(2)) + '
 let s = ''; process.stdin.setEncoding('utf8'); process.stdin.on('data', (d) => { s += d; });
 process.stdin.on('end', () => { fs.appendFileSync(D + '/osa-stdin.log', s + '\n<<END>>\n'); process.stdout.write(fs.readFileSync(D + '/windows.json', 'utf8') + '\n'); });
 `;
-let off, on, dir;
+let on, dir;
 const rd = (f) => { try { return fs.readFileSync(path.join(dir, f), 'utf8'); } catch (_) { return ''; } };
 before(async () => {
   dir = await fsp.realpath(await fsp.mkdtemp(path.join(os.tmpdir(), 'd135-')));
   fs.writeFileSync(path.join(dir, 'osascript'), FAKE_OSA, { mode: 0o755 });
   fs.writeFileSync(path.join(dir, 'windows.json'), OUT);
-  const base = { FAKE_DIR: dir, NODE_ENV: 'test', COMPLETIONS_ENABLED: '0', SCREEN_OSASCRIPT_BIN: path.join(dir, 'osascript'),
+  const base = { FAKE_DIR: dir, NODE_ENV: 'test', SCREEN_OSASCRIPT_BIN: path.join(dir, 'osascript'),
     HYPERMUX_PRIVATE_FILE: path.join(dir, 'cfg', 'private-surfaces.json') };
-  off = await bootBridge({ env: { ...base } });
-  on = await bootBridge({ env: { ...base, SCREEN_VIEW: '1' } });
+  on = await bootBridge({ env: { ...base } });
 });
-after(async () => { for (const b of [off, on]) if (b) await b.stop(); if (dir) await fsp.rm(dir, { recursive: true, force: true }); });
+after(async () => { for (const b of [on]) if (b) await b.stop(); if (dir) await fsp.rm(dir, { recursive: true, force: true }); });
 const get = async (b, p) => { const r = await fetch(b.base + p); return { status: r.status, json: await r.json().catch(() => null) }; };
 
-test('route: 403 screen_disabled when SCREEN_VIEW unset, nothing spawned', async () => {
-  const r = await get(off, '/cmux/screen/dialogs');
-  assert.equal(r.status, 403);
-  assert.equal(r.json.error, 'screen_disabled');
-  assert.equal(r.json.flag, 'SCREEN_VIEW');
-  assert.equal(rd('osa-argv.log'), '');
-});
-
-test('route: SCREEN_VIEW=1 -> dialogs with since; script on stdin; one run per cache window', async () => {
+test('route: dialogs with since; script on stdin; one run per cache window', async () => {
   const a = await get(on, '/cmux/screen/dialogs');
   assert.equal(a.status, 200);
   assert.equal(a.json.dialogs.length, 3);

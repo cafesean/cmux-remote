@@ -528,10 +528,9 @@ function syncBlockedReasons(s) {
 //     workspace, and nothing says the operator has ever seen it: `browsed`.
 //
 // So provenance costs ZERO extra work and ZERO extra spawns: it is the branch the gate took,
-// recorded instead of discarded. It is NOT `canWrite` renamed — canWrite is `writesEnabled &&
-// assertRepo(top)`, so it is false for EVERY repo when GIT_WRITES_ENABLED is off, and a workspace
-// repo must still read as `workspace` with writes disabled. Those are different facts and the
-// tests hold them apart. It also degrades correctly: a git release that adds a SIXTH executor does
+// recorded instead of discarded. It is NOT `canWrite` renamed — canWrite is `assertRepo(top)`
+// at status time, so it goes false when the workspace closes between enumerations while the repo
+// still reads as `workspace`. Those are different facts and the tests hold them apart. It also degrades correctly: a git release that adds a SIXTH executor does
 // not make the marking wrong, because the marking never claimed to enumerate executors.
 //
 // A repo the gate REFUSES carries no provenance at all — authorizeRead throws before either
@@ -676,7 +675,6 @@ function createGitRead(opts) {
   const run = o.run || defaultRun;      // ONE runner contract (v3.2): run(dir, args, {timeoutMs, env})
   const jail = o.jail || (async () => { throw new Error('no jail injected'); });
   const assertRepo = o.assertRepo || (async () => { throw new Error('no oracle'); });
-  const writesEnabled = !!o.writesEnabled;
   const mounts = o.mounts || (() => new Promise((resolve, reject) => {
     execFile(MOUNT_BIN, [], { timeout: MOUNT_TIMEOUT_MS, encoding: 'utf8', maxBuffer: 4 * 1024 * 1024, env: require('./lib/secrets-stdin').childEnv() },
       (err, stdout) => (err ? reject(err) : resolve(stdout)));
@@ -858,7 +856,7 @@ function createGitRead(opts) {
       if (!(await withinMetadataBound(t, narrow))) throw refuse();
       // STORY-010: the door taken IS the provenance. Recorded, not re-derived — re-deriving it
       // would mean a second enumeration, and `assertRepo` (the only other source of this fact)
-      // costs one spawn per open workspace and is gated behind `writesEnabled`.
+      // costs one spawn per open workspace.
       t.provenance = PROVENANCE_WORKSPACE;
       return t;
     }
@@ -1032,7 +1030,6 @@ function createGitRead(opts) {
   // injects gitPanel.assertRepo, which re-enumerates freshly on every call. The write route stays
   // the sole authority; a race-time 403 is the client's cue to re-fetch status.
   async function canWriteFor(top) {
-    if (!writesEnabled) return false;
     try { await assertRepo(top); return true; } catch (_) { return false; }
   }
 
@@ -1085,7 +1082,7 @@ function createGitRead(opts) {
       inProgress: core.inProgress,
       canWrite: await canWriteFor(t.top),
       // Side by side with canWrite ON PURPOSE, because they are the two facts most easily confused
-      // and this is where the confusion would show: with GIT_WRITES_ENABLED off, canWrite is false
+      // and this is where the confusion would show: with a refusing oracle, canWrite is false
       // for a workspace repo whose provenance is still `workspace`.
       provenance: t.provenance,
     };

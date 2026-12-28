@@ -21,16 +21,15 @@
 //      So byte-identity is asserted for THE SAME REPO reached through BOTH doors — one path, one
 //      branch, one set of operands, thirteen verbs — plus a separate assertion that no neutraliser
 //      is in the text at all, which is the arm a same-in-both-classes injection would escape.
-//   2. PROVENANCE IS NOT `canWrite` RENAMED. `canWrite === (writesEnabled && assertRepo(top))`, so
-//      with GIT_WRITES_ENABLED off it is false for EVERY repo — and a test that only ever runs with
-//      writes ON cannot tell the two apart. So the control arm runs with writes OFF and with the
+//   2. PROVENANCE IS NOT `canWrite` RENAMED. `canWrite === assertRepo(top)` at status time, so it
+//      goes false when the workspace closes between enumerations. So the control arm runs with the
 //      oracle THROWING, and requires a workspace repo to still read as `workspace`.
 //   3. IT IS NOT AN ORACLE. The bit exists only on a repo already authorized for reading; an
 //      unauthorized one returns the shared refusal shape with no provenance field at all. Asserted
 //      over the SERIALISED body, because a field carrying `null` is still a field to read.
 //
 // And one cost property: NO NEW SPAWN. `assertRepo` is the other place this fact could have come
-// from, and it costs one git spawn per open workspace and is gated behind `writesEnabled`. The
+// from, and it costs one git spawn per open workspace. The
 // gate already decided provenance one line at a time, so it is RECORDED rather than re-derived —
 // asserted by counting both the injected runner's calls and the injected oracle's.
 //
@@ -279,44 +278,34 @@ test('S4: option (a) stays rejected — no neutraliser is ever injected into the
 
 // ---- C. not `canWrite` renamed -----------------------------------------------------------------
 
-test('S5: with GIT_WRITES_ENABLED off, a workspace repo still reads as workspace — canWrite false, provenance workspace', async () => {
-  const panel = createGitPanel({ workspaceCwds: async () => [{ label: 't', path: F.nested }], writesEnabled: true });
+test('S5: a workspace repo whose oracle refuses still reads as workspace — canWrite false, provenance workspace', async () => {
+  const panel = createGitPanel({ workspaceCwds: async () => [{ label: 't', path: F.nested }] });
 
-  const on = readAt(F.nested, { writesEnabled: true, assertRepo: (p) => panel.assertRepo(p) });
+  const on = readAt(F.nested, { assertRepo: (p) => panel.assertRepo(p) });
   const stOn = await on.gr.status(F.nested);
-  assert.strictEqual(stOn.canWrite, true, 'PRECONDITION: with writes on this repo IS writable');
+  assert.strictEqual(stOn.canWrite, true, 'PRECONDITION: this repo IS writable');
   assert.strictEqual(stOn.provenance, PROVENANCE_WORKSPACE);
 
-  // The control. Same repo, same anchor, same oracle — only the writes flag moves. canWrite must
-  // collapse to false and provenance must NOT: if provenance were canWrite renamed, this reads
-  // `browsed`, and the marking would then be wrong on exactly the deployment where writes are off.
-  const off = readAt(F.nested, { writesEnabled: false, assertRepo: (p) => panel.assertRepo(p) });
-  const stOff = await off.gr.status(F.nested);
-  assert.strictEqual(stOff.canWrite, false, 'writes disabled');
-  assert.strictEqual(stOff.provenance, PROVENANCE_WORKSPACE, 'and it is STILL a workspace repo');
-  assert.notStrictEqual(stOff.canWrite === true, stOff.provenance === PROVENANCE_WORKSPACE,
-    'the two fields disagree here — which is the whole point of keeping them separate');
-
-  // Second axis: writes ON but the oracle REFUSING (the workspace closed between enumerations).
+  // The oracle REFUSING (the workspace closed between enumerations).
   // canWrite is a point-in-time hint and goes false; provenance is a statement about the door the
   // gate took and does not.
-  const broken = readAt(F.nested, { writesEnabled: true, assertRepo: async () => { throw new Error('gone'); } });
+  const broken = readAt(F.nested, { assertRepo: async () => { throw new Error('gone'); } });
   const stBroken = await broken.gr.status(F.nested);
   assert.strictEqual(stBroken.canWrite, false, 'a refusing oracle takes the hint away');
   assert.strictEqual(stBroken.provenance, PROVENANCE_WORKSPACE, 'but not the provenance');
 
-  // And the mirror: a browsed repo is `browsed` whether writes are on or off. MEASURED while
+  // And the mirror: a browsed repo is `browsed`. MEASURED while
   // writing this: the oracle must be given the SAME enumeration gitread is anchored on, because
   // canWrite and provenance are computed from two DIFFERENT enumerations — gitpanel's own fresh
   // `repos()` and gitread's TTL-cached `anchors()`. Point the oracle at a different workspace set
   // and `canWrite` goes true for a repo gitread reached by browsing, with no defect anywhere. In
   // the bridge both are fed `cmuxWorkspaceCwds`, which is what makes them agree in production.
-  const wsPanel = createGitPanel({ workspaceCwds: async () => [{ label: 't', path: F.ws }], writesEnabled: true });
-  for (const writesEnabled of [true, false]) {
-    const b = readAt(F.ws, { writesEnabled, assertRepo: (p) => wsPanel.assertRepo(p) });
+  const wsPanel = createGitPanel({ workspaceCwds: async () => [{ label: 't', path: F.ws }] });
+  {
+    const b = readAt(F.ws, { assertRepo: (p) => wsPanel.assertRepo(p) });
     const st = await b.gr.status(F.nested);
-    assert.strictEqual(st.canWrite, false, `browsed repo is never writable (writes ${writesEnabled})`);
-    assert.strictEqual(st.provenance, PROVENANCE_BROWSED, `browsed repo is browsed (writes ${writesEnabled})`);
+    assert.strictEqual(st.canWrite, false, 'browsed repo is never writable');
+    assert.strictEqual(st.provenance, PROVENANCE_BROWSED, 'browsed repo is browsed');
   }
 });
 
@@ -325,7 +314,7 @@ test('S6: MEASURED — `assertRepo` really does draw the same line, and it is no
   // here rather than believed: for every fixture repo, `assertRepo`'s verdict and gitread's
   // provenance must agree, under the SAME enumeration.
   for (const anchor of [F.ws, F.nested]) {
-    const panel = createGitPanel({ workspaceCwds: async () => [{ label: 't', path: anchor }], writesEnabled: true });
+    const panel = createGitPanel({ workspaceCwds: async () => [{ label: 't', path: anchor }] });
     for (const dir of [F.ws, F.nested]) {
       let provenance = null;
       try { provenance = (await readAt(anchor).gr.status(dir)).provenance; } catch (_) { provenance = 'refused'; }
@@ -342,7 +331,6 @@ test('S6: MEASURED — `assertRepo` really does draw the same line, and it is no
   let panelSpawns = 0;
   const counting = createGitPanel({
     workspaceCwds: async () => [{ label: 'a', path: F.ws }, { label: 'b', path: F.nested }],
-    writesEnabled: true,
     gitIn: async (dir, args) => {
       panelSpawns++;
       return { ok: true, code: 0, stdout: (dir === F.ws ? F.ws : F.nested) + '\n', stderr: '', timedOut: false };
@@ -382,9 +370,9 @@ test('S7: provenance costs NO spawn and NO oracle call — the same counts throu
 test('S8: the oracle counter is not a dead probe — the status path still calls it, exactly as before', async () => {
   // Without this arm, S7's `oracleCalls === 0` is satisfiable by a seam nothing could ever reach —
   // the U11a trap. Here the SAME injected oracle, on the SAME instance, is shown to fire.
-  const panel = createGitPanel({ workspaceCwds: async () => [{ label: 't', path: F.nested }], writesEnabled: true });
+  const panel = createGitPanel({ workspaceCwds: async () => [{ label: 't', path: F.nested }] });
   let calls = 0;
-  const { gr } = readAt(F.nested, { writesEnabled: true, assertRepo: (p) => { calls++; return panel.assertRepo(p); } });
+  const { gr } = readAt(F.nested, { assertRepo: (p) => { calls++; return panel.assertRepo(p); } });
   const st = await gr.status(F.nested);
   assert.strictEqual(calls, 1, 'status derives canWrite through the oracle — the counter is live');
   assert.strictEqual(st.canWrite, true);
@@ -613,18 +601,11 @@ control('command drops the field entirely', async () => {
 control('provenance derived from canWrite instead of from the door', async () => {
   const lib = loadGitread([['      provenance: t.provenance,',
     "      provenance: (await canWriteFor(t.top)) ? PROVENANCE_WORKSPACE : PROVENANCE_BROWSED,"]]);
-  const panel = createGitPanel({ workspaceCwds: async () => [{ label: 't', path: F.nested }], writesEnabled: true });
-  const off = readAt(F.nested, { _lib: lib, writesEnabled: false, assertRepo: (p) => panel.assertRepo(p) });
+  const panel = createGitPanel({ workspaceCwds: async () => [{ label: 't', path: F.nested }] });
+  const off = readAt(F.nested, { _lib: lib, assertRepo: async () => { throw new Error('gone'); } });
   const st = await off.gr.status(F.nested);
-  assert.strictEqual(st.canWrite, false, 'PRECONDITION: writes are off');
-  assert.strictEqual(st.provenance, PROVENANCE_WORKSPACE, 'a workspace repo reads as workspace with writes off');
-});
-
-control('provenance derived from the writes flag alone', async () => {
-  const lib = loadGitread([['      provenance: t.provenance,',
-    '      provenance: writesEnabled ? PROVENANCE_WORKSPACE : PROVENANCE_BROWSED,']]);
-  const off = readAt(F.nested, { _lib: lib, writesEnabled: false });
-  assert.strictEqual((await off.gr.status(F.nested)).provenance, PROVENANCE_WORKSPACE);
+  assert.strictEqual(st.canWrite, false, 'PRECONDITION: the oracle refuses');
+  assert.strictEqual(st.provenance, PROVENANCE_WORKSPACE, 'a workspace repo reads as workspace with a refusing oracle');
 });
 
 // --- the cost rows (no new spawn) ---
