@@ -55,6 +55,11 @@ test('a user SCREEN_VIEW=0 + SCREEN_CONTROL=0 keeps both off; an old =1 line sta
   assert.deepEqual(probe(bridgeEnv(STATE, ['SCREEN_VIEW=1', 'SCREEN_CONTROL=1'])).out.flags, { view: true, control: true });
 });
 
+test('a user SCREEN_VIEW=false (any case, like no / off) keeps view off', () => {
+  assert.deepEqual(probe(bridgeEnv(STATE, ['SCREEN_VIEW=false'])).out.flags, { view: false, control: true });
+  assert.deepEqual(probe(bridgeEnv(STATE, ['SCREEN_VIEW=FALSE', 'SCREEN_CONTROL=Off'])).out.flags, { view: false, control: false });
+});
+
 test('the quoted .env survives a shell source', () => {
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'b027sh-'));
   try {
