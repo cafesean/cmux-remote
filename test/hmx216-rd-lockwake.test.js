@@ -104,6 +104,9 @@ test('JPEG route: a wake that never shows the UI waits at most SCREEN_LOCK_WAKE_
   // the UI seen up again (a later lock) re-arms the wake
   set('ui', '1'); await ms.lockState({ fresh: true });
   set('ui', '0'); set('wakeShows', '1');
+  // HMX-216 RD lag: a cached answer (<= SCREEN_LOCK_CACHE_MS old) that says the UI is up decides, with no fresh probe per
+  // key; a lock that closes its UI again is seen once that answer expires.
+  await tick(LIMITS.SCREEN_LOCK_CACHE_MS + 50);
   assert.equal((await ms.input('type', { text: 'z' })).status, 200);
   await until(() => events().filter((l) => l.startsWith('wake ')).length === 2);
 });
