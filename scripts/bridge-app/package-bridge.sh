@@ -2,6 +2,7 @@
 # Assemble HyprMux Bridge.app (unsigned; signing + notarization is a separate step).
 #   Contents/MacOS/HyprMuxBridge                    menu bar app + `--core` agent (swift build -c release)
 #   Contents/MacOS/hm-screen-stream                 screen video helper, spawned by the runtime (swift build -c release)
+#   Contents/MacOS/ax-dialogs                       Accessibility helper (native/ax-dialogs.swift, swiftc -O): focusSecure/focusEditable, dialogs (lib/ax-helper.js)
 #   Contents/MacOS/hyprmux-runtime                  bun-compiled server|bridge|tunnel (build-runtime.sh)
 #   Contents/MacOS/cloudflared                      pinned + verified (cloudflared.ref), Cloudflare's signature kept
 #   Contents/Resources/server/                      files the server reads at run time
@@ -10,7 +11,7 @@
 #   Contents/Library/LaunchAgents/*.plist           registered by the Bridge with SMAppService.agent
 #   Contents/Info.plist                             version = package.json version
 # Usage: scripts/bridge-app/package-bridge.sh <out-dir> [work-dir]   -> <out-dir>/HyprMux Bridge.app
-# Test seams (local builds only): BRIDGE_MENU_BIN, BRIDGE_SCREEN_STREAM_BIN, BRIDGE_RUNTIME_DIR, BRIDGE_CLOUDFLARED_BIN use prebuilt pieces.
+# Test seams (local builds only): BRIDGE_MENU_BIN, BRIDGE_SCREEN_STREAM_BIN, BRIDGE_AX_HELPER_BIN, BRIDGE_RUNTIME_DIR, BRIDGE_CLOUDFLARED_BIN use prebuilt pieces.
 set -euo pipefail
 HERE=${0:A:h}
 REPO=${HERE:h:h}
@@ -42,6 +43,15 @@ if [ -n "${BRIDGE_KEY_TAP_BIN:-}" ]; then KT=$BRIDGE_KEY_TAP_BIN; else
   KT=$(swift build -c release --package-path $REPO/native/hyprmux-bridge --show-bin-path)/hm-key-tap
 fi
 install -m 755 "$KT" "$C/MacOS/hm-key-tap"
+
+# 1d. HMX-216 AX-BUNDLE: Accessibility helper, next to hyprmux-runtime (lib/ax-helper.js finds dirname(execPath)/ax-dialogs).
+# A signed app cannot compile it on first use, so it is built here and the packaging FAILS without it.
+if [ -n "${BRIDGE_AX_HELPER_BIN:-}" ]; then AX=$BRIDGE_AX_HELPER_BIN; else
+  mkdir -p "$WORK"; AX=$WORK/ax-dialogs; rm -f "$AX"
+  xcrun swiftc -O -o "$AX" $REPO/native/ax-dialogs.swift >&2
+fi
+[ -x "$AX" ] || { echo "ax-dialogs helper missing or not executable: $AX (native/ax-dialogs.swift did not build)" >&2; exit 5; }
+install -m 755 "$AX" "$C/MacOS/ax-dialogs"
 
 # 2. runtime
 RT=${BRIDGE_RUNTIME_DIR:-}

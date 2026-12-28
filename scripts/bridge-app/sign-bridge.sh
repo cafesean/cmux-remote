@@ -3,7 +3,7 @@
 # Runs on the Mac that holds the Developer ID Application certificate. Input = the unsigned app from
 # package-bridge.sh. Order is inside-out:
 #   1 hyprmux-runtime (hardened runtime + JIT entitlements)   2 HyprMuxBridge (hardened runtime)
-#   2b hm-screen-stream (hardened runtime, no entitlements: native Swift, no JIT)   3 the app
+#   2b hm-screen-stream, hm-key-tap, ax-dialogs (hardened runtime, no entitlements: native Swift, no JIT)   3 the app
 #   4 verify   5 notarize app zip + staple   6 DMG, sign, notarize, staple
 # cloudflared keeps Cloudflare's own Developer ID signature (hardened + timestamped; pinned in cloudflared.ref).
 # The Bridge is not sandboxed and uses no restricted entitlement, so no provisioning profile is embedded.
@@ -24,7 +24,7 @@ C="$APP/Contents"
 mkdir -p "$OUT"
 
 # 0. sanity: the pieces package-bridge.sh adds
-for f in MacOS/HyprMuxBridge MacOS/hyprmux-runtime MacOS/hm-screen-stream MacOS/hm-key-tap MacOS/cloudflared Library/LaunchAgents/com.hyprmux.bridge.core.plist Info.plist; do
+for f in MacOS/HyprMuxBridge MacOS/hyprmux-runtime MacOS/hm-screen-stream MacOS/hm-key-tap MacOS/ax-dialogs MacOS/cloudflared Library/LaunchAgents/com.hyprmux.bridge.core.plist Info.plist; do
   [ -e "$C/$f" ] || { echo "missing $f (run package-bridge.sh first)" >&2; exit 2; }
 done
 CF_TEAM=$(grep '^team=' $HERE/cloudflared.ref | cut -d= -f2-)
@@ -43,6 +43,7 @@ sign "$C/MacOS/HyprMuxBridge"
 # 2b. screen video helper (inner binary: signed before the app)
 sign "$C/MacOS/hm-screen-stream"
 sign "$C/MacOS/hm-key-tap"   # HMX k110: hardened runtime, no entitlements (native Swift)
+sign "$C/MacOS/ax-dialogs"   # HMX-216 AX-BUNDLE: Accessibility helper, hardened runtime, no entitlements (native Swift)
 # Any bundled native addons under Resources/server are signed too (none expected; listed for notarization).
 for lib in "$C"/Resources/server/**/*.(dylib|node)(N); do sign "$lib"; done
 # 3. app

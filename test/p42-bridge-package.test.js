@@ -43,11 +43,11 @@ test('package-bridge.sh assembles HyprMux Bridge.app (stub binaries)', { skip: !
     fs.copyFileSync(stub, path.join(rt, 'hyprmux-runtime'));
     const out = path.join(tmp, 'out');
     execFileSync(path.join(APPDIR, 'package-bridge.sh'), [out, path.join(tmp, 'work')], {
-      env: { PATH: process.env.PATH, HOME: process.env.HOME, BRIDGE_MENU_BIN: stub, BRIDGE_RUNTIME_DIR: rt, BRIDGE_CLOUDFLARED_BIN: stub, BRIDGE_SCREEN_STREAM_BIN: stub },
+      env: { PATH: process.env.PATH, HOME: process.env.HOME, BRIDGE_MENU_BIN: stub, BRIDGE_RUNTIME_DIR: rt, BRIDGE_CLOUDFLARED_BIN: stub, BRIDGE_SCREEN_STREAM_BIN: stub, BRIDGE_AX_HELPER_BIN: stub },
       stdio: 'pipe',
     });
     const c = path.join(out, 'HyprMux Bridge.app', 'Contents');
-    for (const b of ['HyprMuxBridge', 'hyprmux-runtime', 'cloudflared', 'hm-screen-stream']) {
+    for (const b of ['HyprMuxBridge', 'hyprmux-runtime', 'cloudflared', 'hm-screen-stream', 'ax-dialogs']) {
       const st = fs.statSync(path.join(c, 'MacOS', b));
       assert.ok(st.mode & 0o111, `${b} executable`);
     }
@@ -124,7 +124,7 @@ function stubPackage(tmp) {
   fs.copyFileSync(stub, path.join(rt, 'hyprmux-runtime'));
   const out = path.join(tmp, 'out');
   execFileSync(path.join(APPDIR, 'package-bridge.sh'), [out, path.join(tmp, 'work')], {
-    env: { PATH: process.env.PATH, HOME: process.env.HOME, BRIDGE_MENU_BIN: stub, BRIDGE_RUNTIME_DIR: rt, BRIDGE_CLOUDFLARED_BIN: stub, BRIDGE_SCREEN_STREAM_BIN: stub },
+    env: { PATH: process.env.PATH, HOME: process.env.HOME, BRIDGE_MENU_BIN: stub, BRIDGE_RUNTIME_DIR: rt, BRIDGE_CLOUDFLARED_BIN: stub, BRIDGE_SCREEN_STREAM_BIN: stub, BRIDGE_AX_HELPER_BIN: stub },
     stdio: 'pipe',
   });
   return path.join(out, 'HyprMux Bridge.app');
@@ -177,6 +177,48 @@ test('compiled runtime finds hm-screen-stream next to itself in Contents/MacOS',
     const macos = path.join(app, 'Contents', 'MacOS');
     const r = helperLookup({ env: {}, execPath: path.join(macos, 'hyprmux-runtime'), run: () => { throw new Error('no toolchain on a user Mac'); } });
     assert.deepStrictEqual(r, { bin: path.join(macos, 'hm-screen-stream') });
+  } finally {
+    fs.rmSync(tmp, { recursive: true, force: true });
+  }
+});
+
+// HMX-216 AX-BUNDLE: ax-dialogs (Accessibility helper) is built at package time, signed, and the packaging fails without it.
+test('sign-bridge.sh dry run signs ax-dialogs (hardened, no entitlements) before the app; refuses a package without it', { skip: !mac }, () => {
+  const tmp = fs.mkdtempSync(path.join(os.tmpdir(), 'bridge-sign-ax-'));
+  try {
+    const app = stubPackage(tmp);
+    const env = { PATH: process.env.PATH, HOME: process.env.HOME, SIGN_DRY_RUN: '1', SIGN_ID: 'TEST' };
+    const log = execFileSync(path.join(APPDIR, 'sign-bridge.sh'), [app, path.join(tmp, 'signed')], { env, encoding: 'utf8', stdio: ['ignore', 'pipe', 'pipe'] });
+    const signs = log.split('\n').filter((l) => l.startsWith('codesign '));
+    const ax = signs.findIndex((l) => /MacOS\/ax-dialogs'?$/.test(l));
+    assert.ok(ax >= 0, 'ax-dialogs signed:\n' + log);
+    assert.ok(ax < signs.findIndex((l) => /HyprMux Bridge\.app'?$/.test(l)), 'signed before the app');
+    assert.match(signs[ax], /--options runtime/);
+    assert.doesNotMatch(signs[ax], /--entitlements/);
+    fs.rmSync(path.join(app, 'Contents', 'MacOS', 'ax-dialogs'));
+    const r = require('child_process').spawnSync(path.join(APPDIR, 'sign-bridge.sh'), [app, path.join(tmp, 'signed')], { env, encoding: 'utf8' });
+    assert.strictEqual(r.status, 2, r.stdout + r.stderr);
+    assert.match(r.stderr, /missing MacOS\/ax-dialogs/);
+  } finally {
+    fs.rmSync(tmp, { recursive: true, force: true });
+  }
+});
+
+test('package-bridge.sh fails when the AX helper does not build / is not executable', { skip: !mac }, () => {
+  const tmp = fs.mkdtempSync(path.join(os.tmpdir(), 'bridge-pkg-ax-'));
+  try {
+    const stub = path.join(tmp, 'stub');
+    fs.writeFileSync(stub, '#!/bin/sh\nexit 0\n', { mode: 0o755 });
+    const notExec = path.join(tmp, 'ax-missing');   // not there at all
+    const rt = path.join(tmp, 'rt');
+    fs.mkdirSync(path.join(rt, 'server'), { recursive: true });
+    fs.copyFileSync(stub, path.join(rt, 'hyprmux-runtime'));
+    const r = require('child_process').spawnSync(path.join(APPDIR, 'package-bridge.sh'), [path.join(tmp, 'out'), path.join(tmp, 'work')], {
+      env: { PATH: process.env.PATH, HOME: process.env.HOME, BRIDGE_MENU_BIN: stub, BRIDGE_RUNTIME_DIR: rt, BRIDGE_CLOUDFLARED_BIN: stub, BRIDGE_SCREEN_STREAM_BIN: stub, BRIDGE_KEY_TAP_BIN: stub, BRIDGE_AX_HELPER_BIN: notExec },
+      encoding: 'utf8',
+    });
+    assert.strictEqual(r.status, 5, r.stdout + r.stderr);
+    assert.match(r.stderr, /ax-dialogs helper missing/);
   } finally {
     fs.rmSync(tmp, { recursive: true, force: true });
   }
