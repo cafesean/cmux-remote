@@ -108,7 +108,7 @@ test('fit off: one Welcome, byte-identical whether or not the helper reports ano
     const strip = (m) => ({ ...m, connId: 'x', serverTs: 0 });
     assert.deepStrictEqual(strip(welcomes(wb)[0]), strip(welcomes(wa)[0]), label);
     assert.deepStrictEqual(strip(welcomes(wb)[0]), { t: 'welcome', v: 1, connId: 'x', gen: 1, epoch: 0, codec: 'h264', display: 1, w: 2880, h: 1800,
-      displayW: 2880, displayH: 1800, fps: 30, inputAllowed: true, focusSecure: false, plan: null, serverTs: 0 }, label);
+      displayW: 2880, displayH: 1800, fps: 30, inputAllowed: true, focusSecure: false, focusEditable: null, plan: null, serverTs: 0 }, label);   // focusEditable: HMX-216 RD-AUTO-KEYS (null = unknown)
     assert.deepStrictEqual(rb.map((o) => [o.w, o.h]), rb.map(() => [2880, 1800]), label + ': rate stays on the physical size');
     assert.ok(!b.b.logs.some((l) => l.includes('fit display')), label);
     void ra; wa.close(1000); wb.close(1000);

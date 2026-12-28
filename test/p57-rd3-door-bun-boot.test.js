@@ -240,7 +240,7 @@ test('p57 RD1 door on the real server.js under bun: a-e', { skip: !BUN && 'bun n
     s.write(head('GET', '/api/screen/prefs?scope=rd&machine=m1&display=1', { 'x-hmx-lan-ticket': m.ticket }));
     const g = await readResponse(s);
     assert.strictEqual(g.status, 200, fail(JSON.stringify(g)));
-    assert.deepStrictEqual(JSON.parse(g.body), { fitToDevice: false }, 'off on a new pairing');
+    assert.deepStrictEqual(JSON.parse(g.body), { fitToDevice: true }, 'on on a new pairing (HMX-216 RD-FIT: absent = on, the iPad hello asks)');
     // Same admitted connection: the redeemed device sets its own pref; a header token is not what counts.
     const body = JSON.stringify({ fitToDevice: true });
     s.write(`POST /api/screen/prefs HTTP/1.1\r\nhost: lan.example.test\r\ncontent-type: application/json\r\ncontent-length: ${Buffer.byteLength(body)}\r\n\r\n${body}`);
