@@ -416,6 +416,9 @@ final class InputPoster {
   var display: () -> DisplayGeometry? = { nil }
   var emit: ([String: Any]) -> Void = { _ in }
   var onPosted: (UInt32) -> Void = { _ in }
+  /// uptime us when the display geometry was read (nil = none yet)
+  var geometryReadUs: () -> UInt64? = { nil }
+  var lastEdgeLogUs: UInt64?
   var timer: DispatchSourceTimer?
   init(dry: Bool) { self.dry = dry }
 
@@ -442,6 +445,23 @@ final class InputPoster {
     q.async { [self] in
       for r in engine.run(items, env) { emit(r.json) }
       onPosted(engine.lastPostedSeq)
+      logEdge(items)
+    }
+  }
+
+  /// HMX-216 RD-CURSOR-EXACT (Sean: "the cursor does not follow the dot exactly, it's lower and to the right"): one line per
+  /// second when a posted mouse item was aimed at an edge: where we aimed, where the real cursor is, which display, how old the
+  /// geometry is. On q. Live posts only; never any key or field text.
+  func logEdge(_ items: [InputItem]) {
+    guard !dry, let it = items.last(where: EdgeLog.isEdge), let g = display(), let fx = it.fx, let fy = it.fy else { return }
+    let now = nowUs()
+    guard EdgeLog.due(nowUs: now, lastUs: lastEdgeLogUs) else { return }
+    lastEdgeLogUs = now
+    let target = DisplayMap.inputPoint(fx: fx, fy: fy, in: g)
+    q.asyncAfter(deadline: .now() + .milliseconds(InputLimits.edgeReadDelayMs)) { [self] in
+      let loc = CGEvent(source: nil)?.location
+      let age = geometryReadUs().map { Int((nowUs() &- $0) / 1000) }
+      log(EdgeLog.line(target: target, cursor: loc.map { (x: Double($0.x), y: Double($0.y)) }, display: g, geomAgeMs: age))
     }
   }
 
@@ -667,6 +687,7 @@ final class Streamer: NSObject, SCStreamOutput, SCStreamDelegate {
   let out = Out()
   var gen: UInt32 = 0
   var geometry: DisplayGeometry?
+  var geometryReadUs: UInt64?   // HMX-216 RD-CURSOR-EXACT: when `geometry` was read (the edge log's geomAge)
   var encW = 0, encH = 0, kbps = 4000, fps = 30
   var ledger = GrantLedger()
   var revs = RevCounter()
@@ -708,6 +729,7 @@ final class Streamer: NSObject, SCStreamOutput, SCStreamDelegate {
     super.init()
     startCursorTimer()
     input.display = { [weak self] in self?.q.sync { self?.geometry } ?? nil }
+    input.geometryReadUs = { [weak self] in self?.q.sync { self?.geometryReadUs } ?? nil }
     input.emit = { [weak self] o in self?.q.async { self?.meta(o) } }
     unlock.emit = { [weak self] o in self?.q.async { self?.meta(o) } }
     input.onPosted = { [weak self] s in self?.q.async { self?.postedInput = s } }
@@ -796,6 +818,7 @@ final class Streamer: NSObject, SCStreamOutput, SCStreamDelegate {
       meta(["kind": "display_gone", "gen": gen]); return
     }
     geometry = g
+    geometryReadUs = nowUs()
     let s = StreamSize.resolve(w: c.int("w"), h: c.int("h"), nativeW: g.nativeW, nativeH: g.nativeH)
     encW = s.w; encH = s.h
     encoder = LiveEncoder(w: encW, h: encH, kbps: kbps, fps: fps)

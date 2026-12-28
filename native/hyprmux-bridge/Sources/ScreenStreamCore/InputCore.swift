@@ -42,6 +42,34 @@ public enum InputLimits {
   public static let holdMaxUs: UInt64 = 5_000_000
   /// HMX k207: pause between the posted events of a click or double-click (0 ms lost events; 10 and 20 ms did not).
   public static let clickPauseMs = 20
+  /// HMX-216 RD-CURSOR-EXACT evidence: a mouse item whose fx or fy is within this of 0 or 1 is an edge target.
+  public static let edgeMargin = 0.01
+  /// At most one 'input: edge' log line per this many ms.
+  public static let edgeLogMinMs = 1000
+  /// The cursor is read this long after the post (the HID post lands in the WindowServer a moment later).
+  public static let edgeReadDelayMs = 15
+}
+
+/// HMX-216 RD-CURSOR-EXACT: when does a posted mouse item get an evidence line (cursor vs target at the screen edge).
+public enum EdgeLog {
+  /// A mouse or tap item aimed within InputLimits.edgeMargin of an edge (fx or fy near 0 or 1).
+  public static func isEdge(_ it: InputItem) -> Bool {
+    guard it.t == "mouse" || it.t == "tap", let fx = it.fx, let fy = it.fy, fx.isFinite, fy.isFinite else { return false }
+    // 1e-9: 0.99 is 0.0100000000000000089 from 1 in floating point and still counts as within 0.01
+    func near(_ v: Double) -> Bool { abs(v) <= InputLimits.edgeMargin + 1e-9 || abs(v - 1) <= InputLimits.edgeMargin + 1e-9 }
+    return near(fx) || near(fy)
+  }
+  /// Rate limit: the first line, then one per InputLimits.edgeLogMinMs.
+  public static func due(nowUs: UInt64, lastUs: UInt64?) -> Bool {
+    guard let lastUs else { return true }
+    return nowUs >= lastUs && nowUs - lastUs >= UInt64(InputLimits.edgeLogMinMs) * 1000
+  }
+  /// The one line. Numbers only: no key text, no field text.
+  public static func line(target: (x: Double, y: Double), cursor: (x: Double, y: Double)?, display: DisplayGeometry, geomAgeMs: Int?) -> String {
+    func p(_ v: (x: Double, y: Double)?) -> String { v.map { String(format: "(%.1f,%.1f)", $0.x, $0.y) } ?? "(?,?)" }
+    let age = geomAgeMs.map(String.init) ?? "?"
+    return "input: edge target=\(p(target)) cursor=\(p(cursor)) display=\(Int(display.ptsW))x\(Int(display.ptsH)) geomAge=\(age)"
+  }
 }
 
 // MARK: keys (HMX k220-K2: the ONE shared US key table, same names + codes as lib/mac-screen.js KEYCODES and the app's
