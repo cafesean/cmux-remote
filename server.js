@@ -1345,7 +1345,7 @@ async function handleApi(req, res, u) {
       relay(res, bridge(m, '/cmux/close-tab', {
         method: 'POST', headers: { 'content-type': 'application/json' },
         body: JSON.stringify({ surface: b.surface }),
-        timeout: 45000,   // D188: close + tmux kill
+        timeout: 20000,   // close-surface + tmux kill: the same wait as the other cmux write routes (was 45 s only for the stop program, now gone)
       }));
     });
   }
