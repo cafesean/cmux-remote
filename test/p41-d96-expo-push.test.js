@@ -114,13 +114,13 @@ test('route: POST/DELETE /api/push/register needs the server credential', async 
   assert.deepStrictEqual(del.json, { ok: true, devices: 0 });
 });
 
-test('D120: only NEEDS YOU pushes; a finished turn stays silent unless pushDone', async () => {
-  for (const pushDone of [false, true]) {
+test('D120: only NEEDS YOU pushes; a finished turn stays silent', async () => {
+  {
     const file = tmpFile();
     let list = [{ id: 'old', title: 'Claude Code', is_read: false, surface_id: 'S1' }];
     const bridge = async () => ({ ok: true, json: async () => ({ notifications: list }) });
     const { posts, fetchImpl } = fakeExpo();
-    const a = createAlerts({ machines: [{ id: 'default', label: 'Mac' }], bridge, file, pollMs: 1e9, log: quiet, fetchImpl, pushDone });
+    const a = createAlerts({ machines: [{ id: 'default', label: 'Mac' }], bridge, file, pollMs: 1e9, log: quiet, fetchImpl });
     a.registerExpo({ token: tok(1), installationId: 'i1' });
     await a.tick();
     list = [...list,
@@ -129,6 +129,6 @@ test('D120: only NEEDS YOU pushes; a finished turn stays silent unless pushDone'
     await a.tick();
     a.stop();
     const surfaces = posts.map((p) => p[0].data.surface).sort();
-    assert.deepStrictEqual(surfaces, pushDone ? ['S3', 'S4'] : ['S4']);
+    assert.deepStrictEqual(surfaces, ['S4']);
   }
 });
