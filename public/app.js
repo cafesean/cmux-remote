@@ -57,7 +57,6 @@
   const elTabs = $('tabs'), elPanes = $('panes'), elEmpty = $('empty'), elStatus = $('status'), elJump = $('jump');
   const elWrap = $('wrap');
   const elText = $('text'), elSend = $('send'), elRefresh = $('refresh'), elFilesBtn = $('filesBtn');
-  const elRadarBtn = $('radarBtn'), elInboxBtn = $('inboxBtn');
   const elWsChip = $('wsChip'), elWsLabel = $('wsLabel'), elHost = $('hostLabel');
   const elKeys = $('keys'), elKbToggle = $('kbToggle'), elHint = $('hint'), elKStatus = $('kstatus');
   const elModeCompose = $('modeCompose'), elModeLive = $('modeLive');
@@ -119,13 +118,6 @@
   const layoutPanes = () => (state.layout && state.layout.panes) || [];
   const focusedView = () => (state.focusPane && state.views.get(state.focusPane)) || null;
 
-  // p5 radar. Declared up here (not at its section) so renderTabs can test it without a TDZ risk.
-  // It stays null unless radar.js loaded AND created cleanly — that null is the entire kill switch.
-  const SHOW_RADAR_UI = false;   // p20: radar + inbox chips hidden
-  let radarUI = null;
-  // p9 inbox, same contract and same reason: renderTabs/syncFilesBtn read it, and a null here means
-  // the feature is simply absent.
-  let inboxUI = null;
   // p17 attention sidebar. The MODEL exists even if the view fails to mount — it is what turns the
   // fleet poll into waiting/done/running per tab, and the header badge reads from it too.
   const sideStore = {
@@ -652,11 +644,11 @@
     }
     if (keep) {
       // A tree refresh must not steal the screen from a full-bleed pane the user deliberately
-      // opened. selectTab() calls exitRadarMode()/exitFilesMode(), so without this guard any tab
+      // opened. selectTab() calls exitFilesMode(), so without this guard any tab
       // whose status changes upstream (a session starts running, a tab is added) silently closes
-      // Radar or Files mid-read — on a live board that is every few seconds. Track the resolved
+      // Files mid-read — on a live board that is every few seconds. Track the resolved
       // tab so leaving lands on the right surface, but do not switch to it now.
-      const owned = state.tabType === 'radar' || state.tabType === 'inbox' || state.tabType === 'files' || state.tabType === 'viewer';
+      const owned = state.tabType === 'files' || state.tabType === 'viewer';
       if (!state.tab || state.tab.id !== keep.id) {
         if (owned) state.tab = { id: keep.id, ref: keep.ref };
         else selectTab(keep.id);
@@ -708,9 +700,6 @@
   // A machine without browser surfaces (the tmux backend) says so in its capabilities; no
   // capabilities means a pre-p18 bridge, which always had them.
   const canBrowser = () => { const c = state.caps[state.machine]; return !(c && c.browser === false); };
-  // Radar and its inbox type into panes and start sessions; the tmux backend does not support them
-  // (owner, p18) and says `radar: false`. Same rule as the browser: no capabilities = pre-p18 = on.
-  const canRadar = () => { const c = state.caps[state.machine]; return !(c && c.radar === false); };
 
   function renderHeader() {
     const ws = currentWs();
@@ -882,7 +871,7 @@
       b.className = 'tab' + (isFocused ? ' on' : (shown.has(t.id) ? ' vis' : '')) + (att || (/run|need/i.test(t.status || '') ? ' run' : '')) + (isBrowser ? ' browser' : '');
       b.type = 'button'; b.title = t.title || t.ref || t.id;
       const dot = document.createElement('span'); dot.className = 'dot'; b.appendChild(dot);
-      b.dataset.id = t.id;   // addressable from tests and from Radar's Jump
+      b.dataset.id = t.id;   // addressable from tests and from the jump
       const label = document.createElement('span'); label.className = 'label'; label.textContent = t.title || t.ref || t.id; b.appendChild(label);
       if (isBrowser) { const tag = document.createElement('span'); tag.className = 'btag'; tag.textContent = 'browser'; b.appendChild(tag); }
       const close = document.createElement('span'); close.className = 'close'; close.textContent = '×';
@@ -911,25 +900,7 @@
   }
   // The Files toggle moved from the strip (which is now one-pane-only) to the toolbar, so it has to
   // show its on/off state there instead.
-  // Radar's toolbar chip carries its own on/off state, exactly like Files.
-  function syncRadarBtn() {
-    if (!elRadarBtn) return;
-    elRadarBtn.hidden = !canRadar();
-    const inRadar = state.tabType === 'radar';
-    elRadarBtn.setAttribute('aria-pressed', inRadar ? 'true' : 'false');
-    elRadarBtn.title = inRadar ? 'Hide radar' : 'Radar';
-  }
-  // The inbox chip carries its own on/off state too — same toolbar, same contract.
-  function syncInboxBtn() {
-    if (!elInboxBtn) return;
-    elInboxBtn.hidden = !canRadar();
-    const inInbox = state.tabType === 'inbox';
-    elInboxBtn.setAttribute('aria-pressed', inInbox ? 'true' : 'false');
-    elInboxBtn.title = inInbox ? 'Hide inbox' : 'Inbox';
-  }
   function syncFilesBtn() {
-    syncRadarBtn();
-    syncInboxBtn();
     if (!elFilesBtn) return;
     const inFiles = state.tabType === 'files' || state.tabType === 'viewer';
     elFilesBtn.setAttribute('aria-pressed', inFiles ? 'true' : 'false');
@@ -942,8 +913,6 @@
     // positioned at z-index 3 over #wrap, so a stale body class leaves them covering a terminal
     // that is mirroring perfectly well underneath — indistinguishable from "the tab didn't switch".
     exitFilesMode();
-    exitRadarMode();
-    exitInboxMode();
     const isBrowser = t.type === 'browser';
     const sameTab = state.tab && state.tab.id === id;
     state.tab = { id: t.id, ref: t.ref };
@@ -1062,7 +1031,7 @@
   }
   function teardownPanes() {
     // The composer is a CHILD of a pane now, so removing panes would remove it from the document —
-    // and the Files, Radar and source-control overlays all tear panes down. Park it back on the app
+    // and the Files and source-control overlays all tear panes down. Park it back on the app
     // shell first; mountComposer re-parents it when panes exist again. Without this, opening the git
     // panel deletes the box its own generated command is supposed to land in.
     parkComposer();
@@ -2468,7 +2437,7 @@
   const autogrow = () => { if (state.live) return; elText.style.height = 'auto'; elText.style.height = Math.min(elText.scrollHeight, 120) + 'px'; };
 
   // ---- source control tab (p7 Track C) ---------------------------------------
-  // Mounted the way radar is: defensively. If git.js is missing, stale, or throws on create(), the
+  // Mounted defensively. If git.js is missing, stale, or throws on create(), the
   // chip is removed and nothing below ever runs. A source-control add-on must degrade to "no source
   // control", never to "no mirror".
   let gitUI = null;
@@ -2517,8 +2486,6 @@
     try {
       exitFilesMode();
       if (state.browser && state.browser.surface) exitBrowserMode();
-      exitRadarMode();
-      exitInboxMode();
       teardownPanes();
       setStatus('');
       state.tabType = 'git';
@@ -2852,7 +2819,6 @@
 
   // ---- wire up ----
   if (elFilesBtn) elFilesBtn.onclick = (e) => { e.stopPropagation(); toggleFiles(); };
-  if (elRadarBtn) elRadarBtn.onclick = (e) => { e.stopPropagation(); toggleRadar(); };
   if (elRefresh) elRefresh.remove();   // p20: removed from the toolbar (it did nothing useful); stale cached shells still carry it
   wireFileDrop();
   if (elModeCompose) elModeCompose.onclick = null;   // modes are gone (§5.3); markup kept one cache epoch
@@ -3180,26 +3146,6 @@
     fit();
   })();
 
-  // ---- Radar tab (p5, S-007) -------------------------------------------------
-  // The whole integration is this block, and every line of it is defensive on purpose: radar is an
-  // add-on to a mirror people depend on, so if radar.js is missing, stale, or throws on create(),
-  // `radarUI` stays null, no chip renders, and nothing below this comment ever runs again. The
-  // terminal UI cannot tell the difference.
-  try {
-    // p20: radar + inbox are off the toolbar. The modules stay in the repo; a stale
-    // cached shell may still load them, so the mount is skipped here rather than relying on index.html.
-    if (SHOW_RADAR_UI && window.cmuxRadar && typeof window.cmuxRadar.create === 'function') {
-      radarUI = window.cmuxRadar.create({
-        mount: $('wrap'),
-        jget, jpost, promptToken,
-        onJump: radarJump,
-      });
-    }
-  } catch (e) { radarUI = null; if (window.console) console.error('radar failed to mount', e); }
-  // No radar.js (404, stale cache, threw on create) => remove the chip entirely, matching the
-  // pre-merge contract where the chip was only ever built when radarUI existed.
-  if (!radarUI && elRadarBtn && elRadarBtn.parentNode) elRadarBtn.remove();
-
   // Same defensive mount for the source-control panel.
   try {
     if (window.cmuxGit && typeof window.cmuxGit.create === 'function') {
@@ -3217,7 +3163,7 @@
   if (gitUI && elGitBtn) elGitBtn.onclick = (e) => { e.stopPropagation(); toggleGit(); };
 
   // ---- p8: the source-control bar in the file explorer (specs.md §4, §6) ------
-  // Same defensive mount again, for the same reason as radar and the panel: if gitbar.js is missing,
+  // Same defensive mount again, for the same reason as the panel: if gitbar.js is missing,
   // stale, or throws on create, `gitBarModel` stays null, nothing below ever runs, and Files browses
   // exactly as it does today. A source-control add-on degrades to no source control, never to no
   // mirror.
@@ -3253,7 +3199,6 @@
     try {
       exitFilesMode();
       if (state.browser && state.browser.surface) exitBrowserMode();
-      exitRadarMode();
       teardownPanes();
       setStatus('');
       state.tabType = 'git';
@@ -3299,22 +3244,6 @@
     if (window.console) console.error('source-control bar failed to mount', e);
   }
 
-  // ---- Inbox tab (p9, S-008) -------------------------------------------------
-  // The same defensive mount, for the same reason. jget/jpost are private to this IIFE, so the
-  // factory injection below is the ONLY way the inbox can reach the API — there is no other seam.
-  // If /inbox.js 404s (no route, stale cache) or throws in create(), inboxUI stays null, the chip is
-  // removed, and the terminal mirror is untouched.
-  try {
-    if (SHOW_RADAR_UI && window.cmuxInbox && typeof window.cmuxInbox.create === 'function') {
-      inboxUI = window.cmuxInbox.create({
-        mount: $('wrap'),
-        jget, jpost, promptToken,
-        onJump: radarJump,
-      });
-    }
-  } catch (e) { inboxUI = null; if (window.console) console.error('inbox failed to mount', e); }
-  if (!inboxUI && elInboxBtn && elInboxBtn.parentNode) elInboxBtn.remove();
-  if (inboxUI && elInboxBtn) elInboxBtn.onclick = (e) => { e.stopPropagation(); toggleInbox(); };
   // p17 sidebar view. Absent sidebar.js (404, stale cache, threw) leaves the chip as a plain label:
   // the badge and the fleet model still work without it.
   //
@@ -3360,71 +3289,14 @@
   if (elWsChip) elWsChip.onclick = (e) => { e.stopPropagation(); if (sidebar) sidebar.toggle(); };
   window.addEventListener('resize', () => { if (sidebar) sidebar.render(null); });   // phone ↔ desktop flips the drawer rule
 
-  function toggleInbox() {
-    if (!inboxUI) return;
-    if (state.tabType === 'inbox') {
-      // Leaving goes back through selectTab so the terminal resumes polling — opening the inbox
-      // stopped it, and merely hiding the pane would leave a frozen mirror underneath.
-      if (state.tab && findTab(state.tab.id)) return selectTab(state.tab.id);
-      exitInboxMode(); renderTabs(); return;
-    }
-    if (!canRadar()) return;
-    try {
-      exitFilesMode();
-      if (state.browser && state.browser.surface) exitBrowserMode();
-      exitRadarMode();
-      exitGitMode();
-      teardownPanes();
-      setStatus('');
-      state.tabType = 'inbox';
-      inboxUI.open();
-    } catch (e) { state.tabType = 'terminal'; if (window.console) console.error('inbox open failed', e); }
-    renderTabs();
-  }
-
-  function exitInboxMode() {
-    if (!inboxUI) return;
-    try { inboxUI.close(); } catch (_) {}
-    if (state.tabType === 'inbox') state.tabType = 'terminal';
-  }
-
-  function toggleRadar() {
-    if (!radarUI) return;
-    if (state.tabType === 'radar') {
-      // Leaving goes back through selectTab so the terminal resumes polling — opening radar stopped
-      // it, and merely hiding the pane would leave a frozen mirror underneath.
-      if (state.tab && findTab(state.tab.id)) return selectTab(state.tab.id);
-      exitRadarMode(); renderTabs(); return;
-    }
-    if (!canRadar()) return;
-    try {
-      exitFilesMode();
-      if (state.browser && state.browser.surface) exitBrowserMode();
-      exitInboxMode();
-      // This called the poll-stopper that the multi-pane merge deleted; teardownPanes() is its
-      // replacement. Opening radar must stop the mirror, or a frozen terminal sits underneath.
-      teardownPanes();
-      setStatus('');
-      state.tabType = 'radar';
-      radarUI.open();
-    } catch (e) { state.tabType = 'terminal'; if (window.console) console.error('radar open failed', e); }
-    renderTabs();
-  }
-
-  function exitRadarMode() {
-    if (!radarUI) return;
-    try { radarUI.close(); } catch (_) {}
-    if (state.tabType === 'radar') state.tabType = 'terminal';
-  }
-
   // Jump from an attention item to the tab it names. Returns {ok:false, reason} rather than
-  // throwing, so radar can render the reason as an inline chip on the row that failed.
+  // throwing, so the caller can show the reason.
   //
   // Cross-machine: this server already fronts every registered machine's bridge, so the correct
   // "peer" for a machine we know is simply switching to it in place — no second origin, no second
   // token. A machine this server does NOT front can only be reached at its own URL, and the v1
   // state contract carries no such field, so that case reports why instead of guessing a hostname.
-  // ONE jump for the sidebar, radar and inbox. Switches machine when needed (seeded from the last
+  // ONE jump for the sidebar and the alerts. Switches machine when needed (seeded from the last
   // fleet), selects the workspace, lands on the named tab or the workspace's landing tab, and clears
   // that tab's done mark. Returns false only when the target cannot exist on this server.
   function jumpTo(target) {
@@ -3458,7 +3330,7 @@
     }
     return land();
   }
-  function radarJump(req) {
+  function jumpToItem(req) {
     try {
       if (!req || !req.machine) return { ok: false, reason: 'no machine on that item' };
       const known = state.machines.some((m) => m.id === req.machine);
@@ -3688,7 +3560,7 @@
 
   // Tapped alert → that pane. A running app gets a message from sw.js; a cold start carries BOOT_JUMP
   // and waits for the first tree before jumping.
-  const alertJump = (t) => radarJump({ machine: t.machine, tabUuid: t.surface });
+  const alertJump = (t) => jumpToItem({ machine: t.machine, tabUuid: t.surface });
   if ('serviceWorker' in navigator) {
     navigator.serviceWorker.addEventListener('message', (e) => {
       const d = e.data || {};
@@ -3786,8 +3658,6 @@
     document.body.classList.toggle('mode-files', which === 'files');
     document.body.classList.toggle('mode-fview', which === 'viewer');
     if (which === 'files' || which === 'viewer') {
-      exitRadarMode();
-      exitInboxMode();
       // teardownPanes() is the multi-pane replacement for the old poll-stopper — same job, stop
       // mirroring. The old function no longer exists, so calling it here would throw.
       teardownPanes();

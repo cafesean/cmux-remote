@@ -311,12 +311,12 @@ function boot(opts) {
   const enterDir = (p) => { calls.enterDir.push(p); gitBarModel.at(p); };
   const openFiles = () => { calls.openFiles++; gitBarModel.hide(); };
   openPanel = new Function(
-    'gitUI', 'state', 'exitFilesMode', 'exitBrowserMode', 'exitRadarMode', 'teardownPanes',
+    'gitUI', 'state', 'exitFilesMode', 'exitBrowserMode', 'teardownPanes',
     'setStatus', 'renderTabs', 'enterDir', 'openFiles', 'window', 'console', 'gitBarModel',
     fnSrc(appSrc, 'openPanel') + '\nreturn openPanel;',
   )(
     gitUI, state,
-    () => {}, () => {}, () => {}, () => {},
+    () => {}, () => {}, () => {},
     () => {}, () => { calls.renderTabs++; },
     enterDir, openFiles,
     { console: fakeConsole }, fakeConsole, gitBarModel,
@@ -463,14 +463,14 @@ test('a scope loss with no bar mounted (gitbar.js absent) is a no-op, not a cras
   // The defensive mount leaves gitBarModel null. The panel still calls onScopeLost.
   const b = boot();
   const fn = new Function(
-    'gitUI', 'state', 'exitFilesMode', 'exitBrowserMode', 'exitRadarMode', 'teardownPanes',
+    'gitUI', 'state', 'exitFilesMode', 'exitBrowserMode', 'teardownPanes',
     'setStatus', 'renderTabs', 'enterDir', 'openFiles', 'window', 'console', 'gitBarModel',
     fnSrc(APP, 'openPanel') + '\nreturn openPanel;',
   );
   const calls = { enterDir: [] };
   const openPanel = fn(
     b.gitUI, { files: { path: DIR }, machine: 'm1', browser: null, tabType: 'files' },
-    () => {}, () => {}, () => {}, () => {}, () => {}, () => {},
+    () => {}, () => {}, () => {}, () => {}, () => {},
     (p) => { calls.enterDir.push(p); }, () => {},
     { console }, console, null,
   );

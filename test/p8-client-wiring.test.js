@@ -251,14 +251,14 @@ function buildOpenPanel(opts) {
   // `console` is injected as well as `window.console`: the shipped line guards on window.console but
   // calls the bare global, which is the same object in a browser and is NOT inside a `new Function`.
   const fn = new Function(
-    'gitUI', 'state', 'exitFilesMode', 'exitBrowserMode', 'exitRadarMode', 'teardownPanes',
+    'gitUI', 'state', 'exitFilesMode', 'exitBrowserMode', 'teardownPanes',
     'setStatus', 'renderTabs', 'enterDir', 'openFiles', 'window', 'console',
     fnSrc('openPanel') + '\nreturn openPanel;',
   );
   const fakeConsole = { error: (...a) => calls.errors.push(a) };
   const openPanel = fn(
     gitUI, state,
-    () => { calls.exitFilesMode++; }, () => {}, () => {}, () => { calls.teardownPanes++; },
+    () => { calls.exitFilesMode++; }, () => {}, () => { calls.teardownPanes++; },
     () => {}, () => { calls.renderTabs++; },
     (p) => { calls.enterDir.push(p); }, () => { calls.openFiles++; },
     { console: fakeConsole }, fakeConsole,
