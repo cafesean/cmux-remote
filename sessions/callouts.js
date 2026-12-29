@@ -25,6 +25,8 @@ const QUOTE = /^ {0,3}>[ \t]?(.*)$/;
 const OPTIONS = /^options:\s*(.*)$/i;
 const FENCE = /^ {0,3}(`{3,}|~{3,})/;
 const ASK = /^█+\s+\d+\.\s*(.*)$/;
+const ASK_OPTIONS = /^█+\s+(\S.*\s[/|]\s.*\S)\s*$/;   // an unnumbered █ row holding "a / b" or "a | b"
+const HAS_OPTIONS = /\[[^\]]*\]\s*$/;
 const PLAIN = /^⛔\uFE0F?\s*NEEDS\s+YOU\s*:\s*(.*)$/;   // tested on the line with ** removed
 const PLAIN_ASK = /^ {0,3}\d{1,2}[.)]\s+(\S.*)$/;
 const plainHead = (line) => PLAIN.exec(line.trim().replace(/\*\*/g, '').trim());
@@ -61,7 +63,17 @@ function quoteBlock(lines, start) {
 function bannerBlock(lines, start) {
   let end = start;
   while (end < lines.length && lines[end].startsWith('█')) end++;
-  const asks = lines.slice(start, end).map((r) => ASK.exec(r)).filter(Boolean).map((m) => m[1].trim());
+  // HMX-216 #123: an unnumbered █ row with options right after an ask joins that ask as " [a / b]", the
+  // bracket form every app version reads. Frame rows, rows without a separator and asks with [options] stay out.
+  const asks = [];
+  let open = false;   // the row before was an ask with no [options] yet
+  for (const row of lines.slice(start, end)) {
+    const a = ASK.exec(row);
+    const o = !a && open ? ASK_OPTIONS.exec(row) : null;
+    if (a) asks.push(a[1].trim());
+    else if (o) asks[asks.length - 1] += ` [${o[1].trim()}]`;
+    open = Boolean(a) && !HAS_OPTIONS.test(asks[asks.length - 1]);
+  }
   if (!asks.length) return { end, callout: null };
   return { end, callout: { type: 'needs-you', title: 'Needs you', body: asks.join('\n'), options: [] } };
 }
