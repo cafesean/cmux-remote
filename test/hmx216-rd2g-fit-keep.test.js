@@ -87,3 +87,31 @@ test('RD2-g: the newest still-attached viewer with a want wins; when it leaves t
   assert.deepStrictEqual(r.lastStart().fit, FIT);
   r.ss.stopAll();
 });
+
+// RD2-g criterion 4: screen-ws's rebuild / startGen opens the new gen with the same want (fixed at hello).
+const { EventEmitter: EE } = require('events');
+const { createScreenWs } = require('../lib/screen-ws');
+const Fw = require('../lib/fit-watchdog');
+test('RD2-g: a screen-ws rebuild (new gen) opens with the same fit want', async () => {
+  const b = { opens: [], push: null };
+  const PHYS = { displayId: 5, w: 2880, h: 1800, displayW: 2880, displayH: 1800, ptsW: 1440, ptsH: 900, originX: 0, originY: 0, scale: 2,
+    fps: 30, axTrusted: true, control: true, focusSecure: false };
+  const s = createScreenWs({ serverToken: () => 'tok', authed: () => true, findMachine: () => ({ id: 'm1' }), accept: () => null, refuse: () => {},
+    policy: null, fitWant: (ctx, h) => Fw.fitWant({}, h, 7), kbps: () => 100000, log: () => {},
+    bridge: { open: (m, q, onChunk) => { b.opens.push(q); b.push = onChunk; return { close() {} }; }, op: async () => ({ status: 200 }),
+      input: async () => ({ status: 200, body: {} }), info: async () => ({ ...PHYS }) } });
+  const ws = new EE();
+  ws.sent = []; ws.bufferedAmount = 0; ws.send = (d) => { ws.sent.push(d); return true; };
+  ws.close = (code) => { if (ws.closed) return; ws.closed = code; ws.emit('close', code); }; ws.markHello = () => {};
+  s.attach(ws, { req: {}, u: new URL('http://x/api/cmux/screen/ws?machine=m1'), m: { id: 'm1' }, display: 1, policyCtx: { cred: { kind: 'device' } } });
+  ws.emit('message', JSON.stringify({ t: 'hello', v: 1, codecs: ['h264'], maxW: 3840, maxH: 3840, maxFps: 60, clientTs: 1, ptsW: 1194, ptsH: 834, scale: 2, fit: true }), false);
+  await flush();
+  assert.strictEqual(b.opens.length, 1);
+  const bad = Buffer.alloc(4); bad.writeUInt32BE(1, 0);   // outer length below the header: deframer error -> rebuild
+  b.push(bad); await flush();
+  assert.strictEqual(b.opens.length, 2);
+  assert.strictEqual(b.opens[1].gen, b.opens[0].gen + 1);
+  assert.deepStrictEqual(b.opens[1].fit, b.opens[0].fit);
+  assert.deepStrictEqual(b.opens[1].fit, { ptsW: 1194, ptsH: 834, scale: 2, serial: 7 });
+  ws.close(1000);
+});
