@@ -1,7 +1,7 @@
 'use strict';
 // p58 (specs § 13.18-A/L): an unsupported macOS is a clear readiness reason that names its major, so the app and the
-// health row can say "not available on macOS 27 yet". supportedMacOS stays [15, 26] (passing U1 rows only); a newer
-// macOS (27 = Darwin 26) is never ready by guess. Fakes only; example values.
+// health row can say "not available on macOS 27 yet". The gate-1 candidate ships supportedMacOS [27] (runbook § 1.3);
+// a major outside the list is never ready by guess. Fakes only; example values.
 const { test } = require('node:test');
 const assert = require('node:assert/strict');
 const fs = require('fs');
@@ -17,13 +17,15 @@ const keyDir = () => {
   return dir;
 };
 
-test('HMX-216: supportedMacOS ships empty until U11 passes: no macOS is ready, 15 and 26 included', () => {
-  assert.deepEqual(LIMITS.unlock.supportedMacOS, []);
+test('HMX-216 gate-1 candidate: supportedMacOS is [27] only: macOS 27 is ready, 15 and 26 stay off', () => {
+  assert.deepEqual(LIMITS.unlock.supportedMacOS, [27]);
   const dir = keyDir();
   for (const rel of ['25.5.0', '24.6.0', '26.0.0']) {
     const c = unlockCapability({ stateDir: dir, darwinRelease: rel, helperPresent: true, axTrusted: true });
     assert.equal(c.ready, false, rel); assert.equal(c.reason, 'unsupported_mac_os', rel);
   }
+  const c27 = unlockCapability({ stateDir: dir, darwinRelease: '27.3.0', helperPresent: true, axTrusted: true });
+  assert.equal(c27.ready, true); assert.equal('macOS' in c27, false);
 });
 
 test('macOS 27 (Darwin 27) reads unsupported_mac_os with macOS: 27; 26 and 15 stay ready', () => {
