@@ -146,7 +146,7 @@ test('bundle: every on-disk entry point resolves its relative requires inside th
   for (const f of fs.readdirSync(binDir).filter((x) => !x.endsWith('.js'))) {
     for (const m of fs.readFileSync(path.join(binDir, f), 'utf8').matchAll(/\$HERE\/(lib\/[\w.-]+\.js)/g)) entries.push(path.join(server, m[1]));
   }
-  entries.push(path.join(server, 'radar', 'hook-receiver.js'), path.join(server, 'assistant', 'hmx-assist.js'));
+  entries.push(path.join(server, 'radar', 'hook-receiver.js'));
   const seen = new Set(); const missing = [];
   const walk = (file) => {
     if (seen.has(file) || !file.endsWith('.js')) return;

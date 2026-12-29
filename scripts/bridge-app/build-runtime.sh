@@ -1,9 +1,8 @@
 #!/bin/zsh
 # Build the bundled server pieces for HyprMux Bridge.app from THIS checkout's HEAD.
 #   <out>/hyprmux-runtime   one bun-compiled binary: server | bridge | tunnel (hyprmux-runtime.js)
-#   <out>/server/{public,bin,lib,assistant,config,radar/{verdict.schema.json,hook-receiver.js,eventlog.js},node-compat,hyprmux-bin}   run-time files
-#   (p54: assistant/ = launch.json, settings.json, CLAUDE.md, hmx-assist.js, read from disk at run time; hmx-assist.js
-#    runs as its own script and requires ../config/limits, so config/ ships too)
+#   <out>/server/{public,bin,lib,config,radar/{verdict.schema.json,hook-receiver.js,eventlog.js},node-compat,hyprmux-bin}   run-time files
+#   (config/ ships for the scripts that run on their own and require ../config/limits)
 # Usage: scripts/bridge-app/build-runtime.sh <out-dir>
 set -euo pipefail
 HERE=${0:A:h}
@@ -34,7 +33,7 @@ git -C $REPO archive $REF | tar -x -C $SRC
 cp $HERE/hyprmux-runtime.js $SRC/hyprmux-runtime.js
 rm -rf $OUT; mkdir -p $OUT/server/radar
 ( cd $SRC && $BUN build --compile --target=bun-darwin-arm64 hyprmux-runtime.js --outfile $OUT/hyprmux-runtime )
-cp -R $SRC/public $SRC/bin $SRC/lib $SRC/assistant $SRC/config $OUT/server/
+cp -R $SRC/public $SRC/bin $SRC/lib $SRC/config $OUT/server/
 cp -R $HERE/server-extras/node-compat $HERE/server-extras/hyprmux-bin $OUT/server/
 cp $SRC/radar/verdict.schema.json $OUT/server/radar/
 # p57 H2: the Claude hook receiver the one-click Install points at (run by server/node-compat/node = this runtime).

@@ -36,7 +36,7 @@ test('ship: every bin/*.js and on-disk entry point resolves its relative require
   for (const f of fs.readdirSync(hmxBin)) {
     for (const m of fs.readFileSync(path.join(hmxBin, f), 'utf8').matchAll(/\$HERE\/\.\.\/([\w./-]+\.js)/g)) entries.push(path.join(server, m[1]));
   }
-  entries.push(path.join(server, 'radar', 'hook-receiver.js'), path.join(server, 'assistant', 'hmx-assist.js'));
+  entries.push(path.join(server, 'radar', 'hook-receiver.js'));
   const seen = new Set(); const missing = [];
   const walk = (file) => {
     if (seen.has(file)) return;

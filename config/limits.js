@@ -84,14 +84,6 @@ const LIMITS = Object.freeze({
     doorPerPeerMax: 2,            // the same, per peer IP
     doorHeadMax: 16384,           // bytes of the first request head; more -> 431
   }),
-  // p54 V-4: the read-only Assistant session (lib/assistant.js, assistant/hmx-assist.js). Rows in _context/LIMITS.md.
-  assistant: Object.freeze({
-    readyMs: 45000,               // assistantReadyMs: start waits this long for the init probe + hmx-assist ready handshake, else 504 assistant_not_ready
-    heartbeatMs: 15000,           // assistantHeartbeatMs: hmx-assist heartbeats this often; no heartbeat for 2x = not ready (closed, key revoked)
-    keyTtlMs: 300000,             // assistantKeyTtlMs: read key lifetime; renewed only by a current-epoch heartbeat, so an orphaned key dies by itself
-    threadPageSize: 20,           // assistantThreadPageSize: messages per hmx-assist thread page; older messages stay reachable with before=<cursor>
-    apiTimeoutMs: 10000,          // assistantApiTimeoutMs: one hmx-assist read settles by then (Bun: a unix read can otherwise stay pending forever)
-  }),
   // HMXL-004 (p49 A2.4): GET /cmux/sessions-stream pushes the list snapshot when it changes, so clients stop
   // polling GET /cmux/sessions. Each stream also counts against the thread-stream cap (sessions/routes.js maxStreams 32).
   listStream: Object.freeze({
