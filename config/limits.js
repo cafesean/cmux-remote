@@ -253,6 +253,12 @@ const LIMITS = Object.freeze({
   readBody: Object.freeze({
     drainMaxBytes: 4 * 1024 * 1024,
   }),
+  // HMX-216 password pane: what a cmux pane's own process runs (sessions/procs.js nonAgentFront) and the
+  // pane-kind change line (sessions/routes.js noteKind). Rows in LIMITS.md.
+  paneKind: Object.freeze({
+    surfaceRootsMax: 512,         // processes right under the cmux app (login, shell: two per pane) whose env is read for CMUX_SURFACE_ID, per shared snapshot
+    kindLogEveryMs: 60000,        // one pane-kind line per pane at most this often; changes in between are counted on the next line
+  }),
   // lib/screen-stream.js: helper (hm-screen-stream) restart delays after an exit, one step per consecutive restart,
   // the last one repeats. Guard name: RESTART_BACKOFF_MS. Row in LIMITS.md.
   screenStream: Object.freeze({

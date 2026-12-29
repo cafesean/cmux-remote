@@ -51,6 +51,8 @@ const LIMITS = {
   codexOpenCacheMs: 2000,    // p46: `lsof -p <codex pid>` is cached this long (one spawn per Codex pid, not per request); lsof output cut at codexOpenMaxBytes
   codexOpenMaxBytes: 256 * 1024,
   envBatchRounds: 3,         // CMUX_SURFACE_ID chains per socket per snapshot when sessions vanish mid-chain; the rest are read alone
+  // HMX-216: processes under the cmux app whose env is read to find each pane's own process (nonAgentFront).
+  surfaceRootsMax: require('../config/limits').get('paneKind', 'surfaceRootsMax'),
 };
 
 // The cmux app's own process (args of the main executable, not its bundled CLI helpers).
@@ -356,6 +358,7 @@ async function agentFor(surface, deps) {
     pane = owner ? activePane(owner) : null;
     rootPid = pane ? pane.pid : null;
     agent = rootPid ? findAgent(snap.table, rootPid) : null;
+    if (agent) agent = { ...agent, found: 'screen' };   // HMX-216: named on the pane-kind line
   }
   if (!agent && rootPid) agent = findHarness(snap.table, rootPid);   // D262
   if (agent && agent.kind === 'codex') {   // p46: the rollout the Codex process holds open is this pane's own
@@ -509,6 +512,9 @@ async function screenOwner(snap, id, d) {
   if (!d || !d.surfaceLines || !snap || !snap.table) return null;
   const key = String(id).toUpperCase();
   const anon = (await clientOwners(snap, d)).anon || [];
+  // HMX-216: a pane whose own process tree runs a shell or another program (no tmux client) shows no tmux
+  // session, whatever lines its screen shares with one (a Password: pane matched a claude session).
+  if (anon.length && await frontIn(snap, key, d)) { screenCache.delete(key); return null; }
   const hit = screenCache.get(key);
   if (hit) {
     const a = anon.find((x) => x.clientPid === hit.clientPid && x.session.name === hit.name && x.session.socket === hit.socket);
@@ -538,6 +544,88 @@ async function screenOwner(snap, id, d) {
   return a.session;
 }
 const resetScreenCache = () => { screenCache.clear(); screenMiss.clear(); };
+
+// ---- what a cmux pane's own process runs (HMX-216) -----------------------------------------------
+//
+// A pane waiting at a shell's Password: prompt flipped between the terminal view and a Claude thread: a hook
+// event under 6 h old (detect.js), the D279 hold (routes.js) and a D264 screen match each said "claude"
+// while no claude ran in it, because cmux reports tty null and none of them saw the pane itself. Each cmux
+// pane is a process under the cmux app (login -> shell) whose env carries that pane's CMUX_SURFACE_ID, and
+// its process tree says what runs there. No claude/codex and no tmux client anywhere in that tree = a shell
+// or another program is in front: nonAgentFront returns it, and the pane is a terminal. A tree with an agent
+// or a tmux client (it shows a pane elsewhere), a tree past the bounds, or a pane whose process is not found
+// (D264: env lost after a cmux restart) = null: the older rules decide, unchanged. Asked only where one of
+// those rules would say claude; one env read per shared snapshot; only that variable is kept, nothing logged.
+const TMUX_CLIENT = (args) => path.basename(String(args).trim().split(/\s+/)[0] || '') === 'tmux';
+const rootCache = new WeakMap();
+function surfaceRoots(snap, deps) {
+  let p = rootCache.get(snap);
+  if (!p) {
+    p = scanSurfaceRoots(snap, deps || {}).catch(() => new Map());
+    rootCache.set(snap, p);
+  }
+  return p;
+}
+async function scanSurfaceRoots(snap, d) {
+  const out = new Map();
+  const table = snap && snap.table;
+  if (!table || !table.byPid) return out;
+  const depth = new Map();   // pid -> 1 (child of the cmux app) | 2 (its child)
+  for (const [pid, p] of table.byPid) {
+    if (!CMUX_APP.test(p.args)) continue;
+    for (const c of table.kids.get(pid) || []) {
+      depth.set(c, 1);
+      for (const g of table.kids.get(c) || []) if (!depth.has(g)) depth.set(g, 2);
+    }
+  }
+  const pids = [...depth.keys()].slice(0, LIMITS.surfaceRootsMax);
+  if (!pids.length) return out;
+  const text = await (d.psEnv || defaultPsEnv)(pids);
+  for (const line of String(text || '').split('\n')) {
+    const m = /^\s*(\d+)\s/.exec(line);
+    const e = m && depth.has(Number(m[1])) && SURFACE_ENV.exec(line);
+    if (!e) continue;
+    const id = e[1].toUpperCase(); const pid = Number(m[1]);
+    if (!out.has(id) || depth.get(pid) < depth.get(out.get(id))) out.set(id, pid);
+  }
+  return out;
+}
+// The pane's own tree from root (bounded): null when an agent or a tmux client is in it, else its deepest process.
+function frontOf(table, root) {
+  let front = null;
+  let level = [root];
+  let seen = 0;
+  for (let depth = 0; level.length; depth++) {
+    if (depth > LIMITS.procTreeDepth) return null;
+    const next = [];
+    let first = true;
+    for (const pid of level) {
+      if (++seen > LIMITS.procTreeNodes) return null;
+      const p = table.byPid.get(pid);
+      if (!p) continue;
+      const k = kindOfCommand(p.args);
+      if (k === 'claude' || k === 'codex' || TMUX_CLIENT(p.args)) return null;
+      if (first) { front = p; first = false; }
+      for (const c of table.kids.get(pid) || []) next.push(c);
+    }
+    level = next;
+  }
+  return front ? { pid: front.pid, args: front.args } : null;
+}
+async function frontIn(snap, key, d) {
+  const table = snap && snap.table;
+  if (!table || !table.byPid) return null;
+  const root = (await surfaceRoots(snap, d)).get(key);
+  return root ? frontOf(table, root) : null;
+}
+// surface: {id} a cmux surface uuid -> {pid, args} of the program in front when no agent runs in the pane, else null.
+async function nonAgentFront(surface, deps) {
+  const d = deps || {};
+  const id = surface && surface.id;
+  if (!id || /^%\d+$/.test(id)) return null;
+  const snap = await (d.procSnapshot ? d.procSnapshot() : snapshot(d));
+  return frontIn(snap, String(id).toUpperCase(), d);
+}
 
 // ---- agents started straight in a cmux pane (D238) -----------------------------------------------
 //
@@ -922,4 +1010,4 @@ async function tmuxGrid(target, deps) {
   return { seq, grid: redactGrid(grid) };
 }
 
-module.exports = { resetSurfaceIdCache, attachedSession, envOwner, surfaceOwner, screenOwner, matchScreen, gridLines, resetScreenCache, clientOwners, directAgents, underCmuxApp, tmuxNameFor, agentFor, orphanTmuxTabs, unlinkedPanes, relinkPanes, tmuxTargetFor, tmuxKeyTargetFor, tmuxSend, tmuxScreenText, tmuxGrid, snapshot, findAgent, findHarness, parsePs, claudeTranscriptOf, codexTranscriptOf, defaultSockets, ownerOf, LIMITS };
+module.exports = { nonAgentFront, resetSurfaceIdCache, attachedSession, envOwner, surfaceOwner, screenOwner, matchScreen, gridLines, resetScreenCache, clientOwners, directAgents, underCmuxApp, tmuxNameFor, agentFor, orphanTmuxTabs, unlinkedPanes, relinkPanes, tmuxTargetFor, tmuxKeyTargetFor, tmuxSend, tmuxScreenText, tmuxGrid, snapshot, findAgent, findHarness, parsePs, claudeTranscriptOf, codexTranscriptOf, defaultSockets, ownerOf, LIMITS };

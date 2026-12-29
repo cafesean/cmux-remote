@@ -227,18 +227,31 @@ async function tmuxForeground(surface, deps) {
 // surface: a loadTree tab ({id, ref, type, tty?}) on cmux, or {id: '%3'} (the pane id) on tmux.
 // deps.agentFor (sessions/procs.js, injected by routes) walks tmux and wrapper processes down to a
 // claude/codex descendant; when it finds one, that agent is the answer whatever is in front.
-async function foregroundCommand(surface, backend, deps) {
+// out (optional) gets via: 'screen' (agentFor's D264 screen match), 'events' (the hook-event log), else
+// 'foreground' (a process answered, or nothing did): routes names it on the pane-kind line.
+async function foregroundCommand(surface, backend, deps, out) {
   const d = deps || {};
   const s = surface || {};
+  const o = out || {};
   if (backend !== 'tmux' && backend !== 'cmux') throw new Error(`unknown backend ${JSON.stringify(backend)}`);
+  o.via = 'foreground';
   if (d.agentFor) {
     let a = null;
     try { a = await d.agentFor(s); } catch (_) { a = null; }
-    if (a && a.args) return a.args;
+    if (a && a.args) { if (a.found === 'screen') o.via = 'screen'; return a.args; }
   }
   if (backend === 'tmux') return tmuxForeground(s, d);
   if (s.tty) return psForeground(d.ps || defaultPs, s.tty);
-  return eventsForeground(s, d);
+  const ev = await eventsForeground(s, d);
+  // HMX-216: an event says claude, but the pane's own process tree runs a shell or another program
+  // (deps.nonAgentFront, sessions/procs.js): that program is in front and the events are history.
+  if (ev === 'claude' && d.nonAgentFront) {
+    let f = null;
+    try { f = await d.nonAgentFront(s); } catch (_) { f = null; }
+    if (f && f.args) return f.args;
+  }
+  if (ev != null) o.via = 'events';
+  return ev;
 }
 
 module.exports = { detectKind, foregroundCommand, kindOfCommand, harnessOf, isCodeMode, latestSurfaceEvent, EXITED };

@@ -165,7 +165,8 @@ function createSessionRoutes(deps) {
     : null;
   const withAgent = (base) => {
     base.procSnapshot = sharedSnapshot;
-    base.agentFor = (s) => procs.agentFor(s, { home, procSnapshot: sharedSnapshot, surfaceLines, codexOpenFiles: deps.codexOpenFiles });
+    base.agentFor = (s) => procs.agentFor(s, { home, procSnapshot: sharedSnapshot, surfaceLines, codexOpenFiles: deps.codexOpenFiles, psEnv: deps.psEnv });
+    base.nonAgentFront = (s) => procs.nonAgentFront(s, { procSnapshot: sharedSnapshot, psEnv: deps.psEnv });   // HMX-216
     return base;
   };
 
@@ -335,6 +336,23 @@ function createSessionRoutes(deps) {
 
   // D279: surface id -> { kind, join, at } of the last conclusive agent answer (see describe).
   const kindMemo = new Map();
+  // HMX-216 (a Password: pane flipped between terminal and Claude format): one bridge.log line when a pane's
+  // kind changes, `pane-kind: <surface ref> <old> -> <new> reason=events|hold|screen|foreground`, at most one per
+  // pane per paneKind.kindLogEveryMs; changes in between are counted on the next line (unlogged=N).
+  const kindSeen = new Map();   // tab id -> { kind, logAt, quiet }
+  function noteKind(tab, kind, reason) {
+    const prev = kindSeen.get(tab.id);
+    if (!prev) { kindSeen.set(tab.id, { kind, logAt: -Infinity, quiet: 0 }); return; }
+    if (prev.kind === kind) return;
+    const old = prev.kind;
+    prev.kind = kind;
+    const now = kindNow();
+    if (now - prev.logAt < cfgLimits.get('paneKind', 'kindLogEveryMs')) { prev.quiet++; return; }
+    const ref = /^surface:\d+$/.test(String(tab.ref || '')) ? tab.ref : String(tab.id);
+    try { log(`pane-kind: ${ref} ${old} -> ${kind} reason=${reason}${prev.quiet ? ` unlogged=${prev.quiet}` : ''}`); } catch (_) { /* logging never fails a row */ }
+    prev.logAt = now;
+    prev.quiet = 0;
+  }
   // HMX24-07: transcript tail + context usage per (path, mtime, size), across builds (sessions/rowcache.js).
   const rowCache = createRowCache({ max: deps.rowCacheMax ?? cfgLimits.get('listBuild', 'rowCacheMax') });
   const kindNow = deps.now || Date.now;
@@ -379,7 +397,9 @@ function createSessionRoutes(deps) {
     let join = null;
     try { join = await timed(d, 'rows.join', () => transcriptFor(js, d)); } catch (_) { join = null; }
     let fg = null;
-    try { fg = await timed(d, 'rows.fg', () => foregroundCommand(js, be, d)); } catch (_) { fg = null; }
+    const fgOut = {};
+    try { fg = await timed(d, 'rows.fg', () => foregroundCommand(js, be, d, fgOut)); } catch (_) { fg = null; }
+    let via = fgOut.via || 'foreground';   // HMX-216: why the kind is what it is (pane-kind line)
     s.kind = detectKind({ surfaceType: tab.type, foregroundCmd: fg, transcriptPath: join && join.path });
     if (d.claudeFg && kindOfCommand(fg) === 'claude') d.claudeFg.add(id);   // p57 H3: claude in front (counted per build)
     // D279 (panes flipped between terminal format and agent format): on a slow cmux the
@@ -389,10 +409,18 @@ function createSessionRoutes(deps) {
     const memo = kindMemo.get(tab.id);
     const memoFresh = !!memo && kindNow() - memo.at < LIMITS.kindStickyMs;
     const heldElsewhere = (j) => !!(j && d.excludeSessionIds && d.excludeSessionIds.has(j.sessionId));
+    // HMX-216: the hold is for an empty probe only; a pane whose own process tree runs a shell or another
+    // program (procs.nonAgentFront) has a real answer, so it is a terminal at once.
+    let front = null;
+    if (s.kind === 'terminal' && fg == null && !join && memoFresh && d.nonAgentFront) {
+      try { front = await d.nonAgentFront(js); } catch (_) { front = null; }
+      if (front && front.args) fg = front.args;
+    }
     if (s.kind === 'terminal' && fg == null && !join && memoFresh) {
       // D299: a remembered join another pane holds is not this pane's: keep the kind, drop the join.
       s.kind = memo.kind;
       join = heldElsewhere(memo.join) ? null : memo.join;
+      via = 'hold';
     } else if (s.kind === 'claude' && !join) {
       // k171 (Sean: "starting claude session in the pane, the pane suddenly goes blank"): Claude is in
       // front but no transcript joins yet. A fresh `claude` writes its transcript only at the first
@@ -400,12 +428,13 @@ function createSessionRoutes(deps) {
       // the terminal was. Until a transcript joins, the pane stays a terminal and shows Claude's own
       // screen. A pane that had a chat a moment ago (a /clear before its new file exists) keeps that
       // chat for kindStickyMs, as D279 does for an empty probe.
-      if (memoFresh && memo.join && !heldElsewhere(memo.join)) join = memo.join;
+      if (memoFresh && memo.join && !heldElsewhere(memo.join)) { join = memo.join; via = 'hold'; }
       else { s.kind = 'terminal'; kindMemo.delete(tab.id); }
     } else if (s.kind !== 'terminal') kindMemo.set(tab.id, { kind: s.kind, join, at: kindNow() });
     else kindMemo.delete(tab.id);
     // A Codex transcript is never parsed with the Claude reader (p46: sessions/transcript-codex.js reads it): kind only here.
     if (s.kind !== 'terminal' && join && join.kind === 'codex') s.kind = 'codex';
+    noteKind(tab, s.kind, via);
     if (s.kind === 'claude' && isCodeMode(fg)) s.codeMode = true;                    // D287: Code Mode pilot build in front
     if (s.kind === 'terminal') { const h = harnessOf(fg); if (h) s.harness = h; }   // D262: pi, gemini, hermes… (terminal view)
     userName = nameStore.get(nameKey(join, tab));
@@ -822,6 +851,7 @@ function createSessionRoutes(deps) {
     // and its join for the life of the Bridge. A pane not in this build's tree is gone: drop it.
     const live = new Set(all.map((e) => e.tab.id));
     for (const k of kindMemo.keys()) if (!live.has(k)) kindMemo.delete(k);
+    for (const k of kindSeen.keys()) if (!live.has(k)) kindSeen.delete(k);
     for (const k of [...rowRecs.keys()]) if (!tabs.some((e) => `${machineId}:${e.tab.id}` === k)) rowRecs.delete(k);
     for (const k of [...dirtyRows]) if (!tabs.some((e) => `${machineId}:${e.tab.id}` === k)) dirtyRows.delete(k);
     const memoBefore = new Map(kindMemo);   // D299: what each pane remembered before this build
