@@ -86,8 +86,17 @@ public enum SetupChecklist {
   public static let skipNote = "Remote Desktop won't work until this is on"
   public static let restrictedText = "Your Mac's administrator controls this setting"
 
-  static func permissionTitle(_ p: RemoteDesktopPermission) -> String {
-    p == .screenRecording ? "Screen Recording — turn on HyprMux Bridge" : "Accessibility — turn on HyprMux Bridge"
+  static let accessibilityTitleAxOverride = "Accessibility — add HyprMux Bridge in System & App Protection Override"
+
+  /// p58 U13: on macOS 27 the Accessibility row names the Override flow (SetupProblems picks the version).
+  static func permissionTitle(_ p: RemoteDesktopPermission, macOSMajor: Int) -> String {
+    if p == .screenRecording { return "Screen Recording — turn on HyprMux Bridge" }
+    return SetupProblems.usesAxOverride(macOSMajor: macOSMajor) ? accessibilityTitleAxOverride : "Accessibility — turn on HyprMux Bridge"
+  }
+
+  static func askedOffDetail(_ p: RemoteDesktopPermission, macOSMajor: Int) -> String {
+    p == .accessibility && SetupProblems.usesAxOverride(macOSMajor: macOSMajor)
+      ? SetupProblems.axOverrideStep : "Turn on the switch for HyprMux Bridge"
   }
 
   /// Done or out of the way (skipped / restricted never block sign-in and connect, D5a).
@@ -117,7 +126,8 @@ public enum SetupChecklist {
     SetupStepID.allCases.first { !done($0, s) && !skipped($0, s) }
   }
 
-  public static func steps(_ s: SetupState) -> [SetupStep] {
+  public static func steps(_ s: SetupState,
+                           macOSMajor: Int = ProcessInfo.processInfo.operatingSystemVersion.majorVersion) -> [SetupStep] {
     let cur = current(s)
     return SetupStepID.allCases.map { id in
       let status: SetupStepStatus = done(id, s) ? .done : (skipped(id, s) ? .skipped : (id == cur ? .current : .later))
@@ -147,7 +157,7 @@ public enum SetupChecklist {
       case .screenRecording, .accessibility:
         let p: RemoteDesktopPermission = id == .screenRecording ? .screenRecording : .accessibility
         let r = id == .screenRecording ? s.screenRecording : s.accessibility
-        step.title = permissionTitle(p)
+        step.title = permissionTitle(p, macOSMajor: macOSMajor)
         switch r {
         case .granted: break
         case .restricted: step.detail = restrictedText
@@ -157,7 +167,7 @@ public enum SetupChecklist {
         case .notAsked:
           if isCur { step.primary = ("Turn On", .turnOn(p)); step.secondary = (skipTitle, .skip(p)) }
         case .askedOff:
-          step.detail = "Turn on the switch for HyprMux Bridge"
+          step.detail = askedOffDetail(p, macOSMajor: macOSMajor)
           if isCur { step.primary = ("Open Settings", .openSettings(p)); step.secondary = (skipTitle, .skip(p)) }
         }
       case .signIn:

@@ -106,17 +106,20 @@ public enum SetupProblems {
   /// p58 U13: from macOS 27 the Bridge row does not add itself to System & App Protection Override, so the turn-on
   /// step walks the "+" flow (lib/mac-screen.js TURN_ON_STEPS_AX_OVERRIDE via lib/health.js permissionStepsFor(27), same words).
   public static let axOverrideFromMacOS = 27
+  /// The one copy of the macOS 27 Accessibility turn-on words (Show Steps and the setup checklist read it).
+  public static let axOverrideStep = "In System Settings > Privacy & Security > System & App Protection Override, click +, choose Recently Requested > HyprMux Bridge, click Override System Protections and confirm with your Mac password."
+  public static func usesAxOverride(macOSMajor: Int) -> Bool { macOSMajor >= axOverrideFromMacOS }
   public static let permissionsStepsAxOverride: [String] = [
     "Open the HyprMux Bridge menu and choose Allow Screen Recording… or Allow Accessibility….",
     "Screen Recording: in System Settings > Privacy & Security > Screen & System Audio Recording, turn on HyprMux Bridge.",
-    "Accessibility: in System Settings > Privacy & Security > System & App Protection Override, click +, choose Recently Requested > HyprMux Bridge, click Override System Protections and confirm with your Mac password.",
+    "Accessibility: " + axOverrideStep,
     "If macOS asks, quit and reopen HyprMux Bridge.",
   ]
 
   /// The built-in steps for an id on this Mac's macOS (major from ProcessInfo operatingSystemVersion.majorVersion).
   public static func fallbackSteps(_ id: String,
                                    macOSMajor: Int = ProcessInfo.processInfo.operatingSystemVersion.majorVersion) -> [String]? {
-    if id == "permissions" && macOSMajor >= axOverrideFromMacOS { return permissionsStepsAxOverride }
+    if id == "permissions" && usesAxOverride(macOSMajor: macOSMajor) { return permissionsStepsAxOverride }
     return stepsFallback[id]
   }
 
