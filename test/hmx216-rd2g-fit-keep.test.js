@@ -115,3 +115,38 @@ test('RD2-g: a screen-ws rebuild (new gen) opens with the same fit want', async 
   assert.deepStrictEqual(b.opens[1].fit, { ptsW: 1194, ptsH: 834, scale: 2, serial: 7 });
   ws.close(1000);
 });
+
+
+// RD2-g reopen (owner's Mac mini log 2026-12-29: 'rd2 fit start id=66' then 19 s later 'rd2 fit refused
+// reason=createRefused'): while a fit runs the virtual display is main, so a reopen that resolves display 1 names the
+// virtual display's id. It must attach to the helper that owns the fit, never start a second helper on that id.
+function startedMeta(r, i, m) {
+  r.procs[i].stdout.write(S.frame(S.encodePacket({ type: 5, gen: m.gen }, Buffer.from(JSON.stringify(m)))));
+}
+test('RD2-g: an open on the fitted display id attaches to the fit helper (no second helper, fit kept)', async () => {
+  const r = rig();
+  r.ss.attach(5, 1, sink(), { start: { fit: FIT } });
+  await flush();
+  startedMeta(r, 0, { kind: 'started', gen: 1, displayId: 66, nativeW: 2388, nativeH: 1668, ptsW: 1194, ptsH: 834, scale: 2 });
+  await flush();
+  const b = r.ss.attach(66, 2, sink(), { start: { fit: FIT } }); assert.ok(b.ok);
+  await flush();
+  assert.strictEqual(r.procs.length, 1, 'no second helper for the virtual display');
+  const st = r.lastStart();
+  assert.strictEqual(st.gen, 2);
+  assert.strictEqual(st.displayId, 5, 'the start goes to the helper of the physical display');
+  assert.deepStrictEqual(st.fit, FIT);
+  assert.ok(r.logs.some((l) => l.includes('display 66 is the fitted display of helper 5')), JSON.stringify(r.logs));
+  r.ss.stopAll();
+});
+test('RD2-g: without a running fit an open on another display id still gets its own helper', async () => {
+  const r = rig();
+  r.ss.attach(5, 1, sink(), { start: {} });
+  await flush();
+  startedMeta(r, 0, { kind: 'started', gen: 1, displayId: 5, nativeW: 2880, nativeH: 1800, ptsW: 1440, ptsH: 900, scale: 2 });
+  await flush();
+  r.ss.attach(66, 1, sink(), { start: {} });
+  await flush();
+  assert.strictEqual(r.procs.length, 2);
+  r.ss.stopAll();
+});
