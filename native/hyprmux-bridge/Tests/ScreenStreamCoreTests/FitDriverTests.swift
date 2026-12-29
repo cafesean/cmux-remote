@@ -85,6 +85,18 @@ final class FitDriverTests: XCTestCase {
     XCTAssertEqual(c.commits.count, 1)
   }
 
+  func testBeginMirrorsThePhysicalDisplaysOntoTheVirtualOneAndEndUnmirrors() {
+    // RD2-g (owner, D2 = mirrorPhysical): the Mac's own screens show the fitted desktop. The virtual display is main
+    // (0,0) and every physical display mirrors it, so nothing moves to a hidden screen; end un-mirrors, main back at 0,0.
+    let external = SavedDisplay(displayId: 2, originX: -1920, originY: -98, ptsW: 1920, ptsH: 1080)
+    let f = FakeFactory(), c = FakeConfig([builtIn, external]), s = FakeStore()
+    let d = makeDriver(factory: f, config: c, store: s) { _ in }
+    XCTAssertEqual(d.begin(fields: fit(["ptsW": 1194, "ptsH": 834, "scale": 2, "serial": 3, "journal": path]), locked: false), 9_000)
+    XCTAssertEqual(c.commits.first, [.origin(9_000, x: 0, y: 0), .mirror(1, of: 9_000), .mirror(2, of: 9_000)])
+    XCTAssertTrue(d.end(reason: "stop"))
+    XCTAssertEqual(c.commits.last, [.mirror(1, of: nil), .mirror(2, of: nil), .origin(1, x: 0, y: 0), .origin(2, x: -1920, y: -98)])
+  }
+
   func testLockedNeverStarts() {
     let f = FakeFactory(), c = FakeConfig([builtIn]), s = FakeStore()
     var lines: [String] = []

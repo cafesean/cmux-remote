@@ -1,5 +1,6 @@
 // RD-2 "Fit to this device" (HMX-216 p57 § 6.3): a virtual display sized to the viewing device, made
-// main while a viewer is connected, and the Mac's own layout restored on every end path.
+// main while a viewer is connected with the Mac's own displays mirroring it (RD2-g, FitDriver.placement), and the
+// Mac's own layout restored on every end path.
 //
 // This file is pure: no CoreGraphics, no WindowServer. The real display work sits behind two protocols
 // (VirtualDisplayFactory, DisplayConfigurator) so tests drive mocks and never change a real layout.

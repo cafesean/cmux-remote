@@ -80,15 +80,19 @@ public final class FitDriver {
   /// The same size + serial on a new gen keeps the display (a gen restart is not a layout change).
   /// Start-op fields -> begin. A `fit` key that does not parse (limits missing, bad journal, ...) logs
   /// `rd2 fit refused reason=bad_fit` and runs no fit (a running one ends).
-  public func begin(fields: [String: Any], locked: Bool, placement: FitPlacement = .virtualMain) -> UInt32? {
+  /// RD2-g (p57 § 6.3.2, D2 decided by the owner): the one placement is .mirrorPhysical, so the Mac's own screens show
+  /// the fitted desktop (the virtual display is main, the physical ones mirror it) and nothing moves to a hidden screen.
+  public static let placement: FitPlacement = .mirrorPhysical
+
+  public func begin(fields: [String: Any], locked: Bool) -> UInt32? {
     let req = FitRequest.from(fields)
     if req == nil, let f = fields["fit"], !(f is NSNull) {
       end(reason: "bad_fit"); log("rd2 fit refused reason=bad_fit"); return nil
     }
-    return begin(req, locked: locked, placement: placement)
+    return begin(req, locked: locked)
   }
 
-  public func begin(_ req: FitRequest?, locked: Bool, placement: FitPlacement = .virtualMain) -> UInt32? {
+  public func begin(_ req: FitRequest?, locked: Bool) -> UInt32? {
     guard let req else { end(reason: "no_fit"); return nil }
     guard let size = FitSize.compute(clientPtsW: req.ptsW, clientPtsH: req.ptsH, clientScale: req.scale,
                                      minShort: req.minShortEdgePt, maxLong: req.maxLongEdgePt, refreshHz: req.refreshHz) else {
@@ -100,7 +104,7 @@ public final class FitDriver {
     end(reason: "resize")
     if locked { log("rd2 fit refused reason=locked"); return nil }   // never start a fit on a locked Mac
     let s = make(storeFor(req.journalPath))
-    switch s.start(size: size, placement: placement, serial: req.serial, locked: locked) {
+    switch s.start(size: size, placement: Self.placement, serial: req.serial, locked: locked) {
     case .success(let id):
       session = s; active = (size, req.serial, req.journalPath)
       log("rd2 fit start id=\(id) \(size.ptsW)x\(size.ptsH) hidpi=\(size.hiDPI ? 1 : 0)")
