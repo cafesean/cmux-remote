@@ -10,7 +10,7 @@ const fsp = require('fs/promises');
 const os = require('os');
 const path = require('path');
 const { bootBridge } = require('./helpers/bridge-child');
-const { parseKey, KEY_ALLOW, LIMITS } = require('../lib/mac-screen');
+const { parseKey, KEY_ALLOW, LIMITS, settingsPathOf } = require('../lib/mac-screen');
 
 const SECRET = 'pw-SYNTHETIC-d97-5b1c';
 const JPEG = Buffer.concat([Buffer.from([0xff, 0xd8, 0xff, 0xe0]), Buffer.alloc(60, 9)]);
@@ -77,7 +77,8 @@ test('info: displays + permission preflight + settings paths', async () => {
   assert.equal(r.status, 200);
   assert.equal(r.json.displays[0].w, 1512);
   assert.equal(r.json.canControl, true);
-  assert.match(r.json.settingsPath.accessibility, /Privacy & Security > Accessibility/);
+  // the child runs on this Mac: its macOS picks the path (p58 U13: macOS 27 = System & App Protection Override)
+  assert.equal(r.json.settingsPath.accessibility, settingsPathOf(os.release()).accessibility);
 });
 
 test('shot: JPEG frame, -x -C (cursor) -t jpg -D 1, 0600 file in 0700 dir, temp removed; 2nd inside the floor -> 429', async () => {

@@ -626,7 +626,9 @@ answers `403 screen_disabled` there. A person can turn viewing or control off on
 part then answers `403 screen_disabled`. macOS charges the grants to the binary the
 LaunchAgent runs (the `node` binary, or the compiled hypermux binary), not to `osascript`:
 Screen Recording (System Settings > Privacy & Security > Screen & System Audio Recording) for view,
-Accessibility (System Settings > Privacy & Security > Accessibility) for control. Restart the server
+Accessibility (System Settings > Privacy & Security > Accessibility; on macOS 27 and later System Settings > Privacy & Security >
+System & App Protection Override > + > Recently Requested > HyprMux Bridge > Override System Protections) for control.
+`/cmux/screen/info` `settingsPath` gives the path for the Mac's own macOS. Restart the server
 after granting. This is full remote control of the Mac — anyone holding a paired device key can drive
 every app, including ones the private-surface gate hides inside cmux.
 
