@@ -513,3 +513,18 @@ test('trace — a refused Enter logs enter=err and does not read the prompt', { 
   assert.equal(r.status, 502);
   assert.deepEqual(TRACE_RE.exec(r.trace[0]).slice(1), [String(TEXT.length), 'ok', 'err', '1', 'unknown', 'no']);
 });
+
+// HMX-216 pwfix (owner 12-29: a password typed into a terminal pane did not arrive): `cmux send` turns a
+// backslash followed by n, r or t into Enter/Tab (cmux send --help), so 'ab\\tcd' arrived as 5 chars. Text
+// is delivered verbatim; Enter stays its own send-key.
+const cmuxDecode = (s) => s.replace(/\\([nrt])/g, (_, c) => ({ n: '\n', r: '\r', t: '\t' })[c]);
+for (const TEXT_PW of ['ab\\tcd', 'p\\nq\\r$x\\\\', '\\\\n\\']) {
+  test('HMX-216 pwfix: text with a backslash before n/r/t reaches the pane verbatim: ' + JSON.stringify(TEXT_PW), async () => {
+    plan(OK_PLAN);
+    const r = await post({ surface: SURFACE, text: TEXT_PW, submit: true });
+    assert.equal(r.status, 200);
+    const writes = log().filter((e) => e.phase === 'start' && e.op === 'send-text');
+    assert.equal(writes.map((e) => cmuxDecode(e.args[e.args.length - 1])).join(''), TEXT_PW, 'what cmux types is the text, byte for byte');
+    assert.equal(started()[started().length - 1], 'send-key', 'Enter is a separate key after the text');
+  });
+}

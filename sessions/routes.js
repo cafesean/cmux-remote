@@ -167,6 +167,7 @@ function createSessionRoutes(deps) {
     base.procSnapshot = sharedSnapshot;
     base.agentFor = (s) => procs.agentFor(s, { home, procSnapshot: sharedSnapshot, surfaceLines, codexOpenFiles: deps.codexOpenFiles, psEnv: deps.psEnv });
     base.nonAgentFront = (s) => procs.nonAgentFront(s, { procSnapshot: sharedSnapshot, psEnv: deps.psEnv });   // HMX-216
+    base.eventLive = (ev) => procs.hookEventLive(ev, { home, procSnapshot: sharedSnapshot });   // HMX-216 pwfix
     return base;
   };
 

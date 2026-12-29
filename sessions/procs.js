@@ -627,6 +627,60 @@ async function nonAgentFront(surface, deps) {
   return frontIn(snap, String(id).toUpperCase(), d);
 }
 
+// ---- does the claude that wrote a hook event still run (HMX-216 pwfix) -----------------------------
+//
+// nonAgentFront needs the pane's own env, and macOS hides the env of login -> -zsh panes from ps -E, so on a
+// real Mac it never answers and an old hook event kept a shell at a Password: prompt a 'claude' pane. Without
+// reading any env: an event that names its claude (claudePid, radar/hook-receiver.js) counts while that pid
+// runs a claude/codex; an older event without it counts while a live claude's ~/.claude/sessions/<pid>.json
+// (or a cswap account's) holds its session. true / false, or null when the snapshot or the pid files cannot be
+// read (the event rule stays as it was). One pid-file scan per shared snapshot.
+const liveSessionCache = new WeakMap();
+const isAgentProc = (p) => { const k = p && kindOfCommand(p.args); return k === 'claude' || k === 'codex'; };
+function liveSessionIds(snap, d) {
+  let p = liveSessionCache.get(snap);
+  if (!p) {
+    p = scanLiveSessionIds(snap, d).catch(() => null);
+    liveSessionCache.set(snap, p);
+  }
+  return p;
+}
+async function scanLiveSessionIds(snap, d) {
+  const home = d.home || os.homedir();
+  const rd = d.readdir || ((p) => fsp.readdir(p));
+  const dirs = [path.join(home, '.claude', 'sessions')];
+  try {
+    const base = path.join(home, ...SWAP.dir);
+    for (const n of (await rd(base)).slice(0, SWAP.maxAccounts)) dirs.push(path.join(base, n, 'sessions'));
+  } catch (_) { /* no swap dirs */ }
+  const ids = new Set();
+  let readable = false;
+  for (const dir of dirs) {
+    let names;
+    try { names = await rd(dir); readable = true; } catch (_) { continue; }
+    for (const n of names) {
+      const m = /^(\d+)\.json$/.exec(n);
+      if (!m || !isAgentProc(snap.table.byPid.get(Number(m[1])))) continue;
+      let j;
+      try { j = JSON.parse(await (d.readFile || defaultReadFile)(path.join(dir, n))); } catch (_) { continue; }
+      if (j && Number(j.pid) === Number(m[1]) && typeof j.sessionId === 'string') ids.add(j.sessionId);
+    }
+  }
+  return readable ? ids : null;
+}
+async function hookEventLive(ev, deps) {
+  const d = deps || {};
+  if (!ev) return null;
+  const snap = await (d.procSnapshot ? d.procSnapshot() : snapshot(d));
+  const table = snap && snap.table;
+  if (!table || !table.byPid || !table.byPid.size) return null;
+  const pid = Number(ev.claudePid);
+  if (Number.isInteger(pid) && pid > 1) return isAgentProc(table.byPid.get(pid));
+  if (typeof ev.sessionId !== 'string') return null;
+  const ids = await liveSessionIds(snap, d);
+  return ids ? ids.has(ev.sessionId) : null;
+}
+
 // ---- agents started straight in a cmux pane (D238) -----------------------------------------------
 //
 // p41 D262: no claude/codex under rootPid -> the shallowest other agent CLI (pi, gemini, hermes…), same walk.
@@ -1010,4 +1064,4 @@ async function tmuxGrid(target, deps) {
   return { seq, grid: redactGrid(grid) };
 }
 
-module.exports = { nonAgentFront, resetSurfaceIdCache, attachedSession, envOwner, surfaceOwner, screenOwner, matchScreen, gridLines, resetScreenCache, clientOwners, directAgents, underCmuxApp, tmuxNameFor, agentFor, orphanTmuxTabs, unlinkedPanes, relinkPanes, tmuxTargetFor, tmuxKeyTargetFor, tmuxSend, tmuxScreenText, tmuxGrid, snapshot, findAgent, findHarness, parsePs, claudeTranscriptOf, codexTranscriptOf, defaultSockets, ownerOf, LIMITS };
+module.exports = { nonAgentFront, hookEventLive, resetSurfaceIdCache, attachedSession, envOwner, surfaceOwner, screenOwner, matchScreen, gridLines, resetScreenCache, clientOwners, directAgents, underCmuxApp, tmuxNameFor, agentFor, orphanTmuxTabs, unlinkedPanes, relinkPanes, tmuxTargetFor, tmuxKeyTargetFor, tmuxSend, tmuxScreenText, tmuxGrid, snapshot, findAgent, findHarness, parsePs, claudeTranscriptOf, codexTranscriptOf, defaultSockets, ownerOf, LIMITS };

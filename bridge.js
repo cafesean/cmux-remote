@@ -1452,6 +1452,7 @@ function runSendCommand(args, cb, dispatched, tries) {
 const runSendCommandP = (args) => new Promise((resolve) => runSendCommand(args, resolve, false, 0));
 
 const sendTrace = require('./lib/send-trace');
+const { verbatimChunks } = require('./lib/cmux-text');
 const sendTraceCfg = require('./config/limits');
 const SUBMIT_SETTLE_MS = Number(process.env.CMUX_SUBMIT_SETTLE_MS ?? 150);
 // HMX-216: cmux 0.65 refuses a plain `send` into a prompt it thinks holds a draft; see typeText below.
@@ -1483,9 +1484,15 @@ function sendIo(surface, tmuxTarget) {
       // not exist, so every plain-pane send came back 502. The person typing here IS the one sending, and the
       // self-check below still reads the screen, so on THAT refusal (and only then) the Bridge sends again with
       // --force. A plain send first: a cmux that has no --force (0.64.x) would type the flag as text.
-      let e = await runSendCommandP(['send', '--surface', surface, '--', text]);   // argv (no shell) → no injection
-      if (e && SEND_DRAFT_REFUSAL_RE.test(String(e.detail || ''))) e = await runSendCommandP(['send', '--surface', surface, ...SEND_FORCE, '--', text]);
-      return e ? { error: e.dispatched ? 'text_command_unconfirmed' : 'send_failed', detail: e.detail } : { ok: true };
+      // HMX-216 pwfix: one send per verbatim piece (lib/cmux-text.js), so a backslash before n/r/t is typed as
+      // written, never as Enter/Tab. A piece that fails after an earlier one landed is unconfirmed, never send_failed.
+      const pieces = verbatimChunks(text);
+      for (let i = 0; i < pieces.length; i++) {
+        let e = await runSendCommandP(['send', '--surface', surface, '--', pieces[i]]);   // argv (no shell) → no injection
+        if (e && SEND_DRAFT_REFUSAL_RE.test(String(e.detail || ''))) e = await runSendCommandP(['send', '--surface', surface, ...SEND_FORCE, '--', pieces[i]]);
+        if (e) return { error: e.dispatched || i > 0 ? 'text_command_unconfirmed' : 'send_failed', detail: e.detail };
+      }
+      return { ok: true };
     },
     pressEnter: async () => {
       const e = await runSendCommandP(['send-key', '--surface', surface, '--', 'enter']);

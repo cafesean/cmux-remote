@@ -82,6 +82,24 @@ function tmuxPaneOf(e) {
   return /^%\d+$/.test(pane) && socket ? { tmuxPane: pane, tmuxSocket: socket } : {};
 }
 
+// HMX-216 pwfix: the claude that fired this hook, so the bridge can tell a live session's event from history
+// (sessions/procs.js hookEventLive). Nothing is spawned, as this runs inside every session: our parent counts only when it
+// is a claude Claude Code itself names, i.e. it holds a ~/.claude/sessions/<pid>.json (or the one of its
+// CLAUDE_CONFIG_DIR, a cswap account). A shell between us and claude, or no pid file: null, nothing recorded,
+// and the bridge falls back on the pid files for the event's session.
+function claudePidOf(ppid, opts) {
+  const o = opts || {};
+  const pid = Number(ppid);
+  if (!Number.isInteger(pid) || pid <= 1) return null;
+  const env = o.env || process.env;
+  const home = o.home || require('os').homedir();
+  const dirs = [env.CLAUDE_CONFIG_DIR, path.join(home, '.claude')].filter((d) => typeof d === 'string' && d.trim());
+  for (const d of dirs) {
+    try { if (fs.statSync(path.join(d.trim(), 'sessions', `${pid}.json`)).isFile()) return pid; } catch (_) { /* not this dir */ }
+  }
+  return null;
+}
+
 function handle(text) {
   let payload;
   try { payload = JSON.parse(text || '{}'); } catch (e) { return debug(`bad stdin json: ${e.message}`); }
@@ -93,6 +111,9 @@ function handle(text) {
   }
   const tp = ident.surfaceId ? {} : tmuxPaneOf(process.env);   // D280
   if (tp.tmuxPane && !payload.surfaceId && !payload.surface_id && !payload.tmuxPane) { payload.tmuxPane = tp.tmuxPane; payload.tmuxSocket = tp.tmuxSocket; }
+  if (payload.claudePid == null) {
+    try { const cp = claudePidOf(process.ppid); if (cp) payload.claudePid = cp; } catch (e) { debug(`claude pid: ${e && e.message}`); }
+  }
   const now = Date.now();
   const radarDir = defaultRadarDir();
   try {
@@ -125,4 +146,4 @@ if (require.main === module) {
   main();
 }
 
-module.exports = { handle, maybePrune, cmuxIdentity, tmuxPaneOf, STDIN_CAP };
+module.exports = { handle, maybePrune, cmuxIdentity, tmuxPaneOf, claudePidOf, STDIN_CAP };

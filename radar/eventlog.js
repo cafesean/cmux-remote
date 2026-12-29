@@ -77,6 +77,10 @@ function normalizeEvent(raw, fallbackTs) {
   const tmuxPane = str(raw.tmuxPane);
   const tmuxSocket = str(raw.tmuxSocket);
   if (!surfaceId && /^%\d+$/.test(tmuxPane || '') && tmuxSocket && tmuxSocket.length <= 512) { out.tmuxPane = tmuxPane; out.tmuxSocket = tmuxSocket; }
+  // HMX-216 pwfix: the pid of the claude (or codex) that fired the hook (hook-receiver.js claudePidOf). The bridge
+  // counts the event only while that process still runs (sessions/procs.js hookEventLive).
+  const claudePid = Number(raw.claudePid);
+  if (Number.isInteger(claudePid) && claudePid > 1) out.claudePid = claudePid;
   return out;
 }
 

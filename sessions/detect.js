@@ -200,10 +200,18 @@ async function latestSurfaceEvent(surface, deps, accept) {
 
 // Claude Code is "live" on a surface when its newest hook event is recent and not a SessionEnd; a
 // SessionEnd newest means it exited (EXITED); no recent event at all is unknown (null).
+// HMX-216 pwfix: deps.eventLive (sessions/procs.js hookEventLive) false = the claude that wrote the newest event
+// no longer runs: it exited as surely as with a SessionEnd. null (cannot tell) keeps the event's word.
 async function eventsForeground(surface, deps) {
   const last = await latestSurfaceEvent(surface, deps);
   if (!last) return null;
-  return last.event === 'SessionEnd' ? EXITED : 'claude';
+  if (last.event === 'SessionEnd') return EXITED;
+  if (deps && deps.eventLive) {
+    let live = null;
+    try { live = await deps.eventLive(last); } catch (_) { live = null; }
+    if (live === false) return EXITED;
+  }
+  return 'claude';
 }
 
 async function tmuxForeground(surface, deps) {
