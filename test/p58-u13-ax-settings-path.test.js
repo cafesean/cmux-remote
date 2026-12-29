@@ -61,3 +61,36 @@ test('health rows name the same path: Remote Desktop permissions and Unlock from
   const both = await permissionsCheck({ darwinRelease: DARWIN[27], permissions: async () => ({ view: true, locked: false, accessibility: false, screenRecording: false }) });
   assert.ok(both.reason.endsWith('turn them on in ' + SR + ' and ' + AX_27), both.reason);
 });
+
+// The "turn on HyprMux Bridge" Show Steps line (health STEPS.permissions, Bridge window SetupProblems.swift): on macOS 27
+// the Bridge row does not add itself, so the Accessibility step names + > Recently Requested > Override System Protections.
+const OLD_TURN_ON = 'In System Settings > Privacy & Security, turn on HyprMux Bridge.';
+const TURN_ON_27 = [
+  'Screen Recording: in System Settings > Privacy & Security > Screen & System Audio Recording, turn on HyprMux Bridge.',
+  'Accessibility: in System Settings > Privacy & Security > System & App Protection Override, click +, choose Recently Requested > HyprMux Bridge, click Override System Protections and confirm with your Mac password.',
+];
+test('turn-on step follows the macOS major: 27 Override System Protections, 26 and 15 the old toggle', async () => {
+  const { turnOnStepsFor, turnOnStepsOf } = require('../lib/mac-screen');
+  const { permissionStepsFor } = require('../lib/health');
+  assert.deepEqual(turnOnStepsFor(27), TURN_ON_27);
+  assert.deepEqual(turnOnStepsOf(DARWIN[27]), TURN_ON_27);
+  for (const m of [26, 15, null]) assert.deepEqual(turnOnStepsFor(m), [OLD_TURN_ON]);
+  assert.deepEqual(turnOnStepsOf(DARWIN[26]), [OLD_TURN_ON]);
+  const steps27 = permissionStepsFor(27);
+  assert.ok(!steps27.includes(OLD_TURN_ON));
+  for (const s of TURN_ON_27) assert.ok(steps27.includes(s), s);
+  assert.ok(permissionStepsFor(26).includes(OLD_TURN_ON));
+  for (const [m, want] of [[27, steps27], [26, permissionStepsFor(26)]]) {
+    const c = await permissionsCheck({ darwinRelease: DARWIN[m], permissions: async () => ({ view: true, locked: false, accessibility: false }) });
+    assert.deepEqual(c.steps, want, String(m));
+  }
+});
+
+test('Bridge window copy (SetupProblems.swift) holds the macOS 27 permission steps word for word, picked from major 27', () => {
+  const { permissionStepsFor } = require('../lib/health');
+  const sw = fs.readFileSync(path.join(__dirname, '..', 'native', 'hyprmux-bridge', 'Sources', 'BridgeCore', 'SetupProblems.swift'), 'utf8');
+  const blk = sw.slice(sw.indexOf('stepsFallback'), sw.indexOf('public static func steps('));
+  for (const s of permissionStepsFor(27)) assert.ok(blk.includes(JSON.stringify(s)), s);
+  assert.match(blk, /axOverrideFromMacOS = 27\b/);
+  assert.match(blk, /operatingSystemVersion\.majorVersion/);
+});

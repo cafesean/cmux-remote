@@ -72,6 +72,7 @@ public enum SetupProblems {
 
   /// NY-HLTH (2026-12-23: Show Steps repeated the line): the steps the Bridge sent, else the same text for the
   /// known ids (lib/health.js STEPS, app components/MachineHealthLines.tsx STEPS_FALLBACK), never the reason line.
+  /// "permissions" here is the macOS 26-and-older copy; fallbackSteps picks the macOS 27 copy (p58 U13).
   public static let stepsFallback: [String: [String]] = [
     "tunnel": [
       "Check that this Mac is connected to the internet.",
@@ -102,10 +103,27 @@ public enum SetupProblems {
     ],
   ]
 
+  /// p58 U13: from macOS 27 the Bridge row does not add itself to System & App Protection Override, so the turn-on
+  /// step walks the "+" flow (lib/mac-screen.js TURN_ON_STEPS_AX_OVERRIDE via lib/health.js permissionStepsFor(27), same words).
+  public static let axOverrideFromMacOS = 27
+  public static let permissionsStepsAxOverride: [String] = [
+    "Open the HyprMux Bridge menu and choose Allow Screen Recording… or Allow Accessibility….",
+    "Screen Recording: in System Settings > Privacy & Security > Screen & System Audio Recording, turn on HyprMux Bridge.",
+    "Accessibility: in System Settings > Privacy & Security > System & App Protection Override, click +, choose Recently Requested > HyprMux Bridge, click Override System Protections and confirm with your Mac password.",
+    "If macOS asks, quit and reopen HyprMux Bridge.",
+  ]
+
+  /// The built-in steps for an id on this Mac's macOS (major from ProcessInfo operatingSystemVersion.majorVersion).
+  public static func fallbackSteps(_ id: String,
+                                   macOSMajor: Int = ProcessInfo.processInfo.operatingSystemVersion.majorVersion) -> [String]? {
+    if id == "permissions" && macOSMajor >= axOverrideFromMacOS { return permissionsStepsAxOverride }
+    return stepsFallback[id]
+  }
+
   /// The steps for a line, in order; empty when there are none (the line then shows no Show Steps button).
   public static func steps(_ c: HealthCheck) -> [String] {
     if let s = c.steps?.filter({ !$0.isEmpty }), !s.isEmpty { return s }
-    if let s = stepsFallback[c.id] { return s }
+    if let s = fallbackSteps(c.id) { return s }
     return c.reason != lineText(c) && !c.reason.isEmpty ? [c.reason] : []
   }
 

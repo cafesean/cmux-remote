@@ -121,7 +121,7 @@ test('Show Steps: every steps check carries numbered-ready actions, never its ow
   const p = pushCheck({ pushLast: () => ({ ok: 0, failed: 1, credential: 1 }) });
   assert.equal(p.fix, 'steps');
   assert.deepEqual(p.steps, STEPS.push);
-  const perm = await permissionsCheck({ permissions: async () => ({ view: true, locked: false, screenRecording: false }) });
+  const perm = await permissionsCheck({ darwinRelease: '25.5.0', permissions: async () => ({ view: true, locked: false, screenRecording: false }) });   // macOS 26 (27: p58 U13 test)
   assert.equal(perm.fix, 'steps');
   assert.deepEqual(perm.steps, STEPS.permissions);
   // 'auto' and ok checks carry no steps (no Show Steps button there)
