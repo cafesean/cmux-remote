@@ -1,0 +1,3 @@
+2026-12-29T11:47:20.560Z rd2 fit start id=66 1194x834 hidpi=1
+2026-12-29T11:47:21.037Z screen-stream: display 66 is the fitted display of helper 5, attaching there
+2026-12-29T11:47:23.344Z rd2 restore ok reason=stop
