@@ -43,14 +43,21 @@ func r2(_ x: Double?) -> Any { x.map { ($0 * 100).rounded() / 100 } ?? NSNull() 
 
 // MARK: displays
 
+/// HMX-216 RD2-g reopen: read from CoreGraphics on every call, never NSScreen.screens (AppKit's cached list, refreshed
+/// only by an app event loop this helper does not run; see DisplayMap.screens(fromCG:)).
 func screenDescs() -> [ScreenDesc] {
-  NSScreen.screens.compactMap { s in
-    guard let n = s.deviceDescription[NSDeviceDescriptionKey("NSScreenNumber")] as? NSNumber else { return nil }
-    let f = s.frame
-    return ScreenDesc(displayId: n.uint32Value,
-                      appKitFrame: PointRect(x: f.origin.x, y: f.origin.y, w: f.width, h: f.height),
-                      scale: Double(s.backingScaleFactor))
-  }
+  var n: UInt32 = 0
+  guard CGGetActiveDisplayList(0, nil, &n) == .success, n > 0 else { return [] }
+  var ids = [CGDirectDisplayID](repeating: 0, count: Int(n))
+  guard CGGetActiveDisplayList(n, &ids, &n) == .success else { return [] }
+  let main = CGMainDisplayID()
+  return DisplayMap.screens(fromCG: ids.prefix(Int(n)).map { id in
+    let b = CGDisplayBounds(id)
+    let m = CGDisplayMirrorsDisplay(id)
+    return CGDisplayRow(displayId: id, bounds: PointRect(x: Double(b.origin.x), y: Double(b.origin.y), w: Double(b.width), h: Double(b.height)),
+                        pixelWidth: CGDisplayCopyDisplayMode(id)?.pixelWidth ?? 0,
+                        mirrorsDisplay: m == kCGNullDirectDisplay ? 0 : m, isMain: id == main)
+  })
 }
 
 // MARK: capture
@@ -814,7 +821,7 @@ final class Streamer: NSObject, SCStreamOutput, SCStreamDelegate {
     lastFit = c.fields["fit"]
     let fitId = synthetic ? nil : fit.begin(fields: c.fields, locked: sessionLocked())
     let descs = screenDescs()
-    guard let g = DisplayMap.captureTarget(fitId: fitId, displayId: c.uint("displayId"), screens: descs) else {
+    guard let g = DisplayMap.captureTarget(fitId: fitId, fitSize: fitId != nil ? fit.active?.size : nil, displayId: c.uint("displayId"), screens: descs) else {
       meta(["kind": "display_gone", "gen": gen]); return
     }
     geometry = g
