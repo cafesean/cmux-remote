@@ -1,0 +1,39 @@
+2026-12-29T13:16:40.962Z screen-stream: lock locked=false owner=- viewers=1 reason=viewer
+2026-12-29T13:16:45.465Z screen-stream: helper gen -> 6 (new viewer gen)
+2026-12-29T13:16:45.665Z screen-stream: lock locked=false owner=- viewers=1 reason=viewer
+2026-12-29T13:16:55.473Z screen-stream: helper gen -> 7 (new viewer gen)
+2026-12-29T13:16:55.477Z screen-stream: lock locked=false owner=- viewers=1 reason=viewer
+2026-12-29T13:17:02.619Z screen-stream: lock locked=false owner=- viewers=1 reason=viewer
+2026-12-29T13:17:02.766Z rd2 fit refused reason=createRefused
+2026-12-29T13:17:12.217Z rd2-capture stopped gen=1 source=status
+2026-12-29T13:17:12.220Z screen-stream: helper gen -> 2 (new viewer gen)
+2026-12-29T13:17:12.224Z screen-stream: lock locked=false owner=- viewers=1 reason=viewer
+2026-12-29T13:17:13.574Z rd2 restore ok reason=stop
+2026-12-29T13:17:15.049Z rd2 fit start id=76 1194x834 hidpi=1
+2026-12-29T13:17:15.574Z screen-stream: helper gen -> 3 (new viewer gen)
+2026-12-29T13:17:16.227Z screen-stream: helper gen -> 4 (new viewer gen)
+2026-12-29T13:17:16.617Z screen-stream: lock locked=false owner=- viewers=1 reason=viewer
+2026-12-29T13:17:16.617Z screen-stream: lock locked=false owner=- viewers=1 reason=viewer
+2026-12-29T13:17:18.100Z screen-stream: helper gen -> 5 (new viewer gen)
+2026-12-29T13:17:18.189Z screen-stream: lock locked=false owner=- viewers=1 reason=viewer
+2026-12-29T13:17:23.100Z screen-stream: helper gen -> 6 (new viewer gen)
+2026-12-29T13:17:23.102Z screen-stream: lock locked=false owner=- viewers=1 reason=viewer
+2026-12-29T13:17:33.948Z screen-stream: helper gen -> 7 (new viewer gen)
+2026-12-29T13:17:34.092Z screen-stream: lock locked=false owner=- viewers=1 reason=viewer
+2026-12-29T13:17:40.873Z screen-input: refused reason=control_busy gen=- epoch=- held=- control=open viewers=1 controlGen=7 controlEpoch=0
+2026-12-29T13:17:43.949Z screen-stream: helper gen -> 8 (new viewer gen)
+2026-12-29T13:17:44.014Z screen-stream: lock locked=false owner=- viewers=1 reason=viewer
+2026-12-29T13:17:53.955Z screen-stream: helper gen -> 9 (new viewer gen)
+2026-12-29T13:17:53.969Z screen-stream: lock locked=false owner=- viewers=1 reason=viewer
+2026-12-29T13:18:03.959Z screen-stream: helper gen -> 10 (new viewer gen)
+2026-12-29T13:18:04.513Z screen-stream: lock locked=false owner=- viewers=1 reason=viewer
+2026-12-29T13:18:13.970Z screen-stream: helper gen -> 11 (new viewer gen)
+2026-12-29T13:18:14.195Z screen-stream: lock locked=false owner=- viewers=1 reason=viewer
+2026-12-29T13:18:23.975Z screen-stream: helper gen -> 12 (new viewer gen)
+2026-12-29T13:18:24.010Z screen-stream: lock locked=false owner=- viewers=1 reason=viewer
+2026-12-29T13:18:33.975Z screen-stream: helper gen -> 13 (new viewer gen)
+2026-12-29T13:18:34.019Z screen-stream: lock locked=false owner=- viewers=1 reason=viewer
+2026-12-29T13:18:43.982Z screen-stream: helper gen -> 14 (new viewer gen)
+2026-12-29T13:18:44.352Z screen-stream: lock locked=false owner=- viewers=1 reason=viewer
+2026-12-29T13:18:53.987Z screen-stream: helper gen -> 15 (new viewer gen)
+2026-12-29T13:18:54.003Z screen-stream: lock locked=false owner=- viewers=1 reason=viewer
