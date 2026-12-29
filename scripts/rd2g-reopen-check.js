@@ -4,16 +4,20 @@
 // to the helper that owns the fit). Opens viewer 1 with fit on display 1, opens viewer 2 on display 1 while the fit runs,
 // then reads what the Bridge wrote to bridge.log during the run.
 //
-//   PASS (exit 0)          the attach-to-fit-owner line, a fit that started, no 'rd2 fit refused', one helper at most
+//   PASS (exit 0)          the attach-to-fit-owner line, a fit that started, no 'rd2 fit refused', one helper at most,
+//                          video to both viewers (when the viewers ran)
 //   FAIL (exit 1)          any of those missing; the lines are printed
 //   INCONCLUSIVE (exit 2)  the fix was not exercised (viewer 2 refused by the server, no fit started, viewer 1 never
 //                          welcomed); says why
 //
 // Modes
 //   live     node scripts/rd2g-reopen-check.js                 env below; run on the Mac whose Bridge is under test
-//   stub     node scripts/rd2g-reopen-check.js --stub [--two-devices] [--base <lib/x.js>]
+//   stub     node scripts/rd2g-reopen-check.js --stub [--two-devices] [--base <lib/x.js>] [--screens live|once]
 //            in-process: the real lib/screen-ws.js + lib/ws.js + lib/screen-stream.js (or --base, an older copy that
-//            lives in lib/), a fake helper and a fake Mac whose display 1 is the virtual display while a fit runs
+//            lives in lib/), a fake helper and a fake Mac whose display 1 is the virtual display while a fit runs.
+//            --screens: the helper's display list. live (default) = the helper as fixed (read from CoreGraphics on
+//            every start); once = the 0.6.71 helper (NSScreen list as at process start: it never sees the virtual
+//            display it made, answers display_gone, never 'started'). Bridge 0.6.71 = --base <760bf0e copy> --screens once
 //   judge    node scripts/rd2g-reopen-check.js --judge <bridge.log excerpt>   (fixtures: test/fixtures/rd2g-reopen/fixed.txt, old.txt)
 //
 // Live env (credentials are never printed or logged):
@@ -72,6 +76,9 @@ function judge(lines, run = {}) {
   if (!attach.length) why.push('no attach-to-fit-owner line');
   if (fitIds.length > 1) why.push('fits on ' + fitIds.length + ' displays (' + fitIds.join(',') + ')');
   if (run.helperMax != null && run.helperMax > 1) why.push(run.helperMax + ' helpers at once');
+  // the 0.6.71 run: viewer 1 (the fit owner's viewer) saw frames=0 for 30 s, its helper answered display_gone each gen
+  if (run.v1 && run.v1.welcome && !run.v1.frames) why.push('viewer 1 got no video (the fit owner never captured its display)');
+  if (run.v2 && run.v2.welcome && !run.v2.frames) why.push('viewer 2 got no video');
   if (attach.length && fitIds.length === 1) {
     const ids = [...new Set(attach.map((l) => l.match(RE.attach)[1]))];
     if (ids.some((id) => id !== fitIds[0])) why.push('attach names display ' + ids.join(',') + ', fit runs on ' + fitIds[0]);
@@ -187,22 +194,36 @@ function liveOpts(env) {
 }
 
 // ---- stub: real screen-ws + ws + screen-stream, fake helper, fake Mac ----
-async function stubRun({ basePath = null, twoDevices = false, holdMs = STUB.holdMs, v2AtMs = STUB.v2AtMs, logFile = null } = {}) {
+async function stubRun({ basePath = null, twoDevices = false, screens = 'live', holdMs = STUB.holdMs, v2AtMs = STUB.v2AtMs, logFile = null } = {}) {
+  if (screens !== 'live' && screens !== 'once') throw new Error('bad --screens ' + screens + ' (live | once)');
   const lib = path.join(__dirname, '..', 'lib');
   const S = require(basePath ? path.resolve(basePath) : path.join(lib, 'screen-stream.js'));
   const { createScreenWs } = require(path.join(lib, 'screen-ws.js'));
   const wsLib = require(path.join(lib, 'ws.js'));
   const file = logFile || path.join(fs.mkdtempSync(path.join(os.tmpdir(), 'rd2g-')), 'bridge.log');
   const stamp = (l) => fs.appendFileSync(file, new Date().toISOString() + ' ' + l + '\n');
-  const world = { virtual: null, live: 0, max: 0 };   // the Mac: the virtual display exists while one helper's fit runs
+  const world = { virtual: null, live: 0, max: 0, nextVirt: STUB.virtId, watchers: new Set() };   // the Mac: the virtual display exists while one helper's fit runs
   const PHYS = { displayId: STUB.physId, w: 2880, h: 1800, displayW: 2880, displayH: 1800, ptsW: 1440, ptsH: 900, originX: 0, originY: 0, scale: 2, fps: 30, axTrusted: true, control: false, focusSecure: false };
+  // The helper's display list: 'live' = the helper as fixed (CoreGraphics, read on every start); 'once' = the 0.6.71 helper
+  // (NSScreen.screens, AppKit's list as it was when the process first read it: the virtual display the helper makes
+  // later never shows in it, so its fit start answers display_gone and never 'started'; owner's Mac mini 2026-12-29).
   function fakeHelper() {
     const p = new EventEmitter();
     p.stdin = new PassThrough(); p.stdout = new PassThrough(); p.stderr = new PassThrough(); p.pid = 40000 + world.max;
     world.live++; world.max = Math.max(world.max, world.live);
-    let seq = 0, gone = false;
+    const seen = new Set([STUB.physId].concat(world.virtual ? [world.virtual.id] : []));   // read at process start
+    let seq = 0, gone = false, capturing = null;   // capturing: { gen, id } while a capture runs
+    let pending = [];                              // grants of a gen whose capture has not started (the helper's ledger keeps them)
+    const frameFor = (gen, grantId) => p.stdout.write(S.frame(S.encodePacket({ type: T_VIDEO, flags: 1, gen, seq: ++seq, grantId }, Buffer.alloc(16))));
     const meta = (m) => p.stdout.write(S.frame(S.encodePacket({ type: T_META, gen: m.gen }, Buffer.from(JSON.stringify(m)))));
-    const exit = () => { if (gone) return; gone = true; world.live--; if (world.virtual && world.virtual.owner === p) { world.virtual = null; p.stderr.write('rd2 restore ok reason=stop\n'); } setImmediate(() => p.emit('exit', 0)); };
+    const onVirtualGone = (id) => { if (!gone && capturing && capturing.id === id) { meta({ kind: 'error', code: 'capture_stopped', gen: capturing.gen, source: 'status' }); capturing = null; } };
+    world.watchers.add(onVirtualGone);
+    const endFit = (reason) => {
+      if (!world.virtual || world.virtual.owner !== p) return;
+      const id = world.virtual.id; world.virtual = null; p.stderr.write('rd2 restore ok reason=' + reason + '\n');
+      for (const w of world.watchers) w(id);
+    };
+    const exit = () => { if (gone) return; gone = true; world.live--; world.watchers.delete(onVirtualGone); endFit('stop'); setImmediate(() => p.emit('exit', 0)); };
     p.kill = exit;
     let buf = '';
     p.stdin.on('data', (d) => {
@@ -211,22 +232,32 @@ async function stubRun({ basePath = null, twoDevices = false, holdMs = STUB.hold
         const line = buf.slice(0, i); buf = buf.slice(i + 1);
         let op; try { op = JSON.parse(line); } catch (_) { continue; }
         if (op.op === 'start') setTimeout(() => started(op), STUB.helperStartMs);
-        else if (op.op === 'grant' && !gone) {
-          p.stdout.write(S.frame(S.encodePacket({ type: T_VIDEO, flags: 1, gen: op.gen, seq: ++seq, grantId: op.grantId }, Buffer.alloc(16))));
+        else if (op.op === 'grant' && !gone) {             // no capture, no frame: the grant waits in the ledger
+          if (capturing && capturing.gen === op.gen) frameFor(op.gen, op.grantId); else pending.push(op);
         } else if (op.op === 'stop') exit();
       }
     });
+    const exists = (id) => id === STUB.physId || !!(world.virtual && world.virtual.id === id);
     function started(op) {
       if (gone) return;
-      {
-          let shown = op.displayId;
-          if (op.fit) {
-            if (world.virtual && world.virtual.owner !== p) p.stderr.write('rd2 fit refused reason=createRefused\n');   // macOS: one virtual display
-            else { world.virtual = { owner: p, id: STUB.virtId }; shown = STUB.virtId; p.stderr.write('rd2 fit start id=' + STUB.virtId + ' ' + op.fit.ptsW + 'x' + op.fit.ptsH + ' hidpi=1\n'); }
-          } else if (world.virtual && world.virtual.owner === p) { world.virtual = null; p.stderr.write('rd2 restore ok reason=fit_off\n'); }
-          const f = op.fit && world.virtual && world.virtual.owner === p ? op.fit : null;
-          meta({ kind: 'started', gen: op.gen, displayId: shown, nativeW: f ? f.ptsW * f.scale : 2880, nativeH: f ? f.ptsH * f.scale : 1800, ptsW: f ? f.ptsW : 1440, ptsH: f ? f.ptsH : 900, scale: 2 });
-      }
+      capturing = null;
+      let target = op.displayId;
+      if (op.fit) {
+        if (world.virtual && world.virtual.owner === p) target = world.virtual.id;              // same fit on a new gen: kept, no line
+        else if (world.virtual) p.stderr.write('rd2 fit refused reason=createRefused\n');       // macOS: one virtual display
+        else {
+          world.virtual = { owner: p, id: world.nextVirt++, ptsW: op.fit.ptsW, ptsH: op.fit.ptsH, scale: op.fit.scale };
+          target = world.virtual.id;
+          p.stderr.write('rd2 fit start id=' + target + ' ' + op.fit.ptsW + 'x' + op.fit.ptsH + ' hidpi=1\n');
+        }
+      } else endFit('no_fit');
+      const listed = exists(target) && (screens === 'live' || seen.has(target));
+      if (!listed) { meta({ kind: 'display_gone', gen: op.gen }); return; }
+      capturing = { gen: op.gen, id: target };
+      const v = world.virtual && world.virtual.id === target ? world.virtual : null;
+      meta({ kind: 'started', gen: op.gen, displayId: target, nativeW: v ? v.ptsW * v.scale : 2880, nativeH: v ? v.ptsH * v.scale : 1800, ptsW: v ? v.ptsW : 1440, ptsH: v ? v.ptsH : 900, scale: 2 });
+      const due = pending.filter((g) => g.gen === op.gen); pending = [];
+      setImmediate(() => { for (const g of due) if (!gone && capturing && capturing.gen === g.gen) frameFor(g.gen, g.grantId); });
     }
     return p;
   }
@@ -274,7 +305,7 @@ async function main(argv) {
   if (argv.includes('-h') || argv.includes('--help')) { process.stdout.write(fs.readFileSync(__filename, 'utf8').split('\nconst fs')[0] + '\n'); return 0; }
   if (arg('--judge')) { const res = judge(fs.readFileSync(arg('--judge'), 'utf8').split('\n').filter(Boolean)); console.log(report(res)); return EXIT[res.verdict]; }
   if (argv.includes('--stub')) {
-    const { res, run, logFile } = await stubRun({ basePath: arg('--base'), twoDevices: argv.includes('--two-devices'), logFile: arg('--log') });
+    const { res, run, logFile } = await stubRun({ basePath: arg('--base'), twoDevices: argv.includes('--two-devices'), screens: arg('--screens') || 'live', logFile: arg('--log') });
     console.log(report(res, run)); console.log('  stub bridge.log: ' + logFile); return EXIT[res.verdict];
   }
   const o = liveOpts(process.env);
