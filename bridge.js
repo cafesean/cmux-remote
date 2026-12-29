@@ -2801,8 +2801,9 @@ function cmuxScreenVideo(req, res, u) {
   if (!Number.isInteger(displayId) || displayId < 1 || displayId > 0xffffffff) return send(res, 400, { error: 'bad_display' });
   if (!Number.isInteger(gen) || gen < 0 || gen > 0xffffffff || !Number.isInteger(epoch) || epoch < 0) return send(res, 400, { error: 'bad_gen' });
   const sink = { write: (b) => { if (!res.writableEnded && !res.destroyed) res.write(b); } };
-  // RD2-f: the server's fit want (fitW/fitH/fitScale/fitSerial) + this Bridge's gate, journal and limits. Every
-  // open states its start opts, so a viewer without fit never inherits an earlier viewer's fit.
+  // RD2-f: the server's fit want (fitW/fitH/fitScale/fitSerial) + this Bridge's gate, journal and limits. RD2-g: the
+  // fit is kept per attached viewer in lib/screen-stream.js: an open without fit never ends a running fit, and a fit
+  // ends once no attached viewer wants one.
   // RD2-h: a fit want that arrives before the gate is known waits for the probe (bounded) instead of dropping fit.
   const want = require('./lib/fit-watchdog').wantFromQuery(u.searchParams);
   const fitNow = fitWatchdog.finish(want);

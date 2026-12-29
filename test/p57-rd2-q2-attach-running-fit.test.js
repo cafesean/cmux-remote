@@ -77,10 +77,13 @@ test('screen-stream: fit off -> the Bridge started for an attaching viewer is by
 
 test('screen-stream: cache ends when a start without fit runs (new gen) or the helper exits', async () => {
   const r = rig();
-  assert.ok(r.ss.attach(5, 1, sink(), { start: { fit: FIT } }).ok);
+  const fa = r.ss.attach(5, 1, sink(), { start: { fit: FIT } }); assert.ok(fa.ok);
   await flush();
   r.helperSays(helperStarted(1, VIRT)); await flush();
-  // new gen without fit: helper restarts capture with no fit -> nothing cached even if its started still had sizes
+  // RD2-g: the fit viewer left, so no attached viewer wants a fit; the new gen starts with no fit -> nothing cached
+  // even if its started still had sizes
+  const keep = r.ss.attach(5, 1, sink(), { start: {} }); assert.ok(keep.ok);
+  fa.detach();
   assert.ok(r.ss.attach(5, 2, sink(), { start: {} }).ok);
   await flush();
   r.helperSays(helperStarted(2, { ...VIRT, displayId: 5, nativeW: 2880, nativeH: 1800, ptsW: 1440, ptsH: 900 })); await flush();

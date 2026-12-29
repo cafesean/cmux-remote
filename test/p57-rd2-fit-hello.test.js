@@ -127,11 +127,16 @@ test('screen-stream: start op without fit is byte-identical to today; with fit i
   assert.strictEqual(start(empty), start(today));
   const fit = { ptsW: 1194, ptsH: 834, scale: 2, serial: 7, journal: '/state/rd2-journal.json', minShortEdgePt: 768, maxLongEdgePt: 3072, refreshHz: 60 };
   const withFit = []; const c = ss(withFit);
-  assert.ok(c.attach(5, 1, { write() {} }, { start: { fit } }).ok);
+  const fa = c.attach(5, 1, { write() {} }, { start: { fit } });
+  assert.ok(fa.ok);
   assert.deepStrictEqual(JSON.parse(start(withFit)), { op: 'start', gen: 1, displayId: 5, fit });
-  // a later viewer without fit on a new gen does not inherit it
+  // RD2-g: a later viewer without fit on a new gen keeps the fit while the fit viewer is attached ...
   assert.ok(c.attach(5, 2, { write() {} }, { start: {} }).ok);
-  assert.strictEqual(withFit.filter((l) => JSON.parse(l).op === 'start').pop(), '{"op":"start","gen":2,"displayId":5}');
+  assert.deepStrictEqual(JSON.parse(withFit.filter((l) => JSON.parse(l).op === 'start').pop()), { op: 'start', gen: 2, displayId: 5, fit });
+  // ... and once the fit viewer left, the next start is byte-identical to today (no fit)
+  fa.detach();
+  assert.ok(c.attach(5, 3, { write() {} }, { start: {} }).ok);
+  assert.strictEqual(withFit.filter((l) => JSON.parse(l).op === 'start').pop(), '{"op":"start","gen":3,"displayId":5}');
   a.stopAll(); b.stopAll(); c.stopAll();
 });
 
