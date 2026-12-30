@@ -17,6 +17,8 @@ public enum MenuAction: Equatable, Sendable {
   case openSetupProblems, copyDiagnostics
   /// p58 U6: "Allow Unlock from iPad" (UnlockSwitch: unset -> on, on -> off_by_owner, off_by_owner -> on).
   case toggleUnlockFromIPad
+  /// p64 PF8: "Allow Password Fill from iPhone and iPad" (FillSwitch, default off; only this click turns it on).
+  case toggleFillFromDevices
 }
 
 public indirect enum MenuItem: Equatable, Sendable {
@@ -62,18 +64,21 @@ public struct MenuInput: Equatable, Sendable {
   public var unlockSwitch: UnlockSwitchState?
   /// p58 U6: the line under the switch (UnlockSwitch.detailLine); nil = none.
   public var unlockDetail: String?
+  /// p64 PF8: the Mac fill switch (fill-switch.json); nil = not read (no item).
+  public var fillSwitch: FillSwitchState?
 
   public init(status: String, hostname: String? = nil, signInVisible: Bool = true, signedIn: Bool = false, email: String? = nil,
               plan: String? = nil, canManagePlan: Bool = false, problems: [String] = [], notice: String? = nil,
               noticeOpens: Bool = false, remoteAccessOn: Bool = false, version: String, optionHeld: Bool = false,
               permissions: PermissionStatus? = nil, tasksFolderSet: Bool = false,
               startAtLogin: StartAtLoginStep? = nil, setupProblems: Int = 0,
-              unlockSwitch: UnlockSwitchState? = nil, unlockDetail: String? = nil) {
+              unlockSwitch: UnlockSwitchState? = nil, unlockDetail: String? = nil, fillSwitch: FillSwitchState? = nil) {
     self.status = status; self.hostname = hostname; self.signInVisible = signInVisible; self.signedIn = signedIn
     self.email = email; self.plan = plan; self.canManagePlan = canManagePlan; self.problems = problems; self.notice = notice
     self.noticeOpens = noticeOpens; self.remoteAccessOn = remoteAccessOn; self.version = version; self.optionHeld = optionHeld
     self.permissions = permissions; self.tasksFolderSet = tasksFolderSet; self.startAtLogin = startAtLogin
     self.setupProblems = setupProblems; self.unlockSwitch = unlockSwitch; self.unlockDetail = unlockDetail
+    self.fillSwitch = fillSwitch
   }
 }
 
@@ -140,6 +145,8 @@ public enum MenuModel {
       out.append(.action(UnlockSwitch.menuTitle(u), .toggleUnlockFromIPad, checked: u == .on))
       if let d = i.unlockDetail { out.append(.info(d)) }
     }
+    // p64 PF8: next to the unlock item; state as text, unset reads "Off", no detail line.
+    if let f = i.fillSwitch { out.append(.action(FillSwitch.menuTitle(f), .toggleFillFromDevices, checked: f == .on)) }
     out.append(.separator)
     // k236: one Settings window holds the folders (Upload, Session Tasks) instead of three menu items.
     out.append(.action(SetupChecklist.menuTitle, .openSetup))

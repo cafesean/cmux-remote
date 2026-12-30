@@ -534,7 +534,8 @@ final class MenuController: NSObject, NSApplicationDelegate, NSMenuDelegate, NSW
                      remoteAccessOn: state.phoneAccessOn, version: bundleVersion,
                      optionHeld: NSEvent.modifierFlags.contains(.option), permissions: permissions,
                      tasksFolderSet: state.tasksDir() != nil, startAtLogin: startAtLogin,
-                     setupProblems: setupProblemList.count, unlockSwitch: unlock.state, unlockDetail: unlockDetail(unlock))
+                     setupProblems: setupProblemList.count, unlockSwitch: unlock.state, unlockDetail: unlockDetail(unlock),
+                     fillSwitch: FillSwitch.read(path: fillSwitchPath).state)
   }
 
   // MARK: p58 U6 "Allow Unlock from iPad" (the file Node reads, lib/unlock-run.js readSwitch; re-read on every open)
@@ -554,6 +555,19 @@ final class MenuController: NSObject, NSApplicationDelegate, NSMenuDelegate, NSW
       alert("Could not change unlock from iPad", "The setting file could not be written. Try again, or use Copy Diagnostics.")
     }
     refreshSettings()
+  }
+
+  // MARK: p64 PF8 "Allow Password Fill from iPhone and iPad" (fill-switch.json beside unlock-switch.json; default off)
+
+  var fillSwitchPath: String { FillSwitch.path(home: paths.home) }
+  func toggleFillFromDevices() {
+    do {
+      let r = try FillSwitch.toggle(path: fillSwitchPath)
+      coreLog("fill-switch", [("state", r.state.rawValue), ("by", "menu")])
+    } catch {
+      coreLog("fill-switch", [("result", "write_failed")])
+      alert("Could not change password fill", "The setting file could not be written. Try again, or use Copy Diagnostics.")
+    }
   }
 
   func menuNeedsUpdate(_ menu: NSMenu) {
@@ -597,6 +611,7 @@ final class MenuController: NSObject, NSApplicationDelegate, NSMenuDelegate, NSW
     case .openSetupProblems: showSetupProblems()
     case .copyDiagnostics: copyDiagnostics()
     case .toggleUnlockFromIPad: toggleUnlockFromIPad()
+    case .toggleFillFromDevices: toggleFillFromDevices()
     }
   }
 
