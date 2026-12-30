@@ -10,7 +10,8 @@ import CryptoKit
 /// vector file `test/fixtures/p58-u5-unlock-vectors.json` pins both.
 public struct UnlockContext: Equatable {
   public static let formatVersion: UInt8 = 1
-  public static let ops: Set<String> = ["setup_verify", "unlock"]
+  /// p64: "fill" seals a pane password fill (PaneFill); same bytes, its own op so an unlock envelope never opens as a fill.
+  public static let ops: Set<String> = ["setup_verify", "unlock", "fill"]
   public let machineId: String
   public let deviceId: String
   public let op: String

@@ -15,6 +15,8 @@
 //   create) the X25519 unlock key and write its public record at the path Node passes. One JSON line, see the branch.
 // --unlock-key-remove <abs path>: p58 U7, the Bridge uninstall step. Delete the unlock keypair from the login Keychain
 //   (no UI) and the public record at that path. One JSON line {"keychain","outcome","publicRecord"}.
+// --pane-fill: p64 PF4 one-shot pane password fill (ScreenStreamCore/PaneFill.swift). One JSON frame on stdin, one JSON
+//   line {"result","verified","returnPosted"} on stdout, exit 0. The password is never in argv or a log line.
 // --request: p56 S4g Screen Recording ask from the capturing process (the menu app / setup checklist runs it as its
 //   child, so TCC charges the HyprMux Bridge bundle). When not yet granted: SCShareableContent.current (registers the
 //   app in System Settings › Screen Recording and prompts; ScreenCaptureKit, so no legacy-API "bypass the private
@@ -1077,6 +1079,21 @@ func runRequest() async -> [String: Any] {
           "requested": requested]
 }
 
+/// p64 --pane-fill: stdin up to the first newline or EOF, at most PaneFillWire.maxLineBytes + 1 bytes (one byte over the
+/// cap is enough to refuse). The frame carries the sealed envelope only, never the password.
+func readPaneFillFrame() -> Data {
+  var out = Data()
+  var buf = [UInt8](repeating: 0, count: 1024)
+  while out.count <= PaneFillWire.maxLineBytes {
+    let n = read(0, &buf, min(buf.count, PaneFillWire.maxLineBytes + 1 - out.count))
+    if n < 0, errno == EINTR { continue }
+    if n <= 0 { break }
+    if let nl = buf.prefix(n).firstIndex(of: 0x0A) { out.append(contentsOf: buf.prefix(nl)); return out }
+    out.append(contentsOf: buf.prefix(n))
+  }
+  return out
+}
+
 let args = CommandLine.arguments.dropFirst()
 if args.contains("--request") {
   // A prompt can hold SCShareableContent; never outlive the menu app's wait by much.
@@ -1128,6 +1145,21 @@ if args.contains("--request") {
   log("unlock-key: remove keychain=\(removal.keychain.rawValue) publicRecord=\(removal.publicRecord.rawValue)")
   print(removal.json)
   exit(removal.ok ? 0 : 4)
+} else if args == ["--pane-fill"] {
+  // p64 PF4: one-shot pane password fill. argv is only --pane-fill; the frame is ONE JSON line on stdin (read capped at
+  // PaneFillWire.maxLineBytes; more = bad_request). One JSON line on stdout {"result","verified","returnPosted"}, exit 0
+  // for any result. stderr: fixed words and the result code only. The order and every refusal live in PaneFill.
+  let outcome: PaneFillOutcome
+  switch PaneFillWire.parse(readPaneFillFrame()) {
+  case .bad: outcome = .refused("bad_request")
+  case .notOffered: outcome = .refused("not_offered")
+  case let .request(r):
+    outcome = PaneFill(opener: UnlockKeyFillOpener(loadKey: { try UnlockKeyStore(store: LoginKeychain()).load() }),
+                       verifier: ODUnlockVerifier(), tty: LiveTTYInspector(), tmux: LiveTmuxRunner()).run(r)
+  }
+  log("pane-fill: result=\(outcome.result)")
+  print(outcome.json)
+  exit(0)
 } else if args.contains("--probe") {
   _ = NSApplication.shared // NSScreen + NSCursor need an app object; no Dock icon (no activation policy change)
   let result = await runProbe()

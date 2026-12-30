@@ -39,6 +39,8 @@ public enum UnlockLine: Equatable {
 
 public enum UnlockWire {
   public static let ops: Set<String> = ["unlock_open", "unlock_cancel"]
+  /// The unlockOp values unlock_open takes: never "fill" (p64), whose envelope only the --pane-fill pass opens.
+  public static let openOps: Set<String> = ["setup_verify", "unlock"]
 
   /// nil = not an unlock line (falls through to ControlOp.parse). Otherwise the line kind; for `.open` call parseOpen.
   public static func classify(_ line: String) -> UnlockLine? {
@@ -52,7 +54,7 @@ public enum UnlockWire {
   /// challengeId, nonce (base64, 16 bytes), expiresAtMs, envelope, opId, accountId, unlockOp. nil on any bad field.
   public static func parseOpen(_ line: String) -> UnlockItem? {
     guard let o = object(line), o["op"] as? String == "unlock_open",
-          let opId = nonEmpty(o["opId"]), let unlockOp = nonEmpty(o["unlockOp"]), UnlockContext.ops.contains(unlockOp),
+          let opId = nonEmpty(o["opId"]), let unlockOp = nonEmpty(o["unlockOp"]), openOps.contains(unlockOp),
           let accountId = nonEmpty(o["accountId"]), let envelope = nonEmpty(o["envelope"]),
           let machineId = nonEmpty(o["machineId"]), let deviceId = nonEmpty(o["deviceId"]),
           let keyId = nonEmpty(o["keyId"]), let challengeId = nonEmpty(o["challengeId"]),
