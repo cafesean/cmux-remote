@@ -221,8 +221,8 @@ final class PaneFillTests: XCTestCase {
     guard case let .request(r) = PaneFillWire.parse(Self.frame()) else { return XCTFail("parse") }
     XCTAssertEqual(r.context.op, "fill"); XCTAssertEqual(r.context.encoded()?.isEmpty, false)
     XCTAssertEqual(r.allow, ["sudo", "su", "login"]); XCTAssertEqual(r.resultWaitMs, 4000); XCTAssertEqual(r.pollMs, 100)
-    XCTAssertEqual(r.target, PaneFillTarget(tmuxBin: "/opt/example/bin/tmux", socket: "/tmp/example-tmux/default", pane: "%12",
-                                            tty: "/dev/ttys012", promptHash: PaneFillTests.promptHash))
+    XCTAssertEqual(r.target, .tmux(PaneFillTarget(tmuxBin: "/opt/example/bin/tmux", socket: "/tmp/example-tmux/default", pane: "%12",
+                                            tty: "/dev/ttys012", promptHash: PaneFillTests.promptHash)))
     XCTAssertEqual("\(r)", "PaneFillRequest", "no field ever printed")
   }
 
@@ -429,6 +429,417 @@ final class PaneFillTests: XCTestCase {
     let o = fill.run(Self.request(allow: ["sudo", "su", "login"], tmuxBin: rigTmux!, socket: rigSock, pane: pane, tty: tty))
     XCTAssertEqual(o.result, "not_offered")
     XCTAssertEqual(LiveTTYInspector().inspect(tty: tty), PaneTTYState(echo: false, foreground: ["bash"]))
+  }
+
+  // MARK: cmux target (lane owner ruling 2026-12-31): same checks, typed over the cmux socket, never a cmux CLI argv
+
+  static let socketPass = "example-pass"
+  static let surface = "0F6C2B1E-7A44-4C1D-9E35-2B8A6D4F1C90"
+
+  /// Fake cmux socket: answers like cmux (auth line first when a password is set, then one JSON request per line).
+  final class Cmux: PaneCmuxSocket {
+    struct Sent { let conn: Int; let line: [UInt8] }
+    var sent: [Sent] = []
+    var connects: [(path: String, timeoutMs: Int)] = []
+    var screen = "$ sudo true\nPassword:"
+    var afterEnter = "$ sudo true\n$ "
+    var authReply = "OK"
+    var fail: Set<String> = []
+    var enterSent = false
+    var onSendText: () -> Void = {}
+    func connect(path: String, timeoutMs: Int) -> PaneCmuxConnection? {
+      connects.append((path, timeoutMs))
+      return Conn(owner: self, n: connects.count)
+    }
+    final class Conn: PaneCmuxConnection {
+      let owner: Cmux, n: Int
+      var replies: [[UInt8]] = []
+      init(owner: Cmux, n: Int) { self.owner = owner; self.n = n }
+      func send(_ bytes: UnsafeRawBufferPointer) -> Bool {
+        let line = Array(bytes)
+        owner.sent.append(Sent(conn: n, line: line))
+        if line.starts(with: Array("auth ".utf8)) { replies.append(Array(owner.authReply.utf8)); return true }
+        guard let o = (try? JSONSerialization.jsonObject(with: Data(line))) as? [String: Any],
+              let id = o["id"] as? String, let m = o["method"] as? String else { return false }
+        if owner.fail.contains(m) { replies.append(Cmux.reply(["id": id, "ok": false, "error": ["code": "failed"]])); return true }
+        switch m {
+        case "surface.read_text":
+          replies.append(Cmux.reply(["id": id, "ok": true, "result": ["text": (owner.enterSent ? owner.afterEnter : owner.screen) + "\n\n"]]))
+        case "surface.send_text": owner.onSendText(); replies.append(Cmux.reply(["id": id, "ok": true]))
+        case "surface.send_key": owner.enterSent = true; replies.append(Cmux.reply(["id": id, "ok": true]))
+        default: replies.append(Cmux.reply(["id": id, "ok": false]))
+        }
+        return true
+      }
+      func readLine() -> [UInt8]? { replies.isEmpty ? nil : replies.removeFirst() }
+      func close() {}
+    }
+    static func reply(_ o: [String: Any]) -> [UInt8] { Array(try! JSONSerialization.data(withJSONObject: o)) }
+    /// The JSON requests in order (auth lines left out).
+    var requests: [[String: Any]] {
+      sent.compactMap { (try? JSONSerialization.jsonObject(with: Data($0.line))) as? [String: Any] }
+    }
+    var methods: [String] { requests.compactMap { $0["method"] as? String } }
+    func method(_ m: String) -> [[String: Any]] { requests.filter { ($0["method"] as? String) == m } }
+    var typed: Bool { !method("surface.send_text").isEmpty || !method("surface.send_key").isEmpty }
+  }
+
+  static func cmuxRequest(allow: [String] = ["sudo", "su", "login"], tty: String = "/dev/ttys012",
+                          promptHash: String = PaneFillTests.promptHash, socketPath: String = "/tmp/example-cmux.sock",
+                          socketPassword: String = PaneFillTests.socketPass, surface: String = PaneFillTests.surface,
+                          resultWaitMs: Int = 400, pollMs: Int = 100) -> PaneFillRequest {
+    let base = request(allow: allow, resultWaitMs: resultWaitMs, pollMs: pollMs)
+    return PaneFillRequest(opId: base.opId, context: base.context, expiresAtMs: base.expiresAtMs, envelope: base.envelope,
+                           accountId: base.accountId, allow: base.allow, resultWaitMs: resultWaitMs, pollMs: pollMs,
+                           target: .cmux(PaneFillCmuxTarget(surface: surface, tty: tty, promptHash: promptHash, socketPath: socketPath,
+                                                            socketPassword: Array(socketPassword.utf8))))
+  }
+
+  func makeCmux(user: String? = "example-user") -> (PaneFill, Opener, Verifier, TTY, Tmux, Cmux, LogBox) {
+    let o = Opener(), v = Verifier(), t = TTY(), m = Tmux(), c = Cmux(), l = LogBox()
+    return (PaneFill(opener: o, verifier: v, tty: t, tmux: m, cmux: c, processUser: { user }, sleepMs: { _ in },
+                     log: { l.lines.append($0) }), o, v, t, m, c, l)
+  }
+  final class LogBox { var lines: [String] = [] }
+
+  func testCmuxOkPathAuthFirstPasswordOnlyInSendTextOneEnter() {
+    let (f, _, _, _, m, c, _) = makeCmux()
+    let o = f.run(Self.cmuxRequest())
+    XCTAssertEqual(o, PaneFillOutcome(result: "ok", verified: true, returnPosted: true))
+    XCTAssertEqual(c.methods, ["surface.read_text", "surface.read_text", "surface.send_text", "surface.send_key", "surface.read_text"],
+                   "check, verify, check again, type, ONE Enter, then poll")
+    XCTAssertTrue(m.calls.isEmpty, "a cmux target never runs tmux")
+    // One connection per call, and every connection starts with the auth line.
+    XCTAssertEqual(c.connects.count, 5)
+    for n in 1...c.connects.count {
+      let lines = c.sent.filter { $0.conn == n }.map(\.line)
+      XCTAssertEqual(lines.count, 2, "auth + one request on connection \(n)")
+      XCTAssertEqual(lines.first, Array("auth example-pass\n".utf8), "auth line first on connection \(n)")
+    }
+    XCTAssertTrue(c.connects.allSatisfy { $0.path == "/tmp/example-cmux.sock" && $0.timeoutMs == 400 }, "bounded by resultWaitMs")
+    let st = c.method("surface.send_text")[0]["params"] as! [String: Any]
+    XCTAssertEqual(st["text"] as? String, Self.sentinel); XCTAssertEqual(st["surface_id"] as? String, Self.surface)
+    let sk = c.method("surface.send_key")[0]["params"] as! [String: Any]
+    XCTAssertEqual(sk["key"] as? String, "enter"); XCTAssertEqual(sk["surface_id"] as? String, Self.surface)
+    XCTAssertEqual(Set(c.requests.compactMap { $0["id"] as? String }).count, c.requests.count, "unique ids")
+    let withSecret = c.sent.filter { String(decoding: $0.line, as: UTF8.self).contains(Self.sentinel) }
+    XCTAssertEqual(withSecret.count, 1, "the password is only in the one send_text line")
+    XCTAssertEqual(withSecret.first?.line.last, UInt8(ascii: "\n"), "newline-delimited")
+  }
+
+  func testCmuxNoAuthLineWhenSocketPasswordEmpty() {
+    let (f, _, _, _, _, c, _) = makeCmux()
+    XCTAssertEqual(f.run(Self.cmuxRequest(socketPassword: "")).result, "ok")
+    XCTAssertFalse(c.sent.contains { $0.line.starts(with: Array("auth".utf8)) })
+    XCTAssertEqual(c.sent.count, c.connects.count, "one request line per connection")
+  }
+
+  func testCmuxPasswordIsJsonEscapedInMemory() {
+    let (f, o, _, _, _, c, _) = makeCmux()
+    let pw = #"ex"amp\le1/"#
+    o.answer = .success(Array(pw.utf8))
+    XCTAssertEqual(f.run(Self.cmuxRequest()).result, "ok")
+    XCTAssertEqual((c.method("surface.send_text")[0]["params"] as! [String: Any])["text"] as? String, pw)
+  }
+
+  func testCmuxEchoOnOrForegroundNotAllowedSendsNothing() {
+    for st in [PaneTTYState(echo: true, foreground: ["sudo"]), PaneTTYState(echo: false, foreground: ["ssh"]),
+               PaneTTYState(echo: false, foreground: ["sudo", "python3"]), PaneTTYState(echo: false, foreground: [])] {
+      let (f, _, v, t, _, c, _) = makeCmux()
+      t.state = st
+      XCTAssertEqual(f.run(Self.cmuxRequest()), PaneFillOutcome(result: "not_offered", verified: false, returnPosted: false), "\(st)")
+      XCTAssertEqual(v.calls, 0); XCTAssertFalse(c.typed); XCTAssertTrue(c.connects.isEmpty, "tty check before any socket call")
+    }
+    let (f, _, v, t, _, c, _) = makeCmux()
+    t.state = nil
+    XCTAssertEqual(f.run(Self.cmuxRequest()).result, "not_offered"); XCTAssertEqual(v.calls, 0); XCTAssertFalse(c.typed)
+  }
+
+  func testCmuxHashMismatchIsPromptGoneAndNotAPromptIsNotOffered() {
+    let (f, _, v, _, _, c, _) = makeCmux()
+    c.screen = "$ sudo true\nSorry, try again.\n[sudo] password for example:"
+    XCTAssertEqual(f.run(Self.cmuxRequest()), PaneFillOutcome(result: "prompt_gone", verified: false, returnPosted: false))
+    XCTAssertEqual(v.calls, 0); XCTAssertFalse(c.typed)
+    let (f2, _, v2, _, _, c2, _) = makeCmux()
+    c2.screen = "$ make\nContinue:"
+    XCTAssertEqual(f2.run(Self.cmuxRequest(promptHash: PanePrompt.hash(screen: c2.screen)!)).result, "not_offered")
+    XCTAssertEqual(v2.calls, 0); XCTAssertFalse(c2.typed)
+    let (f3, _, v3, _, _, c3, _) = makeCmux()
+    c3.fail = ["surface.read_text"]
+    XCTAssertEqual(f3.run(Self.cmuxRequest()).result, "prompt_gone"); XCTAssertEqual(v3.calls, 0); XCTAssertFalse(c3.typed)
+  }
+
+  func testCmuxRejectedRestrictedUnavailableSendNothing() {
+    for (ans, code) in [(UnlockVerifyResult.rejected, "rejected"), (.restricted, "restricted"), (.unavailable, "verify_unavailable")] {
+      let (f, _, v, _, _, c, _) = makeCmux()
+      v.answer = ans
+      XCTAssertEqual(f.run(Self.cmuxRequest()).result, code); XCTAssertFalse(c.typed, code)
+    }
+  }
+
+  func testCmuxWrongUserAndOpenFailureTouchNoSocket() {
+    let (f, _, v, _, _, c, _) = makeCmux(user: "other-user")
+    XCTAssertEqual(f.run(Self.cmuxRequest()).result, "wrong_user"); XCTAssertEqual(v.calls, 0); XCTAssertTrue(c.connects.isEmpty)
+    let (f2, o2, _, _, _, c2, _) = makeCmux()
+    o2.answer = .failure(.keyChanged)
+    XCTAssertEqual(f2.run(Self.cmuxRequest()).result, "key_changed"); XCTAssertTrue(c2.connects.isEmpty)
+  }
+
+  func testCmuxAuthRefusedIsNotOffered() {
+    for reply in [#"{"ok":false,"error":{"code":"unauthorized"}}"#, "ERROR: Access denied", "invalid password"] {
+      let (f, _, v, _, _, c, _) = makeCmux()
+      c.authReply = reply
+      XCTAssertEqual(f.run(Self.cmuxRequest()), PaneFillOutcome(result: "not_offered", verified: false, returnPosted: false), reply)
+      XCTAssertEqual(v.calls, 0); XCTAssertFalse(c.typed); XCTAssertTrue(c.requests.isEmpty, "no request after a refused auth")
+    }
+  }
+
+  func testCmuxChangedDuringVerifyIsTargetChanged() {
+    let (f, _, v, t, _, c, _) = makeCmux()
+    v.onVerify = { t.state = PaneTTYState(echo: true, foreground: ["sudo"]) }
+    XCTAssertEqual(f.run(Self.cmuxRequest()), PaneFillOutcome(result: "target_changed", verified: true, returnPosted: false))
+    XCTAssertFalse(c.typed)
+    let (f2, _, v2, _, _, c2, _) = makeCmux()
+    v2.onVerify = { c2.screen = "$ sudo true\n$ " }
+    XCTAssertEqual(f2.run(Self.cmuxRequest()).result, "target_changed"); XCTAssertFalse(c2.typed)
+  }
+
+  func testCmuxSendTextFailureIsTargetChangedNoEnter() {
+    let (f, _, _, _, _, c, _) = makeCmux()
+    c.fail = ["surface.send_text"]
+    XCTAssertEqual(f.run(Self.cmuxRequest()), PaneFillOutcome(result: "target_changed", verified: true, returnPosted: false))
+    XCTAssertEqual(c.method("surface.send_text").count, 1); XCTAssertTrue(c.method("surface.send_key").isEmpty)
+  }
+
+  func testCmuxEnterFailureIsUnknownNeverRetried() {
+    let (f, _, _, _, _, c, _) = makeCmux()
+    c.fail = ["surface.send_key"]
+    XCTAssertEqual(f.run(Self.cmuxRequest()), PaneFillOutcome(result: "unknown", verified: true, returnPosted: false))
+    XCTAssertEqual(c.method("surface.send_text").count, 1); XCTAssertEqual(c.method("surface.send_key").count, 1)
+  }
+
+  func testCmuxPromptStaysIsUnknownOneEnter() {
+    let (f, _, _, _, _, c, _) = makeCmux()
+    c.afterEnter = c.screen
+    XCTAssertEqual(f.run(Self.cmuxRequest(resultWaitMs: 300, pollMs: 100)),
+                   PaneFillOutcome(result: "unknown", verified: true, returnPosted: true))
+    XCTAssertEqual(c.method("surface.send_key").count, 1); XCTAssertEqual(c.method("surface.send_text").count, 1)
+    XCTAssertEqual(c.method("surface.read_text").count, 2 + 3, "two checks, then one read per poll")
+  }
+
+  func testCmuxSecretsNeverInAnyLogLine() {
+    var all: [String] = []
+    for edit in [{ (_: Cmux, _: Verifier) in }, { c, _ in c.authReply = "denied" }, { c, _ in c.fail = ["surface.send_text"] },
+                 { c, _ in c.fail = ["surface.send_key"] }, { _, v in v.answer = .rejected }, { c, _ in c.afterEnter = c.screen }] {
+      let (f, _, v, _, _, c, l) = makeCmux()
+      edit(c, v)
+      let o = f.run(Self.cmuxRequest())
+      all += l.lines + [o.json]
+    }
+    XCTAssertFalse(all.isEmpty)
+    for line in all {
+      XCTAssertFalse(line.contains(Self.sentinel), line); XCTAssertFalse(line.contains(Self.socketPass), line)
+    }
+    let r = Self.cmuxRequest()
+    XCTAssertFalse("\(r) \(String(reflecting: r)) \(r.target)".contains(Self.socketPass), "no print shows the socket password")
+  }
+
+  static func cmuxTarget(_ edit: (inout [String: Any]) -> Void = { _ in }) -> [String: Any] {
+    var t: [String: Any] = ["kind": "cmux", "surface": PaneFillTests.surface, "tty": "/dev/ttys012", "promptHash": PaneFillTests.promptHash,
+                            "socketPath": "/tmp/example-cmux.sock", "socketPassword": PaneFillTests.socketPass]
+    edit(&t)
+    return t
+  }
+
+  func testParseCmuxFrame() {
+    guard case let .request(r) = PaneFillWire.parse(Self.frame { $0["target"] = Self.cmuxTarget() }) else { return XCTFail("parse") }
+    XCTAssertEqual(r.target, .cmux(PaneFillCmuxTarget(surface: Self.surface, tty: "/dev/ttys012", promptHash: Self.promptHash,
+                                                      socketPath: "/tmp/example-cmux.sock", socketPassword: Array(Self.socketPass.utf8))))
+    guard case .request = PaneFillWire.parse(Self.frame { $0["target"] = Self.cmuxTarget { $0["socketPassword"] = "" } }) else {
+      return XCTFail("an empty socket password is allowed (no auth line)")
+    }
+    let bad: [(String, (inout [String: Any]) -> Void)] = [
+      ("no socketPassword", { $0["socketPassword"] = nil }), ("socketPassword number", { $0["socketPassword"] = 1 }),
+      ("socketPassword newline", { $0["socketPassword"] = "example\npass" }), ("socketPassword cr", { $0["socketPassword"] = "example\rpass" }),
+      ("surface not uuid", { $0["surface"] = "surface:1" }), ("no surface", { $0["surface"] = nil }),
+      ("socketPath relative", { $0["socketPath"] = "cmux.sock" }), ("no socketPath", { $0["socketPath"] = nil }),
+      ("socketPath too long", { $0["socketPath"] = "/tmp/" + String(repeating: "x", count: 200) }),
+      ("tty other", { $0["tty"] = "/etc/passwd" }), ("hash upper", { $0["promptHash"] = "569B2482A687D9AA" }),
+      ("no tty", { $0["tty"] = nil }),
+    ]
+    for (name, edit) in bad {
+      guard case .bad = PaneFillWire.parse(Self.frame { $0["target"] = Self.cmuxTarget(edit) }) else { XCTFail(name); continue }
+    }
+  }
+
+  // MARK: REAL cmux rig: a FAKE cmux socket server over a private tmux pane; live tty inspector + live socket
+
+  /// The fake cmux server: checks "auth example-pass", answers read_text from capture-pane, types send_text through
+  /// tmux load-buffer FROM STDIN + paste-buffer -d (never argv), send_key enter as send-keys Enter.
+  final class FakeCmuxServer {
+    let path: String, tmux: String, sock: String, pane: String
+    let lock = NSLock()
+    var authOK = 0, authBad = 0, sendTexts = 0, enters = 0, reads = 0
+    var stop = false
+    var fd: Int32 = -1
+    var thread: Thread?
+    init?(path: String, tmux: String, sock: String, pane: String) {
+      self.path = path; self.tmux = tmux; self.sock = sock; self.pane = pane
+      unlink(path)
+      fd = socket(AF_UNIX, SOCK_STREAM, 0)
+      guard fd >= 0 else { return nil }
+      var a = sockaddr_un(); a.sun_family = sa_family_t(AF_UNIX)
+      let p = Array(path.utf8)
+      withUnsafeMutableBytes(of: &a.sun_path) { $0.copyBytes(from: p) }
+      a.sun_len = UInt8(MemoryLayout<sockaddr_un>.size)
+      let ok = withUnsafePointer(to: &a) { $0.withMemoryRebound(to: sockaddr.self, capacity: 1) {
+        Darwin.bind(fd, $0, socklen_t(MemoryLayout<sockaddr_un>.size)) == 0 } }
+      guard ok, listen(fd, 8) == 0 else { Darwin.close(fd); return nil }
+      let t = Thread { [unowned self] in self.loop() }
+      thread = t; t.start()
+    }
+    func shutdown() {
+      lock.lock(); stop = true; lock.unlock()
+      while thread?.isExecuting == true { usleep(10_000) }
+      Darwin.close(fd); unlink(path)
+    }
+    func loop() {
+      while true {
+        lock.lock(); let s = stop; lock.unlock()
+        if s { return }
+        var p = pollfd(fd: fd, events: Int16(POLLIN), revents: 0)
+        guard poll(&p, 1, 50) > 0 else { continue }
+        let c = accept(fd, nil, nil)
+        guard c >= 0 else { continue }
+        serve(c); Darwin.close(c)
+      }
+    }
+    func readLine(_ c: Int32, _ buf: inout [UInt8]) -> [UInt8]? {
+      var chunk = [UInt8](repeating: 0, count: 4096)
+      while true {
+        if let i = buf.firstIndex(of: 0x0A) { let l = Array(buf[..<i]); buf.removeFirst(i + 1); return l }
+        let n = read(c, &chunk, chunk.count)
+        if n <= 0 { return nil }
+        buf += chunk[..<n]
+      }
+    }
+    func write(_ c: Int32, _ o: [String: Any]) {
+      let d = try! JSONSerialization.data(withJSONObject: o) + Data("\n".utf8)
+      _ = d.withUnsafeBytes { Darwin.write(c, $0.baseAddress, d.count) }
+    }
+    func serve(_ c: Int32) {
+      var buf: [UInt8] = []
+      guard let first = readLine(c, &buf) else { return }
+      guard first == Array("auth example-pass".utf8) else {
+        lock.lock(); authBad += 1; lock.unlock()
+        write(c, ["ok": false, "error": ["code": "unauthorized"]]); return
+      }
+      lock.lock(); authOK += 1; lock.unlock()
+      _ = "OK\n".withCString { Darwin.write(c, $0, 3) }
+      while let line = readLine(c, &buf) {
+        guard let o = (try? JSONSerialization.jsonObject(with: Data(line))) as? [String: Any], let id = o["id"] as? String,
+              let m = o["method"] as? String, let params = o["params"] as? [String: Any],
+              params["surface_id"] as? String == PaneFillTests.surface else { write(c, ["ok": false]); return }
+        let run = LiveTmuxRunner()
+        switch m {
+        case "surface.read_text":
+          lock.lock(); reads += 1; lock.unlock()
+          let r = run.run(bin: tmux, args: ["-S", sock, "capture-pane", "-p", "-J", "-t", pane], stdin: nil)
+          write(c, ["id": id, "ok": r?.status == 0, "result": ["text": String(decoding: r?.out ?? Data(), as: UTF8.self)]])
+        case "surface.send_text":
+          lock.lock(); sendTexts += 1; lock.unlock()
+          var bytes = Array(((params["text"] as? String) ?? "").utf8)
+          let loaded = bytes.withUnsafeBytes { run.run(bin: tmux, args: ["-S", sock, "load-buffer", "-b", "hmxrig", "-"], stdin: $0) }
+          UnlockRunner.zero(&bytes)
+          let pasted = run.run(bin: tmux, args: ["-S", sock, "paste-buffer", "-d", "-b", "hmxrig", "-t", pane], stdin: nil)
+          write(c, ["id": id, "ok": loaded?.status == 0 && pasted?.status == 0])
+        case "surface.send_key":
+          lock.lock(); enters += 1; lock.unlock()
+          let ok = params["key"] as? String == "enter"
+            && run.run(bin: tmux, args: ["-S", sock, "send-keys", "-t", pane, "Enter"], stdin: nil)?.status == 0
+          write(c, ["id": id, "ok": ok])
+        default: write(c, ["id": id, "ok": false])
+        }
+      }
+    }
+  }
+
+  func cmuxRigRequest(tty: String, path: String, resultWaitMs: Int) -> PaneFillRequest {
+    Self.cmuxRequest(allow: Self.rigAllow, tty: tty, socketPath: path, resultWaitMs: resultWaitMs, pollMs: 50)
+  }
+
+  func testRigCmuxFillsOverTheSocketNoSentinelInAnyProcessListOrPaneHistory() throws {
+    let (pane, tty) = try startRig(echoOff: true)
+    let tmux = rigTmux!, dir = rigDir!
+    let path = "/tmp/hmxc" + String(UUID().uuidString.prefix(8)) + ".sock"
+    guard let server = FakeCmuxServer(path: path, tmux: tmux, sock: rigSock, pane: pane) else { return XCTFail("fake cmux socket") }
+    defer { server.shutdown() }
+    let logs = LogBox()
+    let fill = PaneFill(opener: Opener(), verifier: Verifier(), tty: LiveTTYInspector(), tmux: LiveTmuxRunner(), cmux: LiveCmuxSocket(),
+                        processUser: { "example-user" }, sleepMs: { usleep(useconds_t($0 * 1000)) }, log: { logs.lines.append($0) })
+    let lock = NSLock()
+    var samples = 0, hits = 0, stop = false
+    let sampler = Thread {
+      while true {
+        lock.lock(); let s = stop; lock.unlock()
+        if s { break }
+        let out = Self.sh("/bin/ps", ["-axww", "-o", "args="])
+        lock.lock(); samples += 1; if out.contains(Self.sentinel) || out.contains(Self.socketPass) { hits += 1 }; lock.unlock()
+        usleep(2_000)
+      }
+    }
+    sampler.start()
+    usleep(50_000)
+    let o = fill.run(cmuxRigRequest(tty: tty, path: path, resultWaitMs: 3000))
+    lock.lock(); stop = true; lock.unlock()
+    while sampler.isExecuting { usleep(10_000) }
+    XCTAssertEqual(o, PaneFillOutcome(result: "ok", verified: true, returnPosted: true))
+    lock.lock(); XCTAssertGreaterThan(samples, 0); XCTAssertEqual(hits, 0, "neither secret in any process list"); lock.unlock()
+    var got = ""
+    for _ in 0..<60 { got = (try? String(contentsOfFile: dir + "/got", encoding: .utf8)) ?? ""; if !got.isEmpty { break }; usleep(50_000) }
+    let want = SHA256.hash(data: Data(Self.sentinel.utf8)).map { String(format: "%02x", $0) }.joined()
+    XCTAssertTrue(got.hasPrefix(want), "the prompt read exactly the sentinel")
+    XCTAssertFalse(Self.sh(tmux, ["-S", rigSock, "list-buffers"]).contains(Self.sentinel))
+    let history = Self.sh(tmux, ["-S", rigSock, "capture-pane", "-p", "-S", "-", "-J", "-t", pane])
+    XCTAssertTrue(history.contains("done")); XCTAssertFalse(history.contains(Self.sentinel), "pane history")
+    server.lock.lock()
+    XCTAssertEqual(server.authBad, 0); XCTAssertGreaterThan(server.authOK, 0)
+    XCTAssertEqual(server.sendTexts, 1); XCTAssertEqual(server.enters, 1, "exactly one Enter")
+    let line = "p64-cmux-rig: result=\(o.result) samples=\(samples) hits=\(hits) auth=\(server.authOK) sendText=\(server.sendTexts) enter=\(server.enters) reads=\(server.reads)"
+    server.lock.unlock()
+    for l in logs.lines { XCTAssertFalse(l.contains(Self.sentinel) || l.contains(Self.socketPass), l) }
+    self.log(line)
+  }
+
+  func testRigCmuxEchoOnIsNotOfferedNothingSent() throws {
+    let (pane, tty) = try startRig(echoOff: false)
+    let tmux = rigTmux!, dir = rigDir!
+    let path = "/tmp/hmxc" + String(UUID().uuidString.prefix(8)) + ".sock"
+    guard let server = FakeCmuxServer(path: path, tmux: tmux, sock: rigSock, pane: pane) else { return XCTFail("fake cmux socket") }
+    defer { server.shutdown() }
+    let v = Verifier()
+    let fill = PaneFill(opener: Opener(), verifier: v, tty: LiveTTYInspector(), tmux: LiveTmuxRunner(), cmux: LiveCmuxSocket(),
+                        processUser: { "example-user" }, sleepMs: { usleep(useconds_t($0 * 1000)) })
+    let o = fill.run(cmuxRigRequest(tty: tty, path: path, resultWaitMs: 500))
+    XCTAssertEqual(o, PaneFillOutcome(result: "not_offered", verified: false, returnPosted: false))
+    XCTAssertEqual(v.calls, 0)
+    usleep(300_000)
+    XCTAssertFalse(FileManager.default.fileExists(atPath: dir + "/got"))
+    server.lock.lock(); XCTAssertEqual(server.sendTexts, 0, "the fake server saw no send_text"); XCTAssertEqual(server.enters, 0)
+    server.lock.unlock()
+  }
+
+  func testRigCmuxWrongSocketPasswordIsNotOffered() throws {
+    let (pane, tty) = try startRig(echoOff: true)
+    let path = "/tmp/hmxc" + String(UUID().uuidString.prefix(8)) + ".sock"
+    guard let server = FakeCmuxServer(path: path, tmux: rigTmux!, sock: rigSock, pane: pane) else { return XCTFail("fake cmux socket") }
+    defer { server.shutdown() }
+    let fill = PaneFill(opener: Opener(), verifier: Verifier(), tty: LiveTTYInspector(), tmux: LiveTmuxRunner(), cmux: LiveCmuxSocket(),
+                        processUser: { "example-user" }, sleepMs: { _ in })
+    let o = fill.run(Self.cmuxRequest(allow: Self.rigAllow, tty: tty, socketPath: path, socketPassword: "example-wrong",
+                                      resultWaitMs: 500, pollMs: 50))
+    XCTAssertEqual(o.result, "not_offered")
+    server.lock.lock(); XCTAssertGreaterThan(server.authBad, 0); XCTAssertEqual(server.sendTexts, 0); server.lock.unlock()
   }
 
   func log(_ s: String) { FileHandle.standardError.write(Data((s + "\n").utf8)) }

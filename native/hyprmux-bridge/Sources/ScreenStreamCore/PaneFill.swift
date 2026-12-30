@@ -7,6 +7,8 @@ import Darwin
 // parse -> open the sealed password (op "fill") -> plan check -> helper user == accountId -> native pane check (tty is
 // the pane's, echo off, every foreground process allowed, fresh prompt line) -> OpenDirectory verify -> the pane check
 // again -> tmux load-buffer from STDIN, paste-buffer -d, ONE Enter -> poll for the prompt line to go. Never retried.
+// A cmux pane (lane owner ruling 2026-12-31) gets the same checks; it is read and typed over the cmux socket (one
+// connection per call, `auth <socket password>` first when set), never through the cmux CLI (its argv would hold the text).
 // The password lives only as [UInt8], zeroed on every exit; it is never in an argv, a log line or its length.
 
 public struct PaneFillTarget: Equatable {
@@ -20,6 +22,43 @@ public struct PaneFillTarget: Equatable {
   }
 }
 
+/// A secret held as bytes: zeroed by PaneFill.run when it ends and on deinit; never printed.
+public final class PaneFillSecret: Equatable, CustomStringConvertible, CustomDebugStringConvertible {
+  public private(set) var bytes: [UInt8]
+  public init(_ bytes: [UInt8]) { self.bytes = bytes }
+  deinit { zero() }
+  public func zero() { UnlockRunner.zero(&bytes) }
+  public static func == (a: PaneFillSecret, b: PaneFillSecret) -> Bool { a.bytes == b.bytes }
+  public var description: String { "PaneFillSecret" }
+  public var debugDescription: String { "PaneFillSecret" }
+}
+
+/// A cmux surface: its UUID, its terminal device, the prompt hash, the cmux socket and that socket's password.
+public struct PaneFillCmuxTarget: Equatable, CustomStringConvertible, CustomDebugStringConvertible {
+  public let surface: String
+  public let tty: String
+  public let promptHash: String
+  public let socketPath: String
+  public let socketPassword: PaneFillSecret
+  public init(surface: String, tty: String, promptHash: String, socketPath: String, socketPassword: [UInt8]) {
+    self.surface = surface; self.tty = tty; self.promptHash = promptHash; self.socketPath = socketPath
+    self.socketPassword = PaneFillSecret(socketPassword)
+  }
+  public var description: String { "PaneFillCmuxTarget" }
+  public var debugDescription: String { "PaneFillCmuxTarget" }
+}
+
+/// Where the fill types: a tmux pane or a cmux surface.
+public enum PaneFillPane: Equatable, CustomStringConvertible, CustomDebugStringConvertible {
+  case tmux(PaneFillTarget)
+  case cmux(PaneFillCmuxTarget)
+  public var tty: String { switch self { case let .tmux(t): return t.tty; case let .cmux(c): return c.tty } }
+  public var promptHash: String { switch self { case let .tmux(t): return t.promptHash; case let .cmux(c): return c.promptHash } }
+  public var kind: String { switch self { case .tmux: return "tmux"; case .cmux: return "cmux" } }
+  public var description: String { "PaneFillPane(\(kind))" }
+  public var debugDescription: String { description }
+}
+
 /// One parsed fill frame. `description` is fixed so no print or interpolation can show a field.
 public struct PaneFillRequest: CustomStringConvertible, CustomDebugStringConvertible {
   public let opId: String
@@ -30,11 +69,16 @@ public struct PaneFillRequest: CustomStringConvertible, CustomDebugStringConvert
   public let allow: Set<String>
   public let resultWaitMs: Int
   public let pollMs: Int
-  public let target: PaneFillTarget
+  public let target: PaneFillPane
   public init(opId: String, context: UnlockContext, expiresAtMs: Double, envelope: String, accountId: String,
-              allow: Set<String>, resultWaitMs: Int, pollMs: Int, target: PaneFillTarget) {
+              allow: Set<String>, resultWaitMs: Int, pollMs: Int, target: PaneFillPane) {
     self.opId = opId; self.context = context; self.expiresAtMs = expiresAtMs; self.envelope = envelope
     self.accountId = accountId; self.allow = allow; self.resultWaitMs = resultWaitMs; self.pollMs = pollMs; self.target = target
+  }
+  public init(opId: String, context: UnlockContext, expiresAtMs: Double, envelope: String, accountId: String,
+              allow: Set<String>, resultWaitMs: Int, pollMs: Int, target: PaneFillTarget) {
+    self.init(opId: opId, context: context, expiresAtMs: expiresAtMs, envelope: envelope, accountId: accountId, allow: allow,
+              resultWaitMs: resultWaitMs, pollMs: pollMs, target: .tmux(target))
   }
   public var description: String { "PaneFillRequest" }
   public var debugDescription: String { "PaneFillRequest" }
@@ -87,6 +131,20 @@ public enum PaneFillWire {
     let ctx = UnlockContext(machineId: machineId, deviceId: deviceId, op: op, credentialVersion: cv, keyId: keyId,
                             challengeId: challengeId, nonce: [UInt8](nonce))
     guard ctx.encoded() != nil else { return .bad }
+    func request(_ target: PaneFillPane) -> PaneFillParse {
+      .request(PaneFillRequest(opId: opId, context: ctx, expiresAtMs: exp.doubleValue, envelope: envelope, accountId: accountId,
+                               allow: allow, resultWaitMs: resultWaitMs, pollMs: pollMs, target: target))
+    }
+    if kind == "cmux" {
+      // The socket password may be empty (no auth line); it must be a string with no line break (it is sent as one line).
+      guard let surface = UnlockWire.nonEmpty(t["surface"]), UUID(uuidString: surface) != nil,
+            let tty = UnlockWire.nonEmpty(t["tty"]), isTtyPath(tty),
+            let hash = UnlockWire.nonEmpty(t["promptHash"]), isPromptHash(hash),
+            let path = UnlockWire.nonEmpty(t["socketPath"]), isSocketPath(path),
+            let pw = t["socketPassword"] as? String, !pw.utf8.contains(0x0A), !pw.utf8.contains(0x0D) else { return .bad }
+      return request(.cmux(PaneFillCmuxTarget(surface: surface, tty: tty, promptHash: hash, socketPath: path,
+                                              socketPassword: Array(pw.utf8))))
+    }
     // The screen target is a later story: no fill route yet = no offer.
     guard kind == "tmux" else { return .notOffered }
     guard let bin = UnlockWire.nonEmpty(t["tmuxBin"]), bin.hasPrefix("/"),
@@ -94,9 +152,12 @@ public enum PaneFillWire {
           let pane = UnlockWire.nonEmpty(t["pane"]), isPaneId(pane),
           let tty = UnlockWire.nonEmpty(t["tty"]), isTtyPath(tty),
           let hash = UnlockWire.nonEmpty(t["promptHash"]), isPromptHash(hash) else { return .bad }
-    return .request(PaneFillRequest(opId: opId, context: ctx, expiresAtMs: exp.doubleValue, envelope: envelope,
-                                    accountId: accountId, allow: allow, resultWaitMs: resultWaitMs, pollMs: pollMs,
-                                    target: PaneFillTarget(tmuxBin: bin, socket: socket, pane: pane, tty: tty, promptHash: hash)))
+    return request(.tmux(PaneFillTarget(tmuxBin: bin, socket: socket, pane: pane, tty: tty, promptHash: hash)))
+  }
+
+  /// An absolute unix socket path that fits sockaddr_un.sun_path with its NUL, no NUL inside.
+  static func isSocketPath(_ s: String) -> Bool {
+    s.hasPrefix("/") && !s.utf8.contains(0) && s.utf8.count < LiveCmuxSocket.pathCapacity
   }
 
   /// tmux pane id: "%" then digits.
@@ -185,6 +246,20 @@ public protocol PaneTmuxRunner {
   func run(bin: String, args: [String], stdin: UnsafeRawBufferPointer?) -> TmuxResult?
 }
 
+/// One connection to the cmux socket (newline-delimited JSON). Every call on it is bounded by the timeout given to
+/// connect (the whole connection: connect, auth, request, reply).
+public protocol PaneCmuxConnection: AnyObject {
+  /// Writes all the bytes straight from the caller's buffer (one line, its newline included). false = failed or timed out.
+  func send(_ bytes: UnsafeRawBufferPointer) -> Bool
+  /// The next non-blank line without its newline; nil = closed, failed or timed out.
+  func readLine() -> [UInt8]?
+  func close()
+}
+public protocol PaneCmuxSocket {
+  /// nil = could not connect in time.
+  func connect(path: String, timeoutMs: Int) -> PaneCmuxConnection?
+}
+
 /// Real opener: the unlock key from the login Keychain (loadKey: UnlockKeyStore.load in main.swift), a fresh nonce
 /// ledger per run (Node consumed the challenge first), HPKE open with context op "fill".
 public struct UnlockKeyFillOpener: PaneFillOpener {
@@ -213,19 +288,25 @@ public struct UnlockKeyFillOpener: PaneFillOpener {
 // MARK: the run
 
 public final class PaneFill {
-  let opener: PaneFillOpener, verifier: UnlockVerifier, tty: PaneTTYInspector, tmux: PaneTmuxRunner
+  let opener: PaneFillOpener, verifier: UnlockVerifier, tty: PaneTTYInspector, tmux: PaneTmuxRunner, cmux: PaneCmuxSocket
   let processUser: () -> String?
   let sleepMs: (Int) -> Void
   let nowMs: () -> Double
   let bufferName: () -> String
+  let requestId: () -> String
+  /// Fixed words and codes only: never a password, a socket password, a reply or a screen.
+  let log: (String) -> Void
 
   public init(opener: PaneFillOpener, verifier: UnlockVerifier, tty: PaneTTYInspector, tmux: PaneTmuxRunner,
+              cmux: PaneCmuxSocket = LiveCmuxSocket(),
               processUser: @escaping () -> String? = PaneFill.currentUser,
               sleepMs: @escaping (Int) -> Void = { usleep(useconds_t($0 * 1000)) },
               nowMs: @escaping () -> Double = { Date().timeIntervalSince1970 * 1000 },
-              bufferName: @escaping () -> String = { "hmx-fill-" + UUID().uuidString.replacingOccurrences(of: "-", with: "").lowercased() }) {
-    self.opener = opener; self.verifier = verifier; self.tty = tty; self.tmux = tmux; self.processUser = processUser
-    self.sleepMs = sleepMs; self.nowMs = nowMs; self.bufferName = bufferName
+              bufferName: @escaping () -> String = { "hmx-fill-" + UUID().uuidString.replacingOccurrences(of: "-", with: "").lowercased() },
+              requestId: @escaping () -> String = { "hmx-fill-" + UUID().uuidString.replacingOccurrences(of: "-", with: "").lowercased() },
+              log: @escaping (String) -> Void = { _ in }) {
+    self.opener = opener; self.verifier = verifier; self.tty = tty; self.tmux = tmux; self.cmux = cmux; self.processUser = processUser
+    self.sleepMs = sleepMs; self.nowMs = nowMs; self.bufferName = bufferName; self.requestId = requestId; self.log = log
   }
 
   /// The helper process user (getpwuid(getuid())).
@@ -235,6 +316,7 @@ public final class PaneFill {
   }
 
   public func run(_ r: PaneFillRequest) -> PaneFillOutcome {
+    defer { if case let .cmux(c) = r.target { c.socketPassword.zero() } }   // one-shot: the socket password goes with the run
     var bytes: [UInt8]
     switch opener.open(r, nowMs: nowMs()) {
     case let .failure(e): return .refused(e.code)
@@ -252,43 +334,172 @@ public final class PaneFill {
     case .unavailable: out.verified = false; out.result = "verify_unavailable"; return out
     }
     if check(r) != nil { out.result = "target_changed"; return out }
+    switch r.target {
+    case let .tmux(t): return typeTmux(r, t, bytes, out)
+    case let .cmux(c): return typeCmux(r, c, bytes, out)
+    }
+  }
+
+  func typeTmux(_ r: PaneFillRequest, _ t: PaneFillTarget, _ bytes: [UInt8], _ start: PaneFillOutcome) -> PaneFillOutcome {
+    var out = start
     let name = bufferName()
     var bufferGone = false
-    defer { if !bufferGone { _ = tmux(r, ["delete-buffer", "-b", name]) } }
-    let loaded = bytes.withUnsafeBytes { tmux(r, ["load-buffer", "-b", name, "-"], stdin: $0) }
+    defer { if !bufferGone { _ = tmux(t, ["delete-buffer", "-b", name]) } }
+    let loaded = bytes.withUnsafeBytes { tmux(t, ["load-buffer", "-b", name, "-"], stdin: $0) }
     guard loaded?.status == 0 else { out.result = "target_changed"; return out }
-    guard tmux(r, ["paste-buffer", "-d", "-b", name, "-t", r.target.pane])?.status == 0 else { out.result = "target_changed"; return out }
+    guard tmux(t, ["paste-buffer", "-d", "-b", name, "-t", t.pane])?.status == 0 else { out.result = "target_changed"; return out }
     bufferGone = true
-    let enter = tmux(r, ["send-keys", "-t", r.target.pane, "Enter"])
+    let enter = tmux(t, ["send-keys", "-t", t.pane, "Enter"])
     guard enter?.status == 0 else { return out }   // Return state unknown: never retried
     out.returnPosted = true
+    return waitForPromptToGo(r, out)
+  }
+
+  /// send_text with the password (JSON-escaped in memory, never a String), then exactly ONE send_key enter.
+  func typeCmux(_ r: PaneFillRequest, _ c: PaneFillCmuxTarget, _ bytes: [UInt8], _ start: PaneFillOutcome) -> PaneFillOutcome {
+    var out = start
+    let id = requestId()
+    var line = Self.sendTextLine(id: id, surface: c.surface, text: bytes)
+    defer { UnlockRunner.zero(&line) }
+    guard case .ok = line.withUnsafeBytes({ cmuxCall(r, c, id: id, line: $0) }) else {
+      log("pane-fill: cmux send_text failed"); out.result = "target_changed"; return out
+    }
+    let enterId = requestId()
+    guard case .ok = cmuxCall(r, c, id: enterId, method: "surface.send_key", params: ["key": "enter", "surface_id": c.surface]) else {
+      log("pane-fill: cmux enter failed"); return out   // Return state unknown: never retried
+    }
+    out.returnPosted = true
+    return waitForPromptToGo(r, out)
+  }
+
+  /// Poll every pollMs up to resultWaitMs (the count of polls and the wall clock, whichever ends first): prompt line gone = ok.
+  func waitForPromptToGo(_ r: PaneFillRequest, _ start: PaneFillOutcome) -> PaneFillOutcome {
+    var out = start
+    let end = nowMs() + Double(r.resultWaitMs)
     var waited = 0
-    while waited < r.resultWaitMs {
+    while waited < r.resultWaitMs && nowMs() < end {
       sleepMs(r.pollMs); waited += r.pollMs
-      if let screen = capture(r), PanePrompt.hash(screen: screen) != r.target.promptHash { out.result = "ok"; return out }
+      if case let .screen(screen) = read(r), PanePrompt.hash(screen: screen) != r.target.promptHash { out.result = "ok"; return out }
     }
     return out
   }
 
   /// nil = the pane still holds the same fresh password prompt on its own terminal; else the refusal code.
   func check(_ r: PaneFillRequest) -> String? {
-    guard let d = tmux(r, ["display-message", "-p", "-t", r.target.pane, "#{pane_tty}"]), d.status == 0,
-          String(decoding: d.out, as: UTF8.self).trimmingCharacters(in: .whitespacesAndNewlines) == r.target.tty else { return "not_offered" }
+    if case let .tmux(t) = r.target {
+      guard let d = tmux(t, ["display-message", "-p", "-t", t.pane, "#{pane_tty}"]), d.status == 0,
+            String(decoding: d.out, as: UTF8.self).trimmingCharacters(in: .whitespacesAndNewlines) == t.tty else { return "not_offered" }
+    }
     guard let st = tty.inspect(tty: r.target.tty), !st.echo, !st.foreground.isEmpty,
           st.foreground.allSatisfy({ r.allow.contains($0) }) else { return "not_offered" }
-    guard let screen = capture(r), let line = PanePrompt.lastLine(screen),
-          PanePrompt.hash(line: line) == r.target.promptHash else { return "prompt_gone" }
+    let screen: String
+    switch read(r) {
+    case let .screen(s): screen = s
+    case .refused: log("pane-fill: cmux auth refused"); return "not_offered"
+    case .failed: return "prompt_gone"
+    }
+    guard let line = PanePrompt.lastLine(screen), PanePrompt.hash(line: line) == r.target.promptHash else { return "prompt_gone" }
     guard PanePrompt.isPasswordPrompt(line) else { return "not_offered" }
     return nil
   }
 
-  func capture(_ r: PaneFillRequest) -> String? {
-    guard let c = tmux(r, ["capture-pane", "-p", "-J", "-t", r.target.pane]), c.status == 0 else { return nil }
-    return String(decoding: c.out, as: UTF8.self)
+  enum Read { case screen(String), refused, failed }
+
+  func read(_ r: PaneFillRequest) -> Read {
+    switch r.target {
+    case let .tmux(t):
+      guard let c = tmux(t, ["capture-pane", "-p", "-J", "-t", t.pane]), c.status == 0 else { return .failed }
+      return .screen(String(decoding: c.out, as: UTF8.self))
+    case let .cmux(c):
+      switch cmuxCall(r, c, id: requestId(), method: "surface.read_text", params: ["surface_id": c.surface]) {
+      case let .ok(o):
+        guard let res = o["result"] as? [String: Any], let text = res["text"] as? String else { return .failed }
+        return .screen(text)
+      case .refused: return .refused
+      case .failed: return .failed
+      }
+    }
   }
 
-  func tmux(_ r: PaneFillRequest, _ sub: [String], stdin: UnsafeRawBufferPointer? = nil) -> TmuxResult? {
-    tmux.run(bin: r.target.tmuxBin, args: ["-u", "-S", r.target.socket] + sub, stdin: stdin)
+  func tmux(_ t: PaneFillTarget, _ sub: [String], stdin: UnsafeRawBufferPointer? = nil) -> TmuxResult? {
+    tmux.run(bin: t.tmuxBin, args: ["-u", "-S", t.socket] + sub, stdin: stdin)
+  }
+
+  // MARK: cmux socket calls
+
+  enum CmuxReply { case ok([String: Any]), refused, failed }
+
+  /// Every socket call is capped by the frame's own numbers: resultWaitMs (pollMs when that is larger).
+  static func cmuxTimeoutMs(_ r: PaneFillRequest) -> Int { max(r.resultWaitMs, r.pollMs) }
+
+  func cmuxCall(_ r: PaneFillRequest, _ c: PaneFillCmuxTarget, id: String, method: String, params: [String: Any]) -> CmuxReply {
+    guard var d = try? JSONSerialization.data(withJSONObject: ["id": id, "method": method, "params": params], options: [.sortedKeys])
+    else { return .failed }
+    d.append(0x0A)
+    return d.withUnsafeBytes { cmuxCall(r, c, id: id, line: $0) }
+  }
+
+  /// One connection: "auth <socket password>" first when it is set (its one reply: JSON ok:false, or text with
+  /// error/denied/invalid = refused), then the request line, then the reply with our id (ok:true = ok, anything else failed).
+  func cmuxCall(_ r: PaneFillRequest, _ c: PaneFillCmuxTarget, id: String, line: UnsafeRawBufferPointer) -> CmuxReply {
+    guard let conn = cmux.connect(path: c.socketPath, timeoutMs: Self.cmuxTimeoutMs(r)) else { return .failed }
+    defer { conn.close() }
+    if !c.socketPassword.bytes.isEmpty {
+      let prefix = Array("auth ".utf8)
+      var auth = [UInt8]()
+      auth.reserveCapacity(prefix.count + c.socketPassword.bytes.count + 1)   // no regrowth: no unzeroed copy left behind
+      auth += prefix; auth += c.socketPassword.bytes; auth.append(0x0A)
+      defer { UnlockRunner.zero(&auth) }
+      guard auth.withUnsafeBytes({ conn.send($0) }) else { return .failed }
+      guard var reply = conn.readLine() else { return .failed }
+      defer { UnlockRunner.zero(&reply) }
+      if Self.authRefused(reply) { return .refused }
+    }
+    guard conn.send(line) else { return .failed }
+    while let reply = conn.readLine() {
+      guard let o = (try? JSONSerialization.jsonObject(with: Data(reply))) as? [String: Any], o["id"] as? String == id else { continue }
+      return Self.isTrue(o["ok"]) ? .ok(o) : .failed
+    }
+    return .failed
+  }
+
+  static func isTrue(_ v: Any?) -> Bool {
+    guard let n = v as? NSNumber, CFGetTypeID(n) == CFBooleanGetTypeID() else { return false }
+    return n.boolValue
+  }
+
+  /// The cmux auth reply rule (lib/cmux-socket.js): JSON with ok === false, or a non-JSON line naming error/denied/invalid.
+  static func authRefused(_ reply: [UInt8]) -> Bool {
+    let d = Data(reply)
+    if let j = try? JSONSerialization.jsonObject(with: d, options: [.fragmentsAllowed]) {
+      if let o = j as? [String: Any], let n = o["ok"] as? NSNumber, CFGetTypeID(n) == CFBooleanGetTypeID(), !n.boolValue { return true }
+      return false
+    }
+    let text = String(decoding: reply, as: UTF8.self).lowercased()
+    return ["error", "denied", "invalid"].contains { text.contains($0) }
+  }
+
+  /// {"id":…,"method":"surface.send_text","params":{"surface_id":…,"text":…}} + newline, built as bytes: the password is
+  /// JSON-escaped straight into one buffer sized up front (never a Swift String, never regrown). id and surface are plain
+  /// ASCII (our id; a parsed UUID).
+  static func sendTextLine(id: String, surface: String, text: [UInt8]) -> [UInt8] {
+    let head = Array(#"{"id":""#.utf8) + Array(id.utf8) + Array(#"","method":"surface.send_text","params":{"surface_id":""#.utf8)
+      + Array(surface.utf8) + Array(#"","text":""#.utf8)
+    let tail = Array(#""}}"#.utf8) + [0x0A]
+    let widest = Array(#"\u0000"#.utf8).count   // the longest escape of one byte
+    var out = [UInt8]()
+    out.reserveCapacity(head.count + text.count * widest + tail.count)
+    out += head
+    let hex = Array("0123456789abcdef".utf8)
+    for b in text {
+      switch b {
+      case UInt8(ascii: "\""), UInt8(ascii: "\\"): out.append(UInt8(ascii: "\\")); out.append(b)
+      case ..<0x20: out += Array(#"\u00"#.utf8); out.append(hex[Int(b >> 4)]); out.append(hex[Int(b & 0x0F)])
+      default: out.append(b)
+      }
+    }
+    out += tail
+    return out
   }
 }
 
@@ -374,5 +585,98 @@ public struct LiveTTYInspector: PaneTTYInspector {
     guard sysctl(&mib, u_int(mib.count), &buf, &size, nil, 0) == 0 else { return nil }
     count = size / stride
     return Array(buf.prefix(count))
+  }
+}
+
+/// Real cmux socket: AF_UNIX stream, SIGPIPE off, non-blocking with poll() against one deadline for the whole connection.
+public struct LiveCmuxSocket: PaneCmuxSocket {
+  /// sockaddr_un.sun_path size (the path plus its NUL must fit).
+  public static let pathCapacity: Int = { let a = sockaddr_un(); return MemoryLayout.size(ofValue: a.sun_path) }()
+  public init() {}
+  public func connect(path: String, timeoutMs: Int) -> PaneCmuxConnection? {
+    let deadline = DispatchTime.now().uptimeNanoseconds + UInt64(max(0, timeoutMs)) * NSEC_PER_MSEC
+    let p = Array(path.utf8)
+    guard p.count < Self.pathCapacity, !p.contains(0) else { return nil }
+    let fd = socket(AF_UNIX, SOCK_STREAM, 0)
+    guard fd >= 0 else { return nil }
+    let conn = LiveCmuxConnection(fd: fd, deadlineNs: deadline)
+    var one: Int32 = 1
+    _ = setsockopt(fd, SOL_SOCKET, SO_NOSIGPIPE, &one, socklen_t(MemoryLayout<Int32>.size))
+    _ = fcntl(fd, F_SETFL, fcntl(fd, F_GETFL) | O_NONBLOCK)
+    var a = sockaddr_un()
+    a.sun_family = sa_family_t(AF_UNIX)
+    a.sun_len = UInt8(MemoryLayout<sockaddr_un>.size)
+    withUnsafeMutableBytes(of: &a.sun_path) { $0.copyBytes(from: p) }
+    let rc = withUnsafePointer(to: &a) {
+      $0.withMemoryRebound(to: sockaddr.self, capacity: 1) { Darwin.connect(fd, $0, socklen_t(MemoryLayout<sockaddr_un>.size)) }
+    }
+    if rc != 0 {
+      guard errno == EINPROGRESS, conn.wait(Int16(POLLOUT)) else { conn.close(); return nil }
+      var err: Int32 = 0
+      var len = socklen_t(MemoryLayout<Int32>.size)
+      guard getsockopt(fd, SOL_SOCKET, SO_ERROR, &err, &len) == 0, err == 0 else { conn.close(); return nil }
+    }
+    return conn
+  }
+}
+
+final class LiveCmuxConnection: PaneCmuxConnection {
+  let fd: Int32
+  let deadlineNs: UInt64
+  var buf: [UInt8] = []
+  var open = true
+  init(fd: Int32, deadlineNs: UInt64) { self.fd = fd; self.deadlineNs = deadlineNs }
+  deinit { close() }
+
+  /// Waits for the event until the deadline; false = timed out or failed.
+  func wait(_ events: Int16) -> Bool {
+    while true {
+      let now = DispatchTime.now().uptimeNanoseconds
+      guard now < deadlineNs else { return false }
+      let ms = Int32(clamping: (deadlineNs - now + NSEC_PER_MSEC - 1) / NSEC_PER_MSEC)
+      var p = pollfd(fd: fd, events: events, revents: 0)
+      let n = poll(&p, 1, ms)
+      if n < 0 && errno == EINTR { continue }
+      return n > 0 && (p.revents & (events | Int16(POLLHUP))) != 0
+    }
+  }
+
+  func send(_ bytes: UnsafeRawBufferPointer) -> Bool {
+    guard open, let base = bytes.baseAddress else { return false }
+    var off = 0
+    while off < bytes.count {
+      let n = Darwin.write(fd, base + off, bytes.count - off)
+      if n > 0 { off += n; continue }
+      if n < 0 && errno == EINTR { continue }
+      guard n < 0 && errno == EAGAIN, wait(Int16(POLLOUT)) else { return false }
+    }
+    return true
+  }
+
+  func readLine() -> [UInt8]? {
+    guard open else { return nil }
+    var chunk = [UInt8](repeating: 0, count: Int(getpagesize()))
+    defer { UnlockRunner.zero(&chunk) }
+    while true {
+      if let i = buf.firstIndex(of: 0x0A) {
+        let line = Array(buf[..<i])
+        let rest = Array(buf[(i + 1)...])
+        UnlockRunner.zero(&buf); buf = rest
+        if line.contains(where: { $0 != 0x20 && $0 != 0x09 && $0 != 0x0D }) { return line }
+        continue
+      }
+      let n = Darwin.read(fd, &chunk, chunk.count)
+      if n > 0 { buf += chunk[..<n]; continue }
+      if n == 0 { return nil }
+      if errno == EINTR { continue }
+      guard errno == EAGAIN, wait(Int16(POLLIN)) else { return nil }
+    }
+  }
+
+  func close() {
+    guard open else { return }
+    open = false
+    UnlockRunner.zero(&buf)
+    Darwin.close(fd)
   }
 }

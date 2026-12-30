@@ -1149,13 +1149,18 @@ if args.contains("--request") {
   // p64 PF4: one-shot pane password fill. argv is only --pane-fill; the frame is ONE JSON line on stdin (read capped at
   // PaneFillWire.maxLineBytes; more = bad_request). One JSON line on stdout {"result","verified","returnPosted"}, exit 0
   // for any result. stderr: fixed words and the result code only. The order and every refusal live in PaneFill.
+  // A cmux frame carries the cmux socket password: the raw frame bytes are zeroed as soon as it is parsed.
   let outcome: PaneFillOutcome
-  switch PaneFillWire.parse(readPaneFillFrame()) {
+  var frame = readPaneFillFrame()
+  let parsed = PaneFillWire.parse(frame)
+  frame.resetBytes(in: 0..<frame.count)
+  switch parsed {
   case .bad: outcome = .refused("bad_request")
   case .notOffered: outcome = .refused("not_offered")
   case let .request(r):
     outcome = PaneFill(opener: UnlockKeyFillOpener(loadKey: { try UnlockKeyStore(store: LoginKeychain()).load() }),
-                       verifier: ODUnlockVerifier(), tty: LiveTTYInspector(), tmux: LiveTmuxRunner()).run(r)
+                       verifier: ODUnlockVerifier(), tty: LiveTTYInspector(), tmux: LiveTmuxRunner(), cmux: LiveCmuxSocket(),
+                       log: { log($0) }).run(r)
   }
   log("pane-fill: result=\(outcome.result)")
   print(outcome.json)
