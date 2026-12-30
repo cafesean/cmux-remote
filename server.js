@@ -1151,6 +1151,26 @@ async function handleApi(req, res, u) {
     try { res.end(); } catch (_) {}
     return;
   }
+  // p64 pane password fill: fill_begin {machine, paneId} -> fill_challenge | fill_result; fill {machine, paneId, opId,
+  // challengeId, envelope, credentialVersion} -> fill_result; GET status. The body names the target, never who asks.
+  if (req.method === 'POST' && (p === '/api/cmux/pane/fill_begin' || p === '/api/cmux/pane/fill')) {
+    return readBody(req, (b) => {
+      if (!b || typeof b !== 'object') return sendJson(res, 400, { error: 'bad_json' });
+      const m = findMachine(b.machine);
+      if (!m) return sendJson(res, 404, { error: 'no_machine' });
+      const c = paneFillConn(req, u, m.id);
+      if (!c) return sendJson(res, 403, { t: 'fill_result', result: 'mismatch' });
+      const msg = { ...b, screen: undefined };   // a screen fill rides the viewer socket (control), never this route
+      Promise.resolve(p.endsWith('fill_begin') ? paneFill.begin(msg, c) : paneFill.run(msg, c))
+        .then((r) => sendJson(res, 200, r), () => sendJson(res, 200, { t: 'fill_result', reqId: b.reqId, opId: b.opId, result: 'unknown' }));
+    });
+  }
+  if (req.method === 'GET' && p === '/api/cmux/pane/fill/status') {
+    const m = findMachine(u.searchParams.get('machine'));
+    const c = m && paneFillConn(req, u, m.id);
+    if (!c) return sendJson(res, 404, { t: 'fill_result', result: 'unknown_op' });
+    return sendJson(res, 200, paneFill.status({ opId: u.searchParams.get('opId') }, c));
+  }
   if (req.method === 'POST' && p === '/api/cmux/send') {
     return readBody(req, (b) => {
       if (!b) return sendJson(res, 400, { error: 'bad_json' });
@@ -1632,7 +1652,53 @@ try {
   const w = fs.watch(unlockStateDir, (ev, name) => { if (name === unlockRunLib.SWITCH_FILE) { try { unlockRun.switchChanged(); } catch (_) {} } });
   w.on('error', () => {}); if (w.unref) w.unref();
 } catch (_) { /* no state folder yet: the gate re-read covers it */ }
+// p64 password fill (specs §§ 2.2-2.8). Same state folder and the p58 enrolment (the saved password is the p58 item),
+// its OWN challenge store, counter and Mac switch (fill-switch.json, default off, Bridge menu only). The machine's
+// bridge checks the target and runs the one-shot helper (POST /cmux/pane/fill/check, /cmux/pane/fill/open).
+const paneFillLib = require('./lib/pane-fill');
+const paneFillBridge = async (machineId, route, body, timeout) => {
+  const m = findMachine(machineId); if (!m) return null;
+  const r = await bridge(m, route, { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify(body), timeout });
+  if (r.status === 404) return { result: 'bridge_too_old', verified: false, bridgeSide: true };
+  return r.ok ? r.json().catch(() => null) : null;
+};
+const paneFill = paneFillLib.createPaneFill({
+  stateDir: unlockStateDir,
+  unlock: unlockLib.createUnlock({ keyId: () => { const r = unlockLib.readPublicRecord(unlockStateDir); return r ? r.keyId : null; } }),
+  enrolment: (deviceId, machineId) => unlockRunLib.readEnrolment(unlockStateDir, deviceId, machineId),
+  readiness: async ({ machineId }) => {
+    const m = findMachine(machineId); if (!m) return { ready: false, reason: 'helper_unavailable' };
+    const r = await bridge(m, '/cmux/screen/unlock/ready', { timeout: 5000 });
+    if (r.status === 404) return { ready: false, reason: 'bridge_too_old' };
+    return r.ok ? r.json() : { ready: false, reason: 'helper_unavailable' };
+  },
+  check: async ({ machineId, paneId, screen }) => (await paneFillBridge(machineId, '/cmux/pane/fill/check', screen ? { screen: true } : { surface: paneId },
+    require('./config/limits').LIMITS.fill.checkMs * 2)) || { result: 'not_offered', why: 'check_failed' },
+  helper: {
+    fill: async (frame, where) => (await paneFillBridge(frame.machineId, '/cmux/pane/fill/open',
+      { frame, where: where && where.screen ? { screen: true } : { surface: where && where.paneId } }, require('./config/limits').LIMITS.fill.helperResultMs + 2000))
+      || { result: 'unknown', bridgeSide: true },
+  },
+  // Part 3: two confirmed rejections remove the saved password (the enrolment of that device on that Mac).
+  onRemove: ({ deviceId, machineId }) => unlockRunLib.removeEnrolments(unlockStateDir, { deviceId, machineId }),
+  log: (msg) => console.log(`${new Date().toISOString()} ${msg}`),
+});
+paneFill.switchChanged();
+try {
+  const w = fs.watch(unlockStateDir, (ev, name) => { if (name === paneFillLib.SWITCH_FILE) { try { paneFill.switchChanged(); } catch (_) {} } });
+  w.on('error', () => {}); if (w.unref) w.unref();
+} catch (_) { /* no state folder yet: every gate re-reads the switch */ }
+// A pane fill over HTTP: identity from the device credential only (never the body). A pane has no viewer socket, so
+// the "session" is the device key itself; control is not an RD idea for a pane (the paired device may type there).
+function paneFillConn(req, u, machineId) {
+  const cred = planCred(req, u);
+  const dev = cred.kind === 'device' ? pairing.byId(cred.dev.id) : null;
+  if (!dev || dev.keyHash !== cred.dev.keyHash) return null;
+  const credOk = () => { const c = planCred(req, u); const d = c.kind === 'device' ? pairing.byId(c.dev.id) : null; return !!d && d.id === dev.id && d.keyHash === dev.keyHash; };
+  return { deviceId: dev.id, sessionId: 'key:' + dev.keyHash, machineId, credOk, control: () => true };
+}
 const screenWs = require('./lib/screen-ws').createScreenWs({
+  paneFill,
   serverToken: () => SERVER_TOKEN, authed, findMachine, accept: wsLib.accept, refuse: wsLib.refuse,
   // p58 U6: unlock messages; the device id is rebuilt from the connection's credential on every call, never the body.
   unlock: unlockRun,

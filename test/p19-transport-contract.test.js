@@ -168,6 +168,9 @@ function cases() {
     '/api/cmux/browser/zoom': [post('/api/cmux/browser/zoom', { surface: I.sfA1, dir: 'in' })],
     '/api/cmux/browser/unhideframe': [post('/api/cmux/browser/unhideframe', { surface: I.sfA1 })],
     '/api/cmux/screen/info': [json('GET', '/api/cmux/screen/info')],
+    // p64 pane password fill: the contract token is no device credential, so both transports refuse the same way
+    '/api/cmux/pane/fill': [post('/api/cmux/pane/fill', { paneId: I.sfA1, opId: 'op-1', credentialVersion: 1 }), post('/api/cmux/pane/fill_begin', { paneId: I.sfA1 })],
+    '/api/cmux/pane/fill/status': [json('GET', '/api/cmux/pane/fill/status?machine=default&opId=op-1')],
     '/api/cmux/screen/shot': [json('GET', '/api/cmux/screen/shot?display=1')],
     '/api/cmux/screen/dialogs': [json('GET', '/api/cmux/screen/dialogs')],   // p41 D135
     '/api/cmux/screen/tap': [post('/api/cmux/screen/tap', { fx: 0.5, fy: 0.5 })],

@@ -475,6 +475,8 @@ const health = require('./lib/health').createHealth({
     return { ready: cap.ready === true, reason: cap.reason, ...(Number.isInteger(cap.macOS) ? { macOS: cap.macOS } : {}), macSwitch: cap.macSwitch,
       enrolled: require('./lib/unlock-run').countEnrolments(UNLOCK_STATE_DIR) };
   },
+  // p64 PF8: password fill (own Mac switch, default off) from the same /cmux/screen/info capability.
+  fill: async () => { const r = await macScreen.info(); const f = r && r.status === 200 && r.body ? r.body.fill : null; return f && typeof f === 'object' ? f : null; },
   ...(IN_APP_BUNDLE ? {
     agentExePaths: () => require('./lib/single-copy').agentExePaths(),
     reconcile: reconcileBridge,
@@ -2785,7 +2787,26 @@ const UNLOCK_PUB_PATH = require('./lib/hm-home').statePath(require('./lib/unlock
 const UNLOCK_STATE_DIR = path.dirname(UNLOCK_PUB_PATH);
 require('./lib/unlock').ensureUnlockKey({ pubPath: UNLOCK_PUB_PATH,
   lookup: () => require('./lib/screen-stream').helperLookup({ run: () => { throw new Error('no build'); } }) }).catch(() => {});
+// p64: pane / system-box password fill, Bridge side (lib/pane-fill.js). Reads only; the helper types.
+const paneFillLib = require('./lib/pane-fill');
+const paneFillHelper = paneFillLib.createFillHelper({ get bin() { const h = require('./lib/screen-stream').helperLookup({ run: () => { throw new Error('no build'); } }); return h && !h.error ? h.bin : null; } });
+async function paneFillCheck(b) {
+  if (b && b.screen === true) {
+    if (!macScreen.flags.control) return { result: 'not_offered', why: 'rd_off' };
+    const r = await macScreen.info().catch(() => null);
+    const j = r && r.status === 200 && r.body ? r.body : null;
+    return paneFillLib.checkScreen(j && { locked: j.locked, secureInput: j.secureInput, secureInputOwner: j.secureInputOwner }, !!(j && j.focusSecure));
+  }
+  const surface = b && typeof b.surface === 'string' ? b.surface : '';
+  if (!surface) return { result: 'bad_request', why: 'no_surface' };
+  return paneFillLib.checkPane({ ...paneFillLib.tmuxPaneIo(), resolve: async () => {
+    // A tmux-only surface or a cmux pane attached to tmux. A plain cmux pane has no argument-free route yet: no offer.
+    const t = tmuxCli ? null : ((await sessionRoutes.tmuxTarget(surface)) || (await sessionRoutes.tmuxKeyTarget(surface)));
+    return t && t.socket && t.pane ? { kind: 'tmux', tmuxBin: require('./lib/tmux-cli').resolveTmuxBin(process.env.TMUX_BIN || ''), socket: t.socket, pane: t.pane } : { kind: 'cmux' };
+  } }, surface);
+}
 const macScreen = require('./lib/mac-screen').createMacScreen({ childEnv: () => secretsIn.childEnv(),
+  fillCapability: (unlockCap) => paneFillLib.fillCapability({ stateDir: UNLOCK_STATE_DIR, unlockCap }),
   fitAvailability: () => fitWatchdog.availability(),
   // p58 U6 (§ 13.18-A): unlock capability in /cmux/screen/info (ready/reason, switch, keyId; never a secret).
   unlockCapability: ({ axTrusted }) => require('./lib/unlock-run').unlockCapability({ stateDir: UNLOCK_STATE_DIR, darwinRelease: os.release(),
@@ -3572,6 +3593,23 @@ function dispatchCmux(req, res, u) {
   if (req.method === 'GET' && p === '/cmux/screen/unlock/lock') return macScreen.lockState({ fresh: true }).then((ls) => send(res, 200, { locked: ls && typeof ls.locked === 'boolean' ? ls.locked : null }), () => send(res, 502, { error: 'screen_failed' }));
   // p58 U6e: readiness (§ 13.18-L, same source as /cmux/screen/info `unlock`) and the setup account probe (console
   // user vs this Bridge's process user). Ids only, never a secret.
+  // p64 PF3/PF5 (specs § 2.3, § 2.8): the Bridge's own check of a fill target, and the hand-off to the one-shot helper
+  // (hm-screen-stream --pane-fill, the frame on stdin). The server gates, accounts and issues the challenge; it never
+  // decides the target: the open re-checks here and sends the helper THIS read, never the target the body names.
+  if (req.method === 'POST' && p === '/cmux/pane/fill/check') {
+    return cmuxReadBody(req, (b) => { paneFillCheck(b).then((r) => send(res, 200, r), () => send(res, 200, { result: 'not_offered', why: 'check_failed' })); }, 1024);
+  }
+  if (req.method === 'POST' && p === '/cmux/pane/fill/open') {
+    return cmuxReadBody(req, (b) => {
+      if (!b || typeof b !== 'object' || !b.frame || typeof b.frame !== 'object') return send(res, 400, { error: 'bad_json' });
+      paneFillCheck(b.where || {}).then((c) => {
+        if (!c.ok) return send(res, 200, { result: c.result, verified: false, bridgeSide: true });
+        const sent = b.frame.target || {};
+        if (c.target.kind !== sent.kind || (c.target.kind === 'tmux' && c.target.promptHash !== sent.promptHash)) return send(res, 200, { result: 'prompt_gone', verified: false, bridgeSide: true });
+        return paneFillHelper.fill({ ...b.frame, target: c.target }).then((r) => send(res, 200, r));
+      }).catch(() => send(res, 200, { result: 'helper_crashed', bridgeSide: true }));
+    }, require('./config/limits').LIMITS.fill.helperFrameMaxBytes);
+  }
   if (req.method === 'GET' && p === '/cmux/screen/unlock/ready') {
     const ur = require('./lib/unlock-run');
     return Promise.all([macScreen.info().catch(() => null), ur.consoleProbe(require('./config/limits').LIMITS.unlock)])
