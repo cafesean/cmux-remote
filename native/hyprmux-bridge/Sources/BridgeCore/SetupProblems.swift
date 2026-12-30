@@ -112,7 +112,8 @@ public enum SetupProblems {
   public static let permissionsStepsAxOverride: [String] = [
     "Open the HyprMux Bridge menu and choose Allow Screen Recording… or Allow Accessibility….",
     "Screen Recording: in System Settings > Privacy & Security > Screen & System Audio Recording, turn on HyprMux Bridge.",
-    "Accessibility: " + axOverrideStep,
+    // Word for word lib/mac-screen.js TURN_ON_STEPS_AX_OVERRIDE (lower-case "in" after the colon; the test reads this literal).
+    "Accessibility: in System Settings > Privacy & Security > System & App Protection Override, click +, choose Recently Requested > HyprMux Bridge, click Override System Protections and confirm with your Mac password.",
     "If macOS asks, quit and reopen HyprMux Bridge.",
   ]
 
