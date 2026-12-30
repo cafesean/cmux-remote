@@ -1,0 +1,78 @@
+{
+  "v": 1,
+  "note": "p58 U5 canonical envelope context (HPKE info, also the AEAD AAD), specs § 13.18-I: 1-byte format version 0x01, then 2-byte big-endian length-prefixed UTF-8 fields machineId, deviceId, op, credentialVersion (decimal), keyId, challengeId, then the raw 16-byte nonce (also length-prefixed). valid[0..1] are the contexts of p58-u5-app-sealed.json (app RSUnlockSeal) and p58-u5-bridge-sealed.json, byte-identical; valid[2] pins length = UTF-8 bytes. invalid[] must encode to nothing. Example values only.",
+  "valid": [
+    {
+      "machineId": "example-mac-1",
+      "deviceId": "example-ipad-1",
+      "op": "unlock",
+      "credentialVersion": 1,
+      "keyId": "59315979c5226bde",
+      "challengeId": "ch-example-1",
+      "nonceHex": "000102030405060708090a0b0c0d0e0f",
+      "infoHex": "01000d6578616d706c652d6d61632d31000e6578616d706c652d697061642d310006756e6c6f636b000131001035393331353937396335323236626465000c63682d6578616d706c652d310010000102030405060708090a0b0c0d0e0f"
+    },
+    {
+      "machineId": "example-mac-2",
+      "deviceId": "example-ipad-2",
+      "op": "setup_verify",
+      "credentialVersion": 3,
+      "keyId": "59315979c5226bde",
+      "challengeId": "ch-example-2",
+      "nonceHex": "101112131415161718191a1b1c1d1e1f",
+      "infoHex": "01000d6578616d706c652d6d61632d32000e6578616d706c652d697061642d32000c73657475705f766572696679000133001035393331353937396335323236626465000c63682d6578616d706c652d320010101112131415161718191a1b1c1d1e1f"
+    },
+    {
+      "machineId": "example-mäc-3",
+      "deviceId": "example-ipad-3",
+      "op": "setup_verify",
+      "credentialVersion": 12,
+      "keyId": "59315979c5226bde",
+      "challengeId": "ch-example-3",
+      "nonceHex": "f0e0d0c0b0a090807060504030201000",
+      "infoHex": "01000e6578616d706c652d6dc3a4632d33000e6578616d706c652d697061642d33000c73657475705f76657269667900023132001035393331353937396335323236626465000c63682d6578616d706c652d330010f0e0d0c0b0a090807060504030201000"
+    }
+  ],
+  "invalid": [
+    {
+      "why": "unknown op",
+      "machineId": "example-mac-1",
+      "deviceId": "example-ipad-1",
+      "op": "type",
+      "credentialVersion": 1,
+      "keyId": "59315979c5226bde",
+      "challengeId": "ch-example-1",
+      "nonceHex": "000102030405060708090a0b0c0d0e0f"
+    },
+    {
+      "why": "nonce not 16 bytes",
+      "machineId": "example-mac-1",
+      "deviceId": "example-ipad-1",
+      "op": "unlock",
+      "credentialVersion": 1,
+      "keyId": "59315979c5226bde",
+      "challengeId": "ch-example-1",
+      "nonceHex": "000102030405060708090a0b0c0d0e"
+    },
+    {
+      "why": "empty field",
+      "machineId": "",
+      "deviceId": "example-ipad-1",
+      "op": "unlock",
+      "credentialVersion": 1,
+      "keyId": "59315979c5226bde",
+      "challengeId": "ch-example-1",
+      "nonceHex": "000102030405060708090a0b0c0d0e0f"
+    },
+    {
+      "why": "negative credentialVersion",
+      "machineId": "example-mac-1",
+      "deviceId": "example-ipad-1",
+      "op": "setup_verify",
+      "credentialVersion": -1,
+      "keyId": "59315979c5226bde",
+      "challengeId": "ch-example-1",
+      "nonceHex": "000102030405060708090a0b0c0d0e0f"
+    }
+  ]
+}
