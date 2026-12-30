@@ -18,7 +18,10 @@ final class SetupChecklistU13Tests: XCTestCase {
     XCTAssertTrue(row.title.contains("System & App Protection Override"), row.title)
     XCTAssertEqual(axRow(.askedOff, 27).detail, SetupProblems.axOverrideStep)
     XCTAssertTrue(SetupProblems.axOverrideStep.contains("Recently Requested > HyprMux Bridge, click Override System Protections"))
-    XCTAssertTrue(SetupProblems.fallbackSteps("permissions", macOSMajor: 27)!.contains { $0.hasSuffix(SetupProblems.axOverrideStep) })
+    // Same words as the checklist sentence; in the steps list it follows "Accessibility: " with a lower-case "in",
+    // word for word the health row (lib/mac-screen.js TURN_ON_STEPS_AX_OVERRIDE, test/p58-u13-ax-settings-path.test.js).
+    let s = SetupProblems.axOverrideStep
+    XCTAssertTrue(SetupProblems.fallbackSteps("permissions", macOSMajor: 27)!.contains("Accessibility: " + s.prefix(1).lowercased() + s.dropFirst()))
   }
 
   func testMacOS26AndOlderKeepTheToggleWords() {
