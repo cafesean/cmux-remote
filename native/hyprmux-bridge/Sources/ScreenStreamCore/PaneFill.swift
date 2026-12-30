@@ -195,13 +195,11 @@ public struct UnlockKeyFillOpener: PaneFillOpener {
     self.loadKey = loadKey; self.os = os
   }
   public func open(_ r: PaneFillRequest, nowMs: Double) -> Result<[UInt8], PaneFillOpenFailure> {
-    let key: Curve25519.KeyAgreement.PrivateKey
-    do {
-      guard let k = try loadKey() else { return .failure(.helperUnavailable) }
-      key = k
-    } catch { return .failure(.helperUnavailable) }
-    guard UnlockKeyId.of(publicKeyRaw: key.publicKey.rawRepresentation) == r.context.keyId else { return .failure(.keyChanged) }
-    switch UnlockOpen.open(envelopeB64: r.envelope, context: r.context, expectedKeyId: r.context.keyId, privateKey: key,
+    let loaded: Curve25519.KeyAgreement.PrivateKey?
+    do { loaded = try loadKey() } catch { return .failure(.helperUnavailable) }
+    guard let agreement = loaded else { return .failure(.helperUnavailable) }
+    guard UnlockKeyId.of(publicKeyRaw: agreement.publicKey.rawRepresentation) == r.context.keyId else { return .failure(.keyChanged) }
+    switch UnlockOpen.open(envelopeB64: r.envelope, context: r.context, expectedKeyId: r.context.keyId, privateKey: agreement,
                            ledger: UnlockNonceLedger(), expiresAtMs: r.expiresAtMs, nowMs: nowMs, os: os) {
     case let .success(b): return .success(b)
     case .failure(.keyIdMismatch): return .failure(.keyChanged)
