@@ -258,23 +258,8 @@ func cursorReport() -> [String: Any] {
 struct CursorImage { let png: [UInt8]; let hotX: UInt16; let hotY: UInt16 }
 
 func currentCursorImage() -> CursorImage? {
-  guard let c = NSCursor.currentSystem else { return nil }
-  let img = c.image, s = img.size
-  guard s.width > 0, s.height > 0 else { return nil }
-  let k = min(1, 64 / max(s.width, s.height))
-  let wPt = s.width * k, hPt = s.height * k
-  let pw = max(Int((wPt * 2).rounded()), 1), ph = max(Int((hPt * 2).rounded()), 1)
-  guard let rep = NSBitmapImageRep(bitmapDataPlanes: nil, pixelsWide: pw, pixelsHigh: ph, bitsPerSample: 8, samplesPerPixel: 4,
-                                   hasAlpha: true, isPlanar: false, colorSpaceName: .deviceRGB, bytesPerRow: 0, bitsPerPixel: 0),
-        let ctx = NSGraphicsContext(bitmapImageRep: rep) else { return nil }
-  rep.size = NSSize(width: wPt, height: hPt)
-  NSGraphicsContext.saveGraphicsState()
-  NSGraphicsContext.current = ctx
-  img.draw(in: NSRect(x: 0, y: 0, width: wPt, height: hPt), from: .zero, operation: .copy, fraction: 1)
-  NSGraphicsContext.restoreGraphicsState()
-  guard let png = rep.representation(using: .png, properties: [:]) else { return nil }
-  func px(_ v: CGFloat, _ cap: Int) -> UInt16 { UInt16(min(max(Int((v * k * 2).rounded()), 0), cap - 1)) }
-  return CursorImage(png: [UInt8](png), hotX: px(c.hotSpot.x, pw), hotY: px(c.hotSpot.y, ph))
+  guard let c = NSCursor.currentSystem, let r = CursorRender.png(image: c.image, hotSpot: c.hotSpot) else { return nil }
+  return CursorImage(png: r.png, hotX: r.hotX, hotY: r.hotY)
 }
 
 // MARK: probe
