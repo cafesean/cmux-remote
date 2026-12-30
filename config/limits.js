@@ -224,6 +224,8 @@ const LIMITS = Object.freeze({
     resultWaitMs: 4000,           // helper: after the one Return, wait this long for the prompt line to leave
     pollMs: 100,                  // helper: prompt re-read cadence while it waits
     checkMs: 3000,                // each pane read (capture-pane, pane_tty, stty, ps) gives up after this
+    readMaxBytes: 1048576,        // stdout cap of one pane read (screen, stty, ps -t)
+    treeMs: 12000,                // the `cmux tree` read that names a plain cmux pane's terminal (bridge.js loadTree uses the same)
     resultsMax: 32,               // final results kept for fill_status (oldest dropped)
     opIdMaxChars: 64,             // an opId or paneId longer than this is bad_request
     paneIdMaxChars: 128,

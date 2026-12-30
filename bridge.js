@@ -2790,6 +2790,18 @@ require('./lib/unlock').ensureUnlockKey({ pubPath: UNLOCK_PUB_PATH,
 // p64: pane / system-box password fill, Bridge side (lib/pane-fill.js). Reads only; the helper types.
 const paneFillLib = require('./lib/pane-fill');
 const paneFillHelper = paneFillLib.createFillHelper({ get bin() { const h = require('./lib/screen-stream').helperLookup({ run: () => { throw new Error('no build'); } }); return h && !h.error ? h.bin : null; } });
+// The reads of a plain cmux pane: the screen through `cmux read-screen` (the send self-check's read), the terminal from
+// the one process whose environment names the surface. tmux targets keep the tmux reads.
+function paneFillCmuxIo() {
+  const io = paneFillLib.tmuxPaneIo();
+  const L = require('./config/limits').LIMITS.fill;
+  return {
+    screen: (t) => (t.kind === 'cmux' ? cmuxP(['read-screen', '--surface', t.surface], L.checkMs) : io.screen(t)),
+    tty: async (t) => (t.kind === 'cmux'
+      ? paneFillLib.ttyFromTree(await cmuxP(['tree', '--all', '--json', '--id-format', 'both'], L.treeMs), t.surface)
+      : io.tty(t)),
+  };
+}
 async function paneFillCheck(b) {
   if (b && b.screen === true) {
     if (!macScreen.flags.control) return { result: 'not_offered', why: 'rd_off' };
@@ -2799,11 +2811,13 @@ async function paneFillCheck(b) {
   }
   const surface = b && typeof b.surface === 'string' ? b.surface : '';
   if (!surface) return { result: 'bad_request', why: 'no_surface' };
-  return paneFillLib.checkPane({ ...paneFillLib.tmuxPaneIo(), resolve: async () => {
-    // A tmux-only surface or a cmux pane attached to tmux. A plain cmux pane has no argument-free route yet: no offer.
-    const t = tmuxCli ? null : ((await sessionRoutes.tmuxTarget(surface)) || (await sessionRoutes.tmuxKeyTarget(surface)));
-    return t && t.socket && t.pane ? { kind: 'tmux', tmuxBin: require('./lib/tmux-cli').resolveTmuxBin(process.env.TMUX_BIN || ''), socket: t.socket, pane: t.pane } : { kind: 'cmux' };
-  } }, surface);
+  return paneFillLib.checkPane({ run: paneFillLib.defaultRun, resolve: async () => {
+    // A tmux-only surface or a cmux pane attached to tmux types through tmux; a plain cmux pane through the cmux socket
+    // (the helper's own connection, never `cmux send` argv). The tmux-cli backend (headless) has no fill yet.
+    if (tmuxCli) return { kind: 'tmux-cli' };
+    const t = (await sessionRoutes.tmuxTarget(surface)) || (await sessionRoutes.tmuxKeyTarget(surface));
+    return t && t.socket && t.pane ? { kind: 'tmux', tmuxBin: require('./lib/tmux-cli').resolveTmuxBin(process.env.TMUX_BIN || ''), socket: t.socket, pane: t.pane } : { kind: 'cmux', surface };
+  }, ...paneFillCmuxIo() }, surface);
 }
 const macScreen = require('./lib/mac-screen').createMacScreen({ childEnv: () => secretsIn.childEnv(),
   fillCapability: (unlockCap) => paneFillLib.fillCapability({ stateDir: UNLOCK_STATE_DIR, unlockCap }),
@@ -3605,8 +3619,12 @@ function dispatchCmux(req, res, u) {
       paneFillCheck(b.where || {}).then((c) => {
         if (!c.ok) return send(res, 200, { result: c.result, verified: false, bridgeSide: true });
         const sent = b.frame.target || {};
-        if (c.target.kind !== sent.kind || (c.target.kind === 'tmux' && c.target.promptHash !== sent.promptHash)) return send(res, 200, { result: 'prompt_gone', verified: false, bridgeSide: true });
-        return paneFillHelper.fill({ ...b.frame, target: c.target }).then((r) => send(res, 200, r));
+        if (c.target.kind !== sent.kind || (c.target.kind !== 'screen' && c.target.promptHash !== sent.promptHash)) return send(res, 200, { result: 'prompt_gone', verified: false, bridgeSide: true });
+        // cmux: the helper opens its own socket connection with the Bridge's socket auth (this Mac only; never sent
+        // to the server, never logged).
+        let target = c.target;
+        if (target.kind === 'cmux') { const a = secretsIn.cmuxSocketAuth(); target = { ...target, socketPath: a.path || path.join(os.homedir(), '.local', 'state', 'cmux', 'cmux.sock'), socketPassword: a.password || '' }; }
+        return paneFillHelper.fill({ ...b.frame, target }).then((r) => send(res, 200, r));
       }).catch(() => send(res, 200, { result: 'helper_crashed', bridgeSide: true }));
     }, require('./config/limits').LIMITS.fill.helperFrameMaxBytes);
   }

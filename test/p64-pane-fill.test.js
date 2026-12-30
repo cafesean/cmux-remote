@@ -294,6 +294,106 @@ test('PF4 the helper stdin cap equals LIMITS.fill.helperFrameMaxBytes (Swift Pan
   assert.ok(Buffer.byteLength(JSON.stringify({ v: 1, envelope: 'A'.repeat(LIMITS.unlock.envelopeMaxB64), target: { tty: '/dev/ttys0000' } })) < LIMITS.fill.helperFrameMaxBytes);
 });
 
+
+// ---- lane owner 2026-12-31: plain cmux panes are fillable (same checks), and RD socket replies echo reqId/opId -------
+const UUID = '0E570B10-0000-4000-8000-00000000C0DE';
+// cmux tree --all --json --id-format both, cut down to the fields read (example ids only)
+const tree = (surfaces) => JSON.stringify({ windows: [{ workspaces: [{ panes: [{ id: 'P1', surfaces }] }] }] });
+test('PF3 cmux pane terminal: cmux tree record for that surface id; none, null, an odd value or two records fail closed', () => {
+  assert.strictEqual(pf.ttyFromTree(tree([{ id: UUID, ref: 'surface:1', tty: 'ttys004' }, { id: UUID + 'X', tty: 'ttys009' }]), UUID), '/dev/ttys004');
+  assert.strictEqual(pf.ttyFromTree(tree([{ id: UUID, tty: '/dev/ttys004' }]), UUID), '/dev/ttys004');
+  assert.strictEqual(pf.ttyFromTree(tree([{ id: UUID, tty: null }]), UUID), null);          // tmux-attached panes today: no record
+  assert.strictEqual(pf.ttyFromTree(tree([{ id: UUID, tty: '/dev/disk0' }]), UUID), null);
+  assert.strictEqual(pf.ttyFromTree(tree([{ id: UUID, tty: 'ttys004' }, { id: UUID, tty: 'ttys005' }]), UUID), null);
+  assert.strictEqual(pf.ttyFromTree(tree([]), UUID), null);
+  assert.strictEqual(pf.ttyFromTree('not json', UUID), null);
+  assert.strictEqual(pf.ttyFromTree(tree([{ id: 'surface:1', tty: 'ttys004' }]), 'surface:1'), null);
+});
+
+test('PF3 cmux pane: echo off + allowed program = offer with a cmux target; echo on, ssh, bad id, tmux-cli backend = none', async () => {
+  const deps = (o) => { const d = paneDeps(o); return { ...d, resolve: async () => (o && o.kindOverride) || { kind: 'cmux', surface: UUID } }; };
+  assert.deepStrictEqual(await pf.checkPane(deps(), UUID), { ok: true, target: { kind: 'cmux', surface: UUID, tty: '/dev/ttys012', promptHash: pf.promptHash('[sudo] password for example:') } });
+  assert.deepStrictEqual(await pf.checkPane(deps({ stty: 'lflags: icanon echo' }), UUID), { result: 'not_offered', why: 'echo_on' });
+  assert.deepStrictEqual(await pf.checkPane(deps({ ps: '  9 9 9 ssh\n' }), UUID), { result: 'not_offered', why: 'foreground' });
+  assert.deepStrictEqual(await pf.checkPane(deps({ tty: null }), UUID), { result: 'not_offered', why: 'no_tty' });
+  assert.deepStrictEqual(await pf.checkPane(deps({ kindOverride: { kind: 'cmux', surface: 'surface:12' } }), UUID), { result: 'not_offered', why: 'backend' });
+  assert.deepStrictEqual(await pf.checkPane(deps({ kindOverride: { kind: 'tmux-cli' } }), UUID), { result: 'not_offered', why: 'backend' });
+  // the op carries the cmux target to the helper exactly as checked
+  const r = rig();
+  r.pd.resolve = async () => ({ kind: 'cmux', surface: UUID });
+  assert.strictEqual((await fillOnce(r, { paneId: UUID })).result, 'ok');
+  assert.deepStrictEqual(r.frames[0].target, { kind: 'cmux', surface: UUID, tty: '/dev/ttys012', promptHash: pf.promptHash('[sudo] password for example:') });
+});
+
+test('PF3 cmux rig: the terminal cmux names for the surface (tree record) gets the real stty/ps checks; echo off + allowed = offer, echo on or other program = none', { skip: !tmuxBin() && 'tmux not installed' }, async () => {
+  const bin = tmuxBin(), dir = tmp(), sock = path.join(dir, 's');
+  const t = (...a) => execFileSync(bin, ['-S', sock, ...a], { encoding: 'utf8', env: { ...process.env, TMUX: '', TMUX_PANE: '' } });
+  const io = pf.tmuxPaneIo();
+  const silentId = '0E570B10-0000-4000-8000-0000000051E7', loudId = '0E570B10-0000-4000-8000-00000000A0D1';
+  try {
+    t('new-session', '-d', '-s', 'p64c', '-x', '100', '-y', '20', 'sh', '-c', 'stty -echo; printf "Password: "; IFS= read -r x; sleep 30');
+    t('split-window', '-t', 'p64c:0', 'sh', '-c', 'printf "Password: "; IFS= read -r x; sleep 30');
+    const pane = { [silentId]: t('display-message', '-p', '-t', 'p64c:0.0', '#{pane_id}').trim(), [loudId]: t('display-message', '-p', '-t', 'p64c:0.1', '#{pane_id}').trim() };
+    const ttyOf = (id) => t('display-message', '-p', '-t', pane[id], '#{pane_tty}').trim();
+    // cmux read-screen stand-in = the same pane's text; cmux tree stand-in names each surface's real terminal
+    const deps = (id) => ({ run: pf.defaultRun, limits: { allowPrograms: ['sh', 'bash', 'dash'] }, resolve: async () => ({ kind: 'cmux', surface: id }),
+      screen: () => io.screen({ tmuxBin: bin, socket: sock, pane: pane[id] }),
+      tty: async () => pf.ttyFromTree(tree([{ id: silentId, tty: ttyOf(silentId).slice(5) }, { id: loudId, tty: ttyOf(loudId) }]), id) });
+    for (let i = 0; i < 50 && !pf.promptLine(await io.screen({ tmuxBin: bin, socket: sock, pane: pane[loudId] })); i++) await new Promise((r) => setTimeout(r, 100));
+    const ok = await pf.checkPane(deps(silentId), silentId);
+    assert.ok(ok.ok, JSON.stringify(ok));
+    assert.strictEqual(ok.target.kind, 'cmux');
+    assert.strictEqual(ok.target.tty, ttyOf(silentId));
+    assert.deepStrictEqual(await pf.checkPane(deps(loudId), loudId), { result: 'not_offered', why: 'echo_on' });
+    assert.deepStrictEqual(await pf.checkPane({ ...deps(silentId), limits: { allowPrograms: LIMITS.fill.allowPrograms } }, silentId), { result: 'not_offered', why: 'foreground' });
+  } finally { try { t('kill-server'); } catch (_) { /* gone */ } }
+});
+
+test('PF5 RD socket: every fill reply echoes the request reqId, and the fill result its opId (the frame target is ignored)', async () => {
+  const { EventEmitter } = require('events');
+  const { createScreenWs } = require('../lib/screen-ws');
+  const S = require('../lib/screen-stream');
+  const tick = () => new Promise((r) => setImmediate(r));
+  const pkt = (h, payload) => S.frame(S.encodePacket(h, Buffer.from(payload)));
+  const r = rig();
+  r.conn.machineId = 'm1';
+  const run = pf.createPaneFill({ stateDir: r.dir, unlock: createUnlock({ keyId: () => '0123456789abcdef' }), log: () => {}, macSwitch: () => 'on',
+    enrolment: () => ({ accountId: 'example', credentialVersion: 1 }), readiness: async () => ({ ready: true }),
+    check: async () => pf.checkScreen({ locked: false, secureInput: true, secureInputOwner: 'SecurityAgent' }, true),
+    helper: { fill: async (f) => { r.frames.push(f); return { result: 'ok', verified: true }; } } });
+  const info = { w: 1280, h: 800, displayW: 2560, displayH: 1600, fps: 30, axTrusted: true, control: true, focusSecure: true };
+  const api = { open: (m, q, onChunk) => { setImmediate(() => onChunk(pkt({ type: 5, gen: q.gen }, JSON.stringify({ kind: 'started', gen: q.gen })))); return { close() {} }; },
+    op: async () => undefined, input: async () => ({ status: 200, body: { ok: true } }), info: async () => ({ ...info }) };
+  const sw = createScreenWs({ serverToken: () => 'tok', authed: () => true, findMachine: (id) => (id === 'm1' ? { id: 'm1' } : null), accept: () => null, refuse: () => {},
+    policy: null, bridge: api, kbps: () => 100000, log: () => {}, deviceOf: () => 'example-ipad-1', paneFill: run });
+  const ws = new EventEmitter();
+  ws.sent = []; ws.closed = null; ws.bufferedAmount = 0; ws.markHello = () => {};
+  ws.send = (d) => { if (typeof d === 'string') ws.sent.push(JSON.parse(d)); return true; };
+  ws.close = (c) => { ws.closed = c; ws.emit('close', c); };
+  const say = (o) => ws.emit('message', JSON.stringify(o), false);
+  sw.attach(ws, { req: {}, u: new URL('http://x/api/cmux/screen/ws?machine=m1'), m: { id: 'm1' }, display: 1, policyCtx: { cred: { kind: 'device' } } });
+  say({ t: 'hello', v: 1, codecs: ['h264'], maxW: 1920, maxH: 1080, maxFps: 60, clientTs: 1 });
+  await tick(); await tick();
+  const fills = () => ws.sent.filter((x) => x.t === 'fill_challenge' || x.t === 'fill_result');
+  say({ t: 'fill_begin', reqId: 'q1', target: { kind: 'screen' } });
+  for (let i = 0; i < 20 && !fills().length; i++) await tick();
+  const first = fills()[0];
+  assert.strictEqual(first.reqId, 'q1', JSON.stringify(first));
+  if (first.t === 'fill_challenge') {
+    say({ t: 'fill', reqId: 'q2', opId: 'o2', challengeId: first.challengeId, envelope: ENVELOPE, credentialVersion: 1, target: { kind: 'screen' } });
+  } else {
+    say({ t: 'fill', reqId: 'q2', opId: 'o2', challengeId: 'none', envelope: ENVELOPE, credentialVersion: 1, target: { kind: 'screen' } });
+  }
+  for (let i = 0; i < 20 && fills().length < 2; i++) await tick();
+  say({ t: 'fill_status', reqId: 'q3', opId: 'o2' });
+  for (let i = 0; i < 20 && fills().length < 3; i++) await tick();
+  const [, second, third] = fills();
+  assert.deepStrictEqual([second.t, second.reqId, second.opId], ['fill_result', 'q2', 'o2']);
+  assert.deepStrictEqual([third.t, third.reqId, third.opId], ['fill_result', 'q3', 'o2']);
+  if (first.t === 'fill_challenge') { assert.strictEqual(second.result, 'ok'); assert.deepStrictEqual(r.frames[0].target, { kind: 'screen', secureInputOwner: 'SecurityAgent' }); }
+  console.log(`# p64 RD socket first reply: ${first.t} ${first.result || ""}`);
+});
+
 // ---- PF8: Mac switch, capability, health row ----------------------------------------------------------------------
 test('PF8 the menu file is read as the menu shows it; absent = unset = off; the Swift literals are the ones its test asserts', () => {
   const dir = tmp();
