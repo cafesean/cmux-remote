@@ -9,14 +9,17 @@
 //      capture = screencapture -x -o -l <wid> (else -R frame) under the bridge's Screen Recording grant; Vision .accurate, en.
 //   {op:'windows', pid}                 -> {axError, windows:[{role,subrole,frame}]}   (diagnosis)
 //   {op:'focused'}                      -> {secure: Bool, editable: Bool}   D201: is the focused UI element a password field?
+//      The system-wide focused element, else the frontmost app's (HMX-216: the system-wide query fails -25204 on macOS 27).
 //      HMX-216 RD-AUTO-KEYS: editable = an editable text element (AXTextField/AXTextArea/AXComboBox/AXSearchField/secure,
 //      AXEditable true, or a settable AXValue on an element with a text selection range). Roles and flags only, no value read.
 // error: not_trusted | no_windows | no_window | no_button | no_field | press_failed | bad_request
+import AppKit
 import ApplicationServices
 import Foundation
 import ImageIO
 import Vision
 
+let AX_MSG_TIMEOUT: Float = 0.5   // s per AX call: a hung app must not stall the poll
 let FRAME_TOL: CGFloat = 3, MAX_DEPTH = 10, MAX_NODES = 400, MAX_BUTTONS = 12, TEXT_MAX = 500, TITLE_MAX = 80
 
 func attr(_ el: AXUIElement, _ name: String) -> CFTypeRef? {
@@ -151,6 +154,15 @@ func ocr(_ req: [String: Any]) -> [String: Any] {
   return ["lines": lines, "px": ["w": img.width, "h": img.height]]
 }
 
+// HMX-216: the system-wide AXFocusedUIElement query fails with -25204 (cannot complete) in some states on macOS 27
+// while the frontmost app still answers for its own focused element, so the app is asked when the system-wide query fails.
+// Pure over its two queries (test/hmx216-ax-focused-fallback.test.js compiles this file above MAIN_MARK with fakes).
+func focusedElement(system: () -> CFTypeRef?, frontmost: () -> CFTypeRef?) -> AXUIElement? {
+  func el(_ v: CFTypeRef?) -> AXUIElement? { v.flatMap { CFGetTypeID($0) == AXUIElementGetTypeID() ? ($0 as! AXUIElement) : nil } }
+  return el(system()) ?? el(frontmost())
+}
+
+// MAIN_MARK: everything below runs the request; everything above is declarations only.
 func answer(_ o: Any) {
   let d = (try? JSONSerialization.data(withJSONObject: o)) ?? Data("{\"error\":\"encode\"}".utf8)
   FileHandle.standardOutput.write(d); FileHandle.standardOutput.write(Data("\n".utf8))
@@ -167,11 +179,15 @@ case "read":
   if let items = req["items"] as? [[String: Any]] { answer(["results": items.prefix(20).map { read($0) }]) } else { answer(read(req)) }
 case "press": answer(press(req))
 case "focus": answer(focus(req))
-case "focused":   // D201: role/subrole of the system-wide focused element only — never its value
+case "focused":   // D201: role/subrole of the focused element only — never its value
   let sys = AXUIElementCreateSystemWide()
-  AXUIElementSetMessagingTimeout(sys, 0.5)   // a hung app must not stall the poll
-  guard let f = attr(sys, kAXFocusedUIElementAttribute), CFGetTypeID(f) == AXUIElementGetTypeID() else { answer(["secure": false, "editable": false]); break }
-  let el = f as! AXUIElement
+  AXUIElementSetMessagingTimeout(sys, AX_MSG_TIMEOUT)   // a hung app must not stall the poll
+  guard let el = focusedElement(system: { attr(sys, kAXFocusedUIElementAttribute) }, frontmost: {
+    guard let pid = NSWorkspace.shared.frontmostApplication?.processIdentifier else { return nil }
+    let app = AXUIElementCreateApplication(pid)
+    AXUIElementSetMessagingTimeout(app, AX_MSG_TIMEOUT)
+    return attr(app, kAXFocusedUIElementAttribute)
+  }) else { answer(["secure": false, "editable": false]); break }
   let role = str(el, kAXRoleAttribute), sub = str(el, kAXSubroleAttribute)
   let secure = role == "AXSecureTextField" || sub == "AXSecureTextField"
   var editable = secure || ["AXTextField", "AXTextArea", "AXComboBox", "AXSearchField"].contains(role) || sub == "AXSearchField"
