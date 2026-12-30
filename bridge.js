@@ -62,6 +62,8 @@ catch (e) { console.error(`refusing to start: ${e.code}: ${e.detail}`); process.
 const MACHINE_ID = process.env.RADAR_MACHINE_ID || os.hostname();
 const CMUX_BIN = process.env.CMUX_BIN || '/Applications/cmux.app/Contents/Resources/bin/cmux';
 const CMUX_ENV = secretsIn.cmuxChildEnv({ CMUX_QUIET: '1' });   // p62 S2/D83: no secret but the cmux socket password (cmux CLI only)
+// p64: cmux's own socket password file, read once (the socket fill route on a Mac whose env has none). Never throws.
+secretsIn.loadCmuxSocketPasswordFile();
 // p18: which program answers the cmux argv this file builds. `cmux` (the default) is the cmux CLI,
 // exactly as before. `tmux` is lib/tmux-cli.js — an in-process emulator that takes the same argv and
 // answers in cmux's shapes from a headless tmux server, so every handler below runs unchanged. A typo
@@ -2818,11 +2820,12 @@ async function paneFillCheck(b) {
     // (the helper's own connection, never `cmux send` argv). The tmux-cli backend (headless) has no fill yet.
     if (tmuxCli) return { kind: 'tmux-cli' };
     const t = (await sessionRoutes.tmuxTarget(surface)) || (await sessionRoutes.tmuxKeyTarget(surface));
-    return t && t.socket && t.pane ? { kind: 'tmux', tmuxBin: require('./lib/tmux-cli').resolveTmuxBin(process.env.TMUX_BIN || ''), socket: t.socket, pane: t.pane } : { kind: 'cmux', surface };
+    if (t && t.socket && t.pane) return { kind: 'tmux', tmuxBin: require('./lib/tmux-cli').resolveTmuxBin(process.env.TMUX_BIN || ''), socket: t.socket, pane: t.pane };
+    return { kind: 'cmux', surface, noAuth: !secretsIn.cmuxSocketAuth().password };   // no socket password: the helper could not read or type
   }, ...paneFillCmuxIo() }, surface);
 }
 const macScreen = require('./lib/mac-screen').createMacScreen({ childEnv: () => secretsIn.childEnv(),
-  fillCapability: (unlockCap) => paneFillLib.fillCapability({ stateDir: UNLOCK_STATE_DIR, unlockCap }),
+  fillCapability: (unlockCap) => paneFillLib.fillCapability({ stateDir: UNLOCK_STATE_DIR, unlockCap, cmuxAuth: secretsIn.cmuxSocketPasswordState() }),
   fitAvailability: () => fitWatchdog.availability(),
   // p58 U6 (§ 13.18-A): unlock capability in /cmux/screen/info (ready/reason, switch, keyId; never a secret).
   unlockCapability: ({ axTrusted }) => require('./lib/unlock-run').unlockCapability({ stateDir: UNLOCK_STATE_DIR, darwinRelease: os.release(),
