@@ -212,6 +212,26 @@ const LIMITS = Object.freeze({
   }),
   // p58 U5 (specs §§ 13.4, 13.18-I): sealed-transit challenges. lib/unlock.js issues them on the Bridge clock and
   // relays the iPad's envelope opaque; the Swift helper opens it. Guard names: UNLOCK_ENVELOPE_EXPIRY_MS etc.
+  // p64 (specs §§ 2.3-2.6, Part 3): fill the saved Mac password into the Mac's own password prompt (pane or system box).
+  // Own counter, same shape as unlock (§ 2.6). rateMax/rateWindowMs are the RECOMMENDED values, open for the owner or the lead.
+  fill: Object.freeze({
+    rateWindowMs: 300000,         // sliding window for fills that reach OpenDirectory, per Mac
+    rateMax: 10,                  // fills per window (admin prompts come several times a day; unlock keeps 3); OPEN value
+    lockoutBackoffMs: 300000,     // Bridge cap after `restricted`
+    rejectStrikes: 2,             // confirmed `rejected` for one credential version that remove the saved password
+    helperResultMs: 30000,        // the one-shot helper (hm-screen-stream --pane-fill) must answer by then, else `unknown`
+    helperFrameMaxBytes: 4096,    // the one stdin frame; the helper refuses larger
+    resultWaitMs: 4000,           // helper: after the one Return, wait this long for the prompt line to leave
+    pollMs: 100,                  // helper: prompt re-read cadence while it waits
+    checkMs: 3000,                // each pane read (capture-pane, pane_tty, stty, ps) gives up after this
+    resultsMax: 32,               // final results kept for fill_status (oldest dropped)
+    opIdMaxChars: 64,             // an opId or paneId longer than this is bad_request
+    paneIdMaxChars: 128,
+    // Foreground programs whose prompt is the Mac's own (§ 2.3 point 3). ssh or anything else: no offer, no fill.
+    allowPrograms: Object.freeze(['sudo', 'su', 'login']),
+    // § 2.8: secure-input owners that are the system's authentication UI (Remote Desktop box). Others: no offer.
+    systemAuthOwners: Object.freeze(['SecurityAgent']),
+  }),
   unlock: Object.freeze({
     envelopeExpiryMs: 15000,      // challenge life on the Bridge clock; the client stamps nothing
     challengeMax: 16,             // pending challenges; a full store refuses new ones (never evicts)

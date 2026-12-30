@@ -40,7 +40,9 @@ test('every literal result code in the Bridge unlock sources is in the union', (
 });
 
 test('every literal result code in the helper sources is in the union', () => {
-  const src = ['ScreenStreamCore/UnlockRun.swift', 'ScreenStreamCore/UnlockWire.swift', 'HMScreenStream/main.swift'].map((f) => read(SW, f)).join('\n');
+  // p64: the --pane-fill branch of main.swift has its own union (lib/pane-fill.js RESULTS, test/p64-pane-fill.test.js).
+  const cutFill = (s) => { const a = s.indexOf('} else if args == ["--pane-fill"]'), b = s.indexOf('} else if args.contains("--probe")'); return a >= 0 && b > a ? s.slice(0, a) + s.slice(b) : s; };
+  const src = ['ScreenStreamCore/UnlockRun.swift', 'ScreenStreamCore/UnlockWire.swift', 'HMScreenStream/main.swift'].map((f) => cutFill(read(SW, f))).join('\n');
   const found = new Set();
   for (const m of src.matchAll(/(?:\.result = |fail\(|refused\()"([a-z_]+)"/g)) found.add(m[1]);
   const code = src.slice(src.indexOf('static func code('), src.indexOf('static func object('));

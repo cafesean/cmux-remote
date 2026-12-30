@@ -1,0 +1,25 @@
+{
+  "rule": "promptHash = first 16 lowercase hex chars of SHA-256 over the UTF-8 bytes of the last non-blank line of the pane screen, trailing whitespace (/\\s+$/) removed from the whole screen first, then from that line",
+  "vectors": [
+    {
+      "screen": "$ sudo -k\n$ sudo true\nPassword:",
+      "line": "Password:",
+      "hash": "569b2482a687d9aa"
+    },
+    {
+      "screen": "$ sudo true\n[sudo] password for example: \n\n",
+      "line": "[sudo] password for example:",
+      "hash": "1c315b31aafe1570"
+    },
+    {
+      "screen": "Password: \t  ",
+      "line": "Password:",
+      "hash": "569b2482a687d9aa"
+    },
+    {
+      "screen": "su example\nPassword:  ",
+      "line": "Password:",
+      "hash": "569b2482a687d9aa"
+    }
+  ]
+}
