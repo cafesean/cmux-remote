@@ -2789,16 +2789,18 @@ require('./lib/unlock').ensureUnlockKey({ pubPath: UNLOCK_PUB_PATH,
   lookup: () => require('./lib/screen-stream').helperLookup({ run: () => { throw new Error('no build'); } }) }).catch(() => {});
 // p64: pane / system-box password fill, Bridge side (lib/pane-fill.js). Reads only; the helper types.
 const paneFillLib = require('./lib/pane-fill');
-const paneFillHelper = paneFillLib.createFillHelper({ get bin() { const h = require('./lib/screen-stream').helperLookup({ run: () => { throw new Error('no build'); } }); return h && !h.error ? h.bin : null; } });
+const paneFillBin = () => { const h = require('./lib/screen-stream').helperLookup({ run: () => { throw new Error('no build'); } }); return h && !h.error ? h.bin : null; };
+const paneFillHelper = paneFillLib.createFillHelper({ get bin() { return paneFillBin(); } });
 // The reads of a plain cmux pane: the screen through `cmux read-screen` (the send self-check's read), the terminal from
-// the one process whose environment names the surface. tmux targets keep the tmux reads.
+// session leader cmux started for that surface (helper --cmux-leaders paired by time, lib/pane-fill.js cmuxTty). tmux
+// targets keep the tmux reads.
 function paneFillCmuxIo() {
   const io = paneFillLib.tmuxPaneIo();
   const L = require('./config/limits').LIMITS.fill;
   return {
     screen: (t) => (t.kind === 'cmux' ? cmuxP(['read-screen', '--surface', t.surface], L.checkMs) : io.screen(t)),
     tty: async (t) => (t.kind === 'cmux'
-      ? paneFillLib.ttyFromTree(await cmuxP(['tree', '--all', '--json', '--id-format', 'both'], L.treeMs), t.surface)
+      ? paneFillLib.cmuxTty({ bin: paneFillBin(), surface: t.surface, terminals: () => cmuxP(['rpc', 'debug.terminals', '{}'], L.checkMs) })
       : io.tty(t)),
   };
 }

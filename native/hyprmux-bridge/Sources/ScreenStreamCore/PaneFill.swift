@@ -7,8 +7,10 @@ import Darwin
 // parse -> open the sealed password (op "fill") -> plan check -> helper user == accountId -> native pane check (tty is
 // the pane's, echo off, every foreground process allowed, fresh prompt line) -> OpenDirectory verify -> the pane check
 // again -> tmux load-buffer from STDIN, paste-buffer -d, ONE Enter -> poll for the prompt line to go. Never retried.
-// A cmux pane (lane owner ruling 2026-12-31) gets the same checks; it is read and typed over the cmux socket (one
-// connection per call, `auth <socket password>` first when set), never through the cmux CLI (its argv would hold the text).
+// A cmux pane (lane owner ruling 2026-12-31) gets the same checks; its terminal is the one whose cmux session leader
+// (pid and start time, named in the frame) still owns it (CmuxSurfaceTTY.verify). It is read and typed over the cmux
+// socket (one connection per call, `auth <socket password>` first when set), never through the cmux CLI (its argv would
+// hold the text).
 // The password lives only as [UInt8], zeroed on every exit; it is never in an argv, a log line or its length.
 
 public struct PaneFillTarget: Equatable {
@@ -33,15 +35,17 @@ public final class PaneFillSecret: Equatable, CustomStringConvertible, CustomDeb
   public var debugDescription: String { "PaneFillSecret" }
 }
 
-/// A cmux surface: its UUID, its terminal device, the prompt hash, the cmux socket and that socket's password.
+/// A cmux surface: its UUID, its terminal device, the session leader cmux started on it ("pid:startUs", see
+/// CmuxSurfaceTTY), the prompt hash, the cmux socket and that socket's password.
 public struct PaneFillCmuxTarget: Equatable, CustomStringConvertible, CustomDebugStringConvertible {
   public let surface: String
   public let tty: String
+  public let leader: String
   public let promptHash: String
   public let socketPath: String
   public let socketPassword: PaneFillSecret
-  public init(surface: String, tty: String, promptHash: String, socketPath: String, socketPassword: [UInt8]) {
-    self.surface = surface; self.tty = tty; self.promptHash = promptHash; self.socketPath = socketPath
+  public init(surface: String, tty: String, leader: String, promptHash: String, socketPath: String, socketPassword: [UInt8]) {
+    self.surface = surface; self.tty = tty; self.leader = leader; self.promptHash = promptHash; self.socketPath = socketPath
     self.socketPassword = PaneFillSecret(socketPassword)
   }
   public var description: String { "PaneFillCmuxTarget" }
@@ -139,10 +143,11 @@ public enum PaneFillWire {
       // The socket password may be empty (no auth line); it must be a string with no line break (it is sent as one line).
       guard let surface = UnlockWire.nonEmpty(t["surface"]), UUID(uuidString: surface) != nil,
             let tty = UnlockWire.nonEmpty(t["tty"]), isTtyPath(tty),
+            let leader = UnlockWire.nonEmpty(t["leader"]), isLeaderToken(leader),
             let hash = UnlockWire.nonEmpty(t["promptHash"]), isPromptHash(hash),
             let path = UnlockWire.nonEmpty(t["socketPath"]), isSocketPath(path),
             let pw = t["socketPassword"] as? String, !pw.utf8.contains(0x0A), !pw.utf8.contains(0x0D) else { return .bad }
-      return request(.cmux(PaneFillCmuxTarget(surface: surface, tty: tty, promptHash: hash, socketPath: path,
+      return request(.cmux(PaneFillCmuxTarget(surface: surface, tty: tty, leader: leader, promptHash: hash, socketPath: path,
                                               socketPassword: Array(pw.utf8))))
     }
     // The screen target is a later story: no fill route yet = no offer.
@@ -155,6 +160,11 @@ public enum PaneFillWire {
     return request(.tmux(PaneFillTarget(tmuxBin: bin, socket: socket, pane: pane, tty: tty, promptHash: hash)))
   }
 
+  /// A cmux session leader token: decimal pid ":" decimal start time in microseconds.
+  static func isLeaderToken(_ s: String) -> Bool {
+    let parts = s.split(separator: ":", omittingEmptySubsequences: false)
+    return parts.count == 2 && parts.allSatisfy { !$0.isEmpty && $0.count <= 20 && $0.utf8.allSatisfy { $0 >= 0x30 && $0 <= 0x39 } }
+  }
   /// An absolute unix socket path that fits sockaddr_un.sun_path with its NUL, no NUL inside.
   static func isSocketPath(_ s: String) -> Bool {
     s.hasPrefix("/") && !s.utf8.contains(0) && s.utf8.count < LiveCmuxSocket.pathCapacity
@@ -289,6 +299,7 @@ public struct UnlockKeyFillOpener: PaneFillOpener {
 
 public final class PaneFill {
   let opener: PaneFillOpener, verifier: UnlockVerifier, tty: PaneTTYInspector, tmux: PaneTmuxRunner, cmux: PaneCmuxSocket
+  let procs: CmuxProcessTable
   let processUser: () -> String?
   let sleepMs: (Int) -> Void
   let nowMs: () -> Double
@@ -299,13 +310,14 @@ public final class PaneFill {
 
   public init(opener: PaneFillOpener, verifier: UnlockVerifier, tty: PaneTTYInspector, tmux: PaneTmuxRunner,
               cmux: PaneCmuxSocket = LiveCmuxSocket(),
+              procs: CmuxProcessTable = LiveCmuxProcessTable(),
               processUser: @escaping () -> String? = PaneFill.currentUser,
               sleepMs: @escaping (Int) -> Void = { usleep(useconds_t($0 * 1000)) },
               nowMs: @escaping () -> Double = { Date().timeIntervalSince1970 * 1000 },
               bufferName: @escaping () -> String = { "hmx-fill-" + UUID().uuidString.replacingOccurrences(of: "-", with: "").lowercased() },
               requestId: @escaping () -> String = { "hmx-fill-" + UUID().uuidString.replacingOccurrences(of: "-", with: "").lowercased() },
               log: @escaping (String) -> Void = { _ in }) {
-    self.opener = opener; self.verifier = verifier; self.tty = tty; self.tmux = tmux; self.cmux = cmux; self.processUser = processUser
+    self.opener = opener; self.verifier = verifier; self.tty = tty; self.tmux = tmux; self.cmux = cmux; self.procs = procs; self.processUser = processUser
     self.sleepMs = sleepMs; self.nowMs = nowMs; self.bufferName = bufferName; self.requestId = requestId; self.log = log
   }
 
@@ -386,9 +398,14 @@ public final class PaneFill {
 
   /// nil = the pane still holds the same fresh password prompt on its own terminal; else the refusal code.
   func check(_ r: PaneFillRequest) -> String? {
-    if case let .tmux(t) = r.target {
+    // The terminal must be the pane's own: tmux names it for a tmux pane; for a plain cmux pane, the same session
+    // leader the Bridge paired with this surface still owns it (CmuxSurfaceTTY.verify), never a reported value.
+    switch r.target {
+    case let .tmux(t):
       guard let d = tmux(t, ["display-message", "-p", "-t", t.pane, "#{pane_tty}"]), d.status == 0,
             String(decoding: d.out, as: UTF8.self).trimmingCharacters(in: .whitespacesAndNewlines) == t.tty else { return "not_offered" }
+    case let .cmux(c):
+      guard CmuxSurfaceTTY.verify(surface: c.surface, tty: c.tty, token: c.leader, table: procs) else { return "not_offered" }
     }
     guard let st = tty.inspect(tty: r.target.tty), !st.echo, !st.foreground.isEmpty,
           st.foreground.allSatisfy({ r.allow.contains($0) }) else { return "not_offered" }

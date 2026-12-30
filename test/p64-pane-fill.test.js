@@ -297,22 +297,83 @@ test('PF4 the helper stdin cap equals LIMITS.fill.helperFrameMaxBytes (Swift Pan
 
 // ---- lane owner 2026-12-31: plain cmux panes are fillable (same checks), and RD socket replies echo reqId/opId -------
 const UUID = '0E570B10-0000-4000-8000-00000000C0DE';
-// cmux tree --all --json --id-format both, cut down to the fields read (example ids only)
-const tree = (surfaces) => JSON.stringify({ windows: [{ workspaces: [{ panes: [{ id: 'P1', surfaces }] }] }] });
-test('PF3 cmux pane terminal: cmux tree record for that surface id; none, null, an odd value or two records fail closed', () => {
-  assert.strictEqual(pf.ttyFromTree(tree([{ id: UUID, ref: 'surface:1', tty: 'ttys004' }, { id: UUID + 'X', tty: 'ttys009' }]), UUID), '/dev/ttys004');
-  assert.strictEqual(pf.ttyFromTree(tree([{ id: UUID, tty: '/dev/ttys004' }]), UUID), '/dev/ttys004');
-  assert.strictEqual(pf.ttyFromTree(tree([{ id: UUID, tty: null }]), UUID), null);          // tmux-attached panes today: no record
-  assert.strictEqual(pf.ttyFromTree(tree([{ id: UUID, tty: '/dev/disk0' }]), UUID), null);
-  assert.strictEqual(pf.ttyFromTree(tree([{ id: UUID, tty: 'ttys004' }, { id: UUID, tty: 'ttys005' }]), UUID), null);
-  assert.strictEqual(pf.ttyFromTree(tree([]), UUID), null);
-  assert.strictEqual(pf.ttyFromTree('not json', UUID), null);
-  assert.strictEqual(pf.ttyFromTree(tree([{ id: 'surface:1', tty: 'ttys004' }]), 'surface:1'), null);
+// Pairing a plain cmux surface with the session leader cmux started for it (matchCmuxLeader). Times modelled on a
+// real Mac read (2026-12-31, 34 panes): every leader starts ~224 ms after its surface (that offset includes the read's
+// own clock skew), spread 17 ms; panes of one restore burst ~540 ms apart (modelled tighter here: 320). Example ids only.
+const SID = (n) => '0E570B10-0000-4000-8000-' + String(n).padStart(12, '0');
+const T0 = 1798663000000;
+function burst(o = {}) {
+  const created = {}, leaders = [];
+  const at = o.at || [0, 320, 650, 980, 60000, 120000];
+  at.forEach((ms, i) => {
+    created[SID(i + 1)] = T0 + ms;
+    if (!(o.noLeader || []).includes(i + 1)) leaders.push({ pid: 1000 + i, start: String((T0 + ms + 224 + ((i * 7) % 17)) * 1000), tty: '/dev/ttys0' + (10 + i), claims: (o.claims || {})[i + 1] || [] });
+  });
+  return { created, leaders, tolMs: LIMITS.fill.cmuxSpawnTolMs, gapMs: LIMITS.fill.cmuxSpawnGapMs, skewMs: LIMITS.fill.checkMs };
+}
+test('PF3 cmux pane: the surface pairs with the leader cmux started for it (time), ids confirm or veto, ambiguity = none', () => {
+  const m = (surface, b) => pf.matchCmuxLeader({ surface, ...b });
+  const b = burst();
+  for (let i = 1; i <= 6; i++) assert.deepStrictEqual(m(SID(i), b), { tty: '/dev/ttys0' + (9 + i), leader: (999 + i) + ':' + b.leaders[i - 1].start }, 'surface ' + i);
+  assert.deepStrictEqual(m(SID(2).toLowerCase(), b).tty, '/dev/ttys011');
+  // the read's clock is off by 700 ms: K moves with it, same pairs
+  const skew = burst(); for (const k of Object.keys(skew.created)) skew.created[k] -= 700;
+  assert.strictEqual(m(SID(3), skew).tty, '/dev/ttys012');
+  // a surface with no leader of its own (its shell exited) gets none, never a neighbour's
+  assert.strictEqual(m(SID(5), burst({ noLeader: [5] })), null);
+  // two surfaces made within the gap: neither gets an offer
+  const tight = burst({ at: [0, 120, 60000, 120000] });
+  assert.strictEqual(m(SID(1), tight), null); assert.strictEqual(m(SID(2), tight), null);
+  assert.strictEqual(m(SID(3), tight).tty, '/dev/ttys012');
+  // readable ids: the own id confirms; another surface's id vetoes; two terminals naming it, or id and time apart = none
+  assert.strictEqual(m(SID(2), burst({ claims: { 2: [SID(2)] } })).tty, '/dev/ttys011');
+  assert.strictEqual(m(SID(2), burst({ claims: { 2: [SID(3)] } })), null);
+  assert.strictEqual(m(SID(2), burst({ claims: { 2: [SID(2), SID(3)] } })), null);
+  assert.strictEqual(m(SID(2), burst({ claims: { 2: [SID(2)], 4: [SID(2)] } })), null);
+  assert.strictEqual(m(SID(2), burst({ claims: { 4: [SID(2)] } })), null);
+  // an id alone pairs when no time matches (the terminal's own process says so), unless that leader is another surface's by time
+  const lone = burst({ noLeader: [5], claims: { 6: [SID(5)] } });
+  assert.strictEqual(m(SID(5), lone), null);
+  lone.leaders.push({ pid: 1099, start: String((T0 + 500000) * 1000), tty: '/dev/ttys099', claims: [SID(5)] }); lone.leaders.splice(4, 1);
+  assert.strictEqual(m(SID(5), lone).tty, '/dev/ttys099');
+  // bad input
+  assert.strictEqual(m('surface:1', b), null);
+  assert.strictEqual(m(SID(9), b), null);
+  assert.strictEqual(m(SID(1), { ...b, leaders: [{ pid: 1, start: 'x', tty: '/dev/ttys010', claims: [] }] }), null);
+  assert.strictEqual(m(SID(1), { ...b, leaders: [{ pid: 1000, start: b.leaders[0].start, tty: '/dev/disk0', claims: [] }] }), null);
+  assert.strictEqual(m(SID(1), { ...b, skewMs: undefined }), null);
+  // a clock offset beyond a read's length: no time pairing
+  const far = burst(); for (const k of Object.keys(far.created)) far.created[k] -= LIMITS.fill.checkMs + 1000;
+  assert.strictEqual(m(SID(3), far), null);
+  // one surface, one leader: pairs
+  assert.strictEqual(m(SID(1), burst({ at: [0] })).tty, '/dev/ttys010');
+});
+
+test('PF3 cmux pane read: debug.terminals + helper --cmux-leaders; a failing read, no helper or a bad id = none', async () => {
+  const b = burst();
+  const received = T0 + 200000;
+  const dt = JSON.stringify({ terminals: Object.entries(b.created).map(([id, ms]) => ({ surface_id: id, runtime_surface_age_seconds: (received - ms) / 1000, tty: null })) });
+  const calls = [];
+  const run = async (bin, args, ms) => { calls.push({ bin, args, ms }); return JSON.stringify({ leaders: b.leaders }) + '\n'; };
+  const r = await pf.cmuxTty({ bin: '/opt/example/hm-screen-stream', surface: SID(4), terminals: async () => dt, run, now: () => received });
+  assert.deepStrictEqual(r, { tty: '/dev/ttys013', leader: '1003:' + b.leaders[3].start });
+  assert.deepStrictEqual(calls, [{ bin: '/opt/example/hm-screen-stream', args: ['--cmux-leaders'], ms: LIMITS.fill.checkMs }]);
+  const base = { bin: '/opt/example/hm-screen-stream', surface: SID(4), terminals: async () => dt, run, now: () => received };
+  assert.strictEqual(await pf.cmuxTty({ ...base, bin: null }), null);
+  assert.strictEqual(await pf.cmuxTty({ ...base, surface: 'surface:4' }), null);
+  assert.strictEqual(await pf.cmuxTty({ ...base, terminals: async () => null }), null);
+  assert.strictEqual(await pf.cmuxTty({ ...base, run: async () => '{"leaders":null}' }), null);
+  assert.strictEqual(await pf.cmuxTty({ ...base, run: async () => { throw new Error('x'); } }), null);
+  assert.strictEqual(pf.cmuxCreated('not json', 1), null);
+  assert.strictEqual(pf.cmuxLeaders('{"x":1}'), null);
 });
 
 test('PF3 cmux pane: echo off + allowed program = offer with a cmux target; echo on, ssh, bad id, tmux-cli backend = none', async () => {
-  const deps = (o) => { const d = paneDeps(o); return { ...d, resolve: async () => (o && o.kindOverride) || { kind: 'cmux', surface: UUID } }; };
-  assert.deepStrictEqual(await pf.checkPane(deps(), UUID), { ok: true, target: { kind: 'cmux', surface: UUID, tty: '/dev/ttys012', promptHash: pf.promptHash('[sudo] password for example:') } });
+  const CT = { tty: '/dev/ttys012', leader: '1003:1798663000224000' };
+  const deps = (o) => { const d = paneDeps({ tty: CT, ...o }); return { ...d, resolve: async () => (o && o.kindOverride) || { kind: 'cmux', surface: UUID } }; };
+  assert.deepStrictEqual(await pf.checkPane(deps(), UUID), { ok: true, target: { kind: 'cmux', surface: UUID, tty: '/dev/ttys012', leader: CT.leader, promptHash: pf.promptHash('[sudo] password for example:') } });
+  assert.deepStrictEqual(await pf.checkPane(deps({ tty: '/dev/ttys012' }), UUID), { result: 'not_offered', why: 'no_tty' });          // no leader
+  assert.deepStrictEqual(await pf.checkPane(deps({ tty: { tty: '/dev/ttys012', leader: '12' } }), UUID), { result: 'not_offered', why: 'no_tty' });
   assert.deepStrictEqual(await pf.checkPane(deps({ stty: 'lflags: icanon echo' }), UUID), { result: 'not_offered', why: 'echo_on' });
   assert.deepStrictEqual(await pf.checkPane(deps({ ps: '  9 9 9 ssh\n' }), UUID), { result: 'not_offered', why: 'foreground' });
   assert.deepStrictEqual(await pf.checkPane(deps({ tty: null }), UUID), { result: 'not_offered', why: 'no_tty' });
@@ -321,11 +382,12 @@ test('PF3 cmux pane: echo off + allowed program = offer with a cmux target; echo
   // the op carries the cmux target to the helper exactly as checked
   const r = rig();
   r.pd.resolve = async () => ({ kind: 'cmux', surface: UUID });
+  r.pd.tty = async () => CT;
   assert.strictEqual((await fillOnce(r, { paneId: UUID })).result, 'ok');
-  assert.deepStrictEqual(r.frames[0].target, { kind: 'cmux', surface: UUID, tty: '/dev/ttys012', promptHash: pf.promptHash('[sudo] password for example:') });
+  assert.deepStrictEqual(r.frames[0].target, { kind: 'cmux', surface: UUID, tty: '/dev/ttys012', leader: CT.leader, promptHash: pf.promptHash('[sudo] password for example:') });
 });
 
-test('PF3 cmux rig: the terminal cmux names for the surface (tree record) gets the real stty/ps checks; echo off + allowed = offer, echo on or other program = none', { skip: !tmuxBin() && 'tmux not installed' }, async () => {
+test('PF3 cmux rig: the terminal the helper names for the surface gets the real stty/ps checks; echo off + allowed = offer, echo on or other program = none', { skip: !tmuxBin() && 'tmux not installed' }, async () => {
   const bin = tmuxBin(), dir = tmp(), sock = path.join(dir, 's');
   const t = (...a) => execFileSync(bin, ['-S', sock, ...a], { encoding: 'utf8', env: { ...process.env, TMUX: '', TMUX_PANE: '' } });
   const io = pf.tmuxPaneIo();
@@ -335,10 +397,10 @@ test('PF3 cmux rig: the terminal cmux names for the surface (tree record) gets t
     t('split-window', '-t', 'p64c:0', 'sh', '-c', 'printf "Password: "; IFS= read -r x; sleep 30');
     const pane = { [silentId]: t('display-message', '-p', '-t', 'p64c:0.0', '#{pane_id}').trim(), [loudId]: t('display-message', '-p', '-t', 'p64c:0.1', '#{pane_id}').trim() };
     const ttyOf = (id) => t('display-message', '-p', '-t', pane[id], '#{pane_tty}').trim();
-    // cmux read-screen stand-in = the same pane's text; cmux tree stand-in names each surface's real terminal
+    // cmux read-screen stand-in = the same pane's text; the leader pairing stand-in names each surface's real terminal
     const deps = (id) => ({ run: pf.defaultRun, limits: { allowPrograms: ['sh', 'bash', 'dash'] }, resolve: async () => ({ kind: 'cmux', surface: id }),
       screen: () => io.screen({ tmuxBin: bin, socket: sock, pane: pane[id] }),
-      tty: async () => pf.ttyFromTree(tree([{ id: silentId, tty: ttyOf(silentId).slice(5) }, { id: loudId, tty: ttyOf(loudId) }]), id) });
+      tty: async () => ({ tty: ttyOf(id), leader: '4242:1798663000224000' }) });
     for (let i = 0; i < 50 && !pf.promptLine(await io.screen({ tmuxBin: bin, socket: sock, pane: pane[loudId] })); i++) await new Promise((r) => setTimeout(r, 100));
     const ok = await pf.checkPane(deps(silentId), silentId);
     assert.ok(ok.ok, JSON.stringify(ok));
@@ -430,4 +492,24 @@ test('PF8 health row: off by default, on, on but unlock not ready, unreadable; n
   const nr = await row({ ready: false, reason: 'helper_unavailable', macSwitch: 'on' });
   assert.strictEqual(nr.state, 'warn'); assert.strictEqual(nr.value, 'not_ready');
   assert.strictEqual((await row(null)).state, 'warn');
+});
+
+// REAL plain cmux pane (no tmux), opt-in: HMX_P64_CMUX_RIG_SURFACE = the UUID of a plain cmux pane you made showing the
+// fake prompt (echo off, a program named sudo in front), HMX_P64_HELPER = a built hm-screen-stream. The Bridge's own reads:
+// cmux read-screen, debug.terminals + helper --cmux-leaders, stty, ps, with the production allow-list. Nothing is typed.
+// HMX_P64_CMUX_RIG_HIDE=1 drops the readable ids (as with real sudo in a login shell): time alone must pair it.
+test('PF3 real plain cmux pane: paired with its cmux session leader; echo off + sudo in front = offer with a cmux target', { skip: !(process.env.HMX_P64_CMUX_RIG_SURFACE && process.env.HMX_P64_HELPER) && 'opt-in rig' }, async () => {
+  const surface = process.env.HMX_P64_CMUX_RIG_SURFACE, bin = process.env.HMX_P64_HELPER;
+  const cmuxBin = '/Applications/cmux.app/Contents/Resources/bin/cmux';
+  const exec = (b, a) => new Promise((res) => require('child_process').execFile(b, a, { timeout: LIMITS.fill.checkMs, maxBuffer: 8 << 20 }, (e, o) => res(e ? null : String(o))));
+  const hide = process.env.HMX_P64_CMUX_RIG_HIDE === '1';
+  const run = async (b, a, ms) => { const o = await pf.defaultRun(b, a, ms, 8 << 20); if (!hide || !o) return o; const j = JSON.parse(o); for (const l of j.leaders || []) l.claims = []; return JSON.stringify(j); };
+  const r = await pf.checkPane({ run: pf.defaultRun, resolve: async () => ({ kind: 'cmux', surface }),
+    screen: () => exec(cmuxBin, ['read-screen', '--surface', surface]),
+    tty: (t) => pf.cmuxTty({ bin, surface: t.surface, run, terminals: () => exec(cmuxBin, ['rpc', 'debug.terminals', '{}']) }) }, surface);
+  assert.ok(r.ok, JSON.stringify(r));
+  assert.strictEqual(r.target.kind, 'cmux');
+  assert.match(r.target.tty, /^\/dev\/ttys\d+$/);
+  assert.match(r.target.leader, /^\d+:\d+$/);
+  console.log('p64-cmux-rig node: plain cmux pane offer=' + r.ok + ' kind=' + r.target.kind + ' ids=' + (hide ? 'hidden' : 'readable'));
 });

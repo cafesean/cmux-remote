@@ -50,6 +50,33 @@ final class PaneFillTests: XCTestCase {
     var typed: Bool { !sub("load-buffer").isEmpty || !sub("paste-buffer").isEmpty || !sub("send-keys").isEmpty }
   }
 
+
+  /// Fake process table: a cmux app (pid 100), a root login on one terminal (pid 200, started at 1000 us), the user's
+  /// shell (pid 201, environment hidden like a real login shell) and the prompt program (pid 202) whose start
+  /// environment names `surface`; ttyPath maps that device to `tty`.
+  final class Procs: CmuxProcessTable {
+    static let dev: Int32 = 0x1000012
+    var rows: [CmuxProc]
+    var env: [Int32: [String]]
+    var unreadable: Set<Int32> = [201]
+    var ttys: [Int32: String]
+    var down = false
+    init(surface: String = PaneFillTests.surface, tty: String = "/dev/ttys012") {
+      let me = getuid()
+      rows = [CmuxProc(pid: 100, ppid: 1, uid: me, tdev: -1, startUs: 10, path: "/Applications/cmux.app/Contents/MacOS/cmux"),
+              CmuxProc(pid: 200, ppid: 100, uid: 0, tdev: Self.dev, startUs: 1000, path: nil),
+              CmuxProc(pid: 201, ppid: 200, uid: me, tdev: Self.dev, startUs: 1100, path: nil),
+              CmuxProc(pid: 202, ppid: 201, uid: me, tdev: Self.dev, startUs: 5000, path: nil)]
+      env = [202: [surface]]; ttys = [Self.dev: tty]
+    }
+    func processes() -> [CmuxProc]? { down ? nil : rows }
+    func environment(pid: Int32, key: String) -> [String]? {
+      guard key == CmuxSurfaceTTY.envKey, !unreadable.contains(pid), rows.contains(where: { $0.pid == pid && $0.uid == getuid() }) else { return nil }
+      return env[pid] ?? []
+    }
+    func ttyPath(dev: Int32) -> String? { ttys[dev] }
+  }
+
   static func request(allow: [String] = ["sudo", "su", "login"], tmuxBin: String = "/opt/example/bin/tmux",
                       socket: String = "/tmp/example-tmux/default", pane: String = "%12", tty: String = "/dev/ttys012",
                       promptHash: String = PaneFillTests.promptHash, resultWaitMs: Int = 400, pollMs: Int = 100,
@@ -487,17 +514,17 @@ final class PaneFillTests: XCTestCase {
   static func cmuxRequest(allow: [String] = ["sudo", "su", "login"], tty: String = "/dev/ttys012",
                           promptHash: String = PaneFillTests.promptHash, socketPath: String = "/tmp/example-cmux.sock",
                           socketPassword: String = PaneFillTests.socketPass, surface: String = PaneFillTests.surface,
-                          resultWaitMs: Int = 400, pollMs: Int = 100) -> PaneFillRequest {
+                          resultWaitMs: Int = 400, pollMs: Int = 100, leader: String = "200:1000") -> PaneFillRequest {
     let base = request(allow: allow, resultWaitMs: resultWaitMs, pollMs: pollMs)
     return PaneFillRequest(opId: base.opId, context: base.context, expiresAtMs: base.expiresAtMs, envelope: base.envelope,
                            accountId: base.accountId, allow: base.allow, resultWaitMs: resultWaitMs, pollMs: pollMs,
-                           target: .cmux(PaneFillCmuxTarget(surface: surface, tty: tty, promptHash: promptHash, socketPath: socketPath,
+                           target: .cmux(PaneFillCmuxTarget(surface: surface, tty: tty, leader: leader, promptHash: promptHash, socketPath: socketPath,
                                                             socketPassword: Array(socketPassword.utf8))))
   }
 
-  func makeCmux(user: String? = "example-user") -> (PaneFill, Opener, Verifier, TTY, Tmux, Cmux, LogBox) {
+  func makeCmux(user: String? = "example-user", procs: Procs = Procs()) -> (PaneFill, Opener, Verifier, TTY, Tmux, Cmux, LogBox) {
     let o = Opener(), v = Verifier(), t = TTY(), m = Tmux(), c = Cmux(), l = LogBox()
-    return (PaneFill(opener: o, verifier: v, tty: t, tmux: m, cmux: c, processUser: { user }, sleepMs: { _ in },
+    return (PaneFill(opener: o, verifier: v, tty: t, tmux: m, cmux: c, procs: procs, processUser: { user }, sleepMs: { _ in },
                      log: { l.lines.append($0) }), o, v, t, m, c, l)
   }
   final class LogBox { var lines: [String] = [] }
@@ -645,7 +672,7 @@ final class PaneFillTests: XCTestCase {
   }
 
   static func cmuxTarget(_ edit: (inout [String: Any]) -> Void = { _ in }) -> [String: Any] {
-    var t: [String: Any] = ["kind": "cmux", "surface": PaneFillTests.surface, "tty": "/dev/ttys012", "promptHash": PaneFillTests.promptHash,
+    var t: [String: Any] = ["kind": "cmux", "surface": PaneFillTests.surface, "tty": "/dev/ttys012", "leader": "200:1000", "promptHash": PaneFillTests.promptHash,
                             "socketPath": "/tmp/example-cmux.sock", "socketPassword": PaneFillTests.socketPass]
     edit(&t)
     return t
@@ -653,7 +680,7 @@ final class PaneFillTests: XCTestCase {
 
   func testParseCmuxFrame() {
     guard case let .request(r) = PaneFillWire.parse(Self.frame { $0["target"] = Self.cmuxTarget() }) else { return XCTFail("parse") }
-    XCTAssertEqual(r.target, .cmux(PaneFillCmuxTarget(surface: Self.surface, tty: "/dev/ttys012", promptHash: Self.promptHash,
+    XCTAssertEqual(r.target, .cmux(PaneFillCmuxTarget(surface: Self.surface, tty: "/dev/ttys012", leader: "200:1000", promptHash: Self.promptHash,
                                                       socketPath: "/tmp/example-cmux.sock", socketPassword: Array(Self.socketPass.utf8))))
     guard case .request = PaneFillWire.parse(Self.frame { $0["target"] = Self.cmuxTarget { $0["socketPassword"] = "" } }) else {
       return XCTFail("an empty socket password is allowed (no auth line)")
@@ -665,7 +692,7 @@ final class PaneFillTests: XCTestCase {
       ("socketPath relative", { $0["socketPath"] = "cmux.sock" }), ("no socketPath", { $0["socketPath"] = nil }),
       ("socketPath too long", { $0["socketPath"] = "/tmp/" + String(repeating: "x", count: 200) }),
       ("tty other", { $0["tty"] = "/etc/passwd" }), ("hash upper", { $0["promptHash"] = "569B2482A687D9AA" }),
-      ("no tty", { $0["tty"] = nil }),
+      ("no tty", { $0["tty"] = nil }), ("no leader", { $0["leader"] = nil }), ("leader not a token", { $0["leader"] = "200" }),
     ]
     for (name, edit) in bad {
       guard case .bad = PaneFillWire.parse(Self.frame { $0["target"] = Self.cmuxTarget(edit) }) else { XCTFail(name); continue }
@@ -775,7 +802,7 @@ final class PaneFillTests: XCTestCase {
     guard let server = FakeCmuxServer(path: path, tmux: tmux, sock: rigSock, pane: pane) else { return XCTFail("fake cmux socket") }
     defer { server.shutdown() }
     let logs = LogBox()
-    let fill = PaneFill(opener: Opener(), verifier: Verifier(), tty: LiveTTYInspector(), tmux: LiveTmuxRunner(), cmux: LiveCmuxSocket(),
+    let fill = PaneFill(opener: Opener(), verifier: Verifier(), tty: LiveTTYInspector(), tmux: LiveTmuxRunner(), cmux: LiveCmuxSocket(), procs: Procs(tty: tty),
                         processUser: { "example-user" }, sleepMs: { usleep(useconds_t($0 * 1000)) }, log: { logs.lines.append($0) })
     let lock = NSLock()
     var samples = 0, hits = 0, stop = false
@@ -818,7 +845,7 @@ final class PaneFillTests: XCTestCase {
     guard let server = FakeCmuxServer(path: path, tmux: tmux, sock: rigSock, pane: pane) else { return XCTFail("fake cmux socket") }
     defer { server.shutdown() }
     let v = Verifier()
-    let fill = PaneFill(opener: Opener(), verifier: v, tty: LiveTTYInspector(), tmux: LiveTmuxRunner(), cmux: LiveCmuxSocket(),
+    let fill = PaneFill(opener: Opener(), verifier: v, tty: LiveTTYInspector(), tmux: LiveTmuxRunner(), cmux: LiveCmuxSocket(), procs: Procs(tty: tty),
                         processUser: { "example-user" }, sleepMs: { usleep(useconds_t($0 * 1000)) })
     let o = fill.run(cmuxRigRequest(tty: tty, path: path, resultWaitMs: 500))
     XCTAssertEqual(o, PaneFillOutcome(result: "not_offered", verified: false, returnPosted: false))
@@ -834,12 +861,171 @@ final class PaneFillTests: XCTestCase {
     let path = "/tmp/hmxc" + String(UUID().uuidString.prefix(8)) + ".sock"
     guard let server = FakeCmuxServer(path: path, tmux: rigTmux!, sock: rigSock, pane: pane) else { return XCTFail("fake cmux socket") }
     defer { server.shutdown() }
-    let fill = PaneFill(opener: Opener(), verifier: Verifier(), tty: LiveTTYInspector(), tmux: LiveTmuxRunner(), cmux: LiveCmuxSocket(),
+    let fill = PaneFill(opener: Opener(), verifier: Verifier(), tty: LiveTTYInspector(), tmux: LiveTmuxRunner(), cmux: LiveCmuxSocket(), procs: Procs(tty: tty),
                         processUser: { "example-user" }, sleepMs: { _ in })
     let o = fill.run(Self.cmuxRequest(allow: Self.rigAllow, tty: tty, socketPath: path, socketPassword: "example-wrong",
                                       resultWaitMs: 500, pollMs: 50))
     XCTAssertEqual(o.result, "not_offered")
     server.lock.lock(); XCTAssertGreaterThan(server.authBad, 0); XCTAssertEqual(server.sendTexts, 0); server.lock.unlock()
+  }
+
+
+  // MARK: p64 PF3 plain cmux pane: its session leader and terminal (cmux's own tty record is empty for local panes)
+
+  func testCmuxLeadersAreTheAppsSessionLeadersWithTheSurfaceIdsReadableThere() {
+    let p = Procs()
+    XCTAssertEqual(CmuxSurfaceTTY.leaders(table: p), [CmuxLeader(pid: 200, startUs: 1000, tty: "/dev/ttys012", claims: [Self.surface])])
+    // the login shell hides its environment and sudo is root: a leader with no readable id is still listed
+    let q = Procs(); q.env = [:]
+    XCTAssertEqual(CmuxSurfaceTTY.leaders(table: q), [CmuxLeader(pid: 200, startUs: 1000, tty: "/dev/ttys012", claims: [])])
+    XCTAssertEqual(CmuxSurfaceTTY.leaders(table: q)?.first?.token, "200:1000")
+    // cmux started the shell itself (no login in between)
+    let d = Procs()
+    d.rows = [d.rows[0], CmuxProc(pid: 300, ppid: 100, uid: getuid(), tdev: 0x1000013, startUs: 7, path: nil)]
+    d.env = [300: [Self.surface.lowercased()]]; d.unreadable = []; d.ttys = [0x1000013: "/dev/ttys013"]
+    XCTAssertEqual(CmuxSurfaceTTY.leaders(table: d), [CmuxLeader(pid: 300, startUs: 7, tty: "/dev/ttys013", claims: [Self.surface])])
+    // not the cmux app (other path, another user's cmux, the bundled CLI), a device that is not a terminal, no table
+    let c = Procs(); c.rows[0] = CmuxProc(pid: 100, ppid: 1, uid: getuid(), tdev: -1, startUs: 10, path: "/tmp/example/cmux")
+    XCTAssertEqual(CmuxSurfaceTTY.leaders(table: c), [])
+    let c2 = Procs(); c2.rows[0] = CmuxProc(pid: 100, ppid: 1, uid: getuid() &+ 1, tdev: -1, startUs: 10, path: "/Applications/cmux.app/Contents/MacOS/cmux")
+    XCTAssertEqual(CmuxSurfaceTTY.leaders(table: c2), [])
+    let c3 = Procs(); c3.rows[0] = CmuxProc(pid: 100, ppid: 1, uid: getuid(), tdev: -1, startUs: 10, path: "/Applications/cmux.app/Contents/Resources/bin/cmux")
+    XCTAssertEqual(CmuxSurfaceTTY.leaders(table: c3), [])
+    let j = Procs(); j.ttys = [Procs.dev: "/dev/disk0"]
+    XCTAssertEqual(CmuxSurfaceTTY.leaders(table: j), [])
+    let i = Procs(); i.down = true
+    XCTAssertNil(CmuxSurfaceTTY.leaders(table: i))
+    XCTAssertEqual(CmuxSurfaceTTY.json(nil), #"{"leaders":null}"#)
+    XCTAssertEqual(CmuxSurfaceTTY.json(CmuxSurfaceTTY.leaders(table: p)),
+                   #"{"leaders":[{"claims":["0F6C2B1E-7A44-4C1D-9E35-2B8A6D4F1C90"],"pid":200,"start":"1000","tty":"/dev/ttys012"}]}"#)
+  }
+
+  func testCmuxVerifyNeedsTheSameLeaderOnThatTerminalAndNoOtherSurfacesId() {
+    let p = Procs()
+    XCTAssertTrue(CmuxSurfaceTTY.verify(surface: Self.surface, tty: "/dev/ttys012", token: "200:1000", table: p))
+    XCTAssertTrue(CmuxSurfaceTTY.verify(surface: Self.surface.lowercased(), tty: "/dev/ttys012", token: "200:1000", table: p))
+    let q = Procs(); q.env = [:]   // no readable id at all (real sudo in a login shell): the leader alone decides
+    XCTAssertTrue(CmuxSurfaceTTY.verify(surface: Self.surface, tty: "/dev/ttys012", token: "200:1000", table: q))
+    XCTAssertFalse(CmuxSurfaceTTY.verify(surface: Self.surface, tty: "/dev/ttys012", token: "200:1001", table: p))   // pid reused
+    XCTAssertFalse(CmuxSurfaceTTY.verify(surface: Self.surface, tty: "/dev/ttys013", token: "200:1000", table: p))   // other terminal
+    XCTAssertFalse(CmuxSurfaceTTY.verify(surface: "surface:1", tty: "/dev/ttys012", token: "200:1000", table: p))
+    let other = "0F6C2B1E-7A44-4C1D-9E35-2B8A6D4F1C91"
+    XCTAssertFalse(CmuxSurfaceTTY.verify(surface: other, tty: "/dev/ttys012", token: "200:1000", table: p))       // names another surface
+    // another cmux terminal carries this surface's id
+    let b = Procs()
+    b.rows += [CmuxProc(pid: 210, ppid: 100, uid: 0, tdev: 0x1000021, startUs: 2000, path: nil),
+               CmuxProc(pid: 211, ppid: 210, uid: getuid(), tdev: 0x1000021, startUs: 2100, path: nil)]
+    b.env[211] = [Self.surface]; b.ttys[0x1000021] = "/dev/ttys021"
+    XCTAssertFalse(CmuxSurfaceTTY.verify(surface: Self.surface, tty: "/dev/ttys012", token: "200:1000", table: b))
+    let i = Procs(); i.down = true
+    XCTAssertFalse(CmuxSurfaceTTY.verify(surface: Self.surface, tty: "/dev/ttys012", token: "200:1000", table: i))
+  }
+
+  func testProcargsReadsOnlyTheOneKeyOfTheStartEnvironment() {
+    func procargs(argc: Int32, _ strings: [String], tail: [String] = []) -> [UInt8] {
+      var b = withUnsafeBytes(of: argc.littleEndian) { Array($0) }
+      b += Array("/bin/zsh".utf8) + [0, 0, 0, 0]
+      for s in strings { b += Array(s.utf8) + [0] }
+      b += [0]
+      for s in tail { b += Array(s.utf8) + [0] }
+      return b
+    }
+    let k = CmuxSurfaceTTY.envKey
+    let b = procargs(argc: 2, ["-zsh", k + "=argv-fake", "FOO=a " + k + "=evil", "X" + k + "=x", k + "=" + Self.surface, "BAR="],
+                     tail: [k + "=after-the-end"])
+    XCTAssertEqual(CmuxSurfaceTTY.values(procargs: b, count: b.count, key: k), [Self.surface])
+    XCTAssertEqual(CmuxSurfaceTTY.values(procargs: b, count: b.count, key: "BAR"), [""])
+    XCTAssertNil(CmuxSurfaceTTY.values(procargs: procargs(argc: 5, ["-zsh"]), count: 20, key: k))   // argv cut short
+    XCTAssertNil(CmuxSurfaceTTY.values(procargs: [1, 0], count: 2, key: k))
+  }
+
+  func testLiveProcessTableReadsThisProcess() {
+    let t = LiveCmuxProcessTable()
+    XCTAssertTrue(t.processes()?.contains { $0.pid == getpid() && $0.uid == getuid() } ?? false)
+    XCTAssertEqual(t.environment(pid: getpid(), key: "HOME")?.count, 1)
+    let absent = ["HMX", "P64", "ABSENT"].joined(separator: "_")
+    XCTAssertEqual(t.environment(pid: getpid(), key: absent), [])
+  }
+
+  func testCmuxLeaderNotStillOnTheSurfacesTerminalIsNotOfferedNothingTyped() {
+    let (f, _, v, _, _, c, _) = makeCmux(procs: Procs(tty: "/dev/ttys099"))
+    XCTAssertEqual(f.run(Self.cmuxRequest()).result, "not_offered"); XCTAssertEqual(v.calls, 0); XCTAssertFalse(c.typed)
+    let (f2, _, v2, _, _, c2, _) = makeCmux(procs: Procs(surface: "0F6C2B1E-7A44-4C1D-9E35-2B8A6D4F1C91"))
+    XCTAssertEqual(f2.run(Self.cmuxRequest()).result, "not_offered"); XCTAssertEqual(v2.calls, 0); XCTAssertFalse(c2.typed)
+    let (f4, _, v4, _, _, c4, _) = makeCmux()
+    XCTAssertEqual(f4.run(Self.cmuxRequest(leader: "200:999")).result, "not_offered"); XCTAssertEqual(v4.calls, 0); XCTAssertFalse(c4.typed)
+    // the pane closes and its terminal goes to a new leader while OpenDirectory verifies: target_changed, nothing typed
+    let p = Procs()
+    let (f3, _, v3, _, _, c3, _) = makeCmux(procs: p)
+    v3.onVerify = { p.rows[1] = CmuxProc(pid: 200, ppid: 100, uid: 0, tdev: Procs.dev, startUs: 9000, path: nil) }
+    XCTAssertEqual(f3.run(Self.cmuxRequest()).result, "target_changed"); XCTAssertEqual(v3.calls, 1); XCTAssertFalse(c3.typed)
+  }
+
+  func testParseCmuxFrameNeedsTheLeaderToken() {
+    XCTAssertTrue(PaneFillWire.isLeaderToken("200:1798663755659523"))
+    for bad in ["", "200", ":1", "200:", "a:1", "200:1:2", "-1:5", "200:" + String(repeating: "1", count: 21)] {
+      XCTAssertFalse(PaneFillWire.isLeaderToken(bad), bad)
+    }
+  }
+
+  /// REAL plain cmux pane (no tmux): opt-in. Make the pane yourself (scratch workspace, --focus false) running a fake
+  /// prompt under a program named sudo (echo off, reads one line, writes its SHA-256 to got), then set
+  /// HMX_P64_CMUX_RIG_SURFACE (its UUID), HMX_P64_CMUX_RIG_DIR (where got lands) and HMX_P64_CMUX_RIG_PASSWORD_FILE (the
+  /// cmux socket password file, read here in memory only, as the Bridge holds CMUX_SOCKET_PASSWORD). Live process
+  /// table, live terminal read, the real cmux socket with the product's own auth; FAKE sentinel and a fake verifier:
+  /// nothing reaches OpenDirectory or sudo.
+  func testRigRealPlainCmuxPaneFillsNoSentinelAnywhere() throws {
+    let env = ProcessInfo.processInfo.environment
+    guard let surface = env["HMX_P64_CMUX_RIG_SURFACE"], let dir = env["HMX_P64_CMUX_RIG_DIR"], let sock = env["CMUX_SOCKET_PATH"],
+          let pwFile = env["HMX_P64_CMUX_RIG_PASSWORD_FILE"], let pwData = FileManager.default.contents(atPath: pwFile)
+    else { throw XCTSkip("opt-in: HMX_P64_CMUX_RIG_SURFACE + HMX_P64_CMUX_RIG_DIR + HMX_P64_CMUX_RIG_PASSWORD_FILE name a plain cmux pane you made") }
+    var pw = Array(pwData).filter { $0 != 0x0A && $0 != 0x0D }
+    defer { UnlockRunner.zero(&pw) }
+    let cmuxBin = "/Applications/cmux.app/Contents/Resources/bin/cmux"
+    // The Bridge pairs the surface with its leader (lib/pane-fill.js matchCmuxLeader); here the prompt program carries
+    // the id, so the leader whose terminal names it is the one.
+    let all = CmuxSurfaceTTY.leaders(table: LiveCmuxProcessTable()) ?? []
+    let named = all.filter { $0.claims == [UUID(uuidString: surface)?.uuidString ?? ""] }
+    guard named.count == 1, let leader = named.first else { return XCTFail("PF3: no single cmux leader for the plain cmux pane") }
+    let tty = leader.tty
+    guard let st = LiveTTYInspector().inspect(tty: tty), !st.echo, st.foreground == ["sudo"] else { return XCTFail("PF3: echo off + sudo in front expected") }
+    guard let hash = PanePrompt.hash(screen: Self.sh(cmuxBin, ["read-screen", "--surface", surface])) else { return XCTFail("no prompt line") }
+    let logs = LogBox()
+    let fill = PaneFill(opener: Opener(), verifier: Verifier(), tty: LiveTTYInspector(), tmux: Tmux(), cmux: LiveCmuxSocket(),
+                        procs: LiveCmuxProcessTable(), processUser: { "example-user" }, sleepMs: { usleep(useconds_t($0 * 1000)) },
+                        log: { logs.lines.append($0) })
+    let lock = NSLock()
+    var samples = 0, hits = 0, stop = false
+    let sampler = Thread {
+      while true {
+        lock.lock(); let s = stop; lock.unlock()
+        if s { break }
+        let out = Self.sh("/bin/ps", ["-axww", "-o", "args="])
+        lock.lock(); samples += 1; if out.contains(Self.sentinel) { hits += 1 }; lock.unlock()
+        usleep(2_000)
+      }
+    }
+    sampler.start()
+    usleep(50_000)
+    let base = Self.cmuxRequest(tty: tty, promptHash: hash, socketPath: sock, socketPassword: "", surface: surface,
+                                resultWaitMs: 3000, pollMs: 50, leader: leader.token)
+    let req = PaneFillRequest(opId: base.opId, context: base.context, expiresAtMs: base.expiresAtMs, envelope: base.envelope,
+                              accountId: base.accountId, allow: base.allow, resultWaitMs: 3000, pollMs: 50,
+                              target: .cmux(PaneFillCmuxTarget(surface: surface, tty: tty, leader: leader.token, promptHash: hash,
+                                                               socketPath: sock, socketPassword: pw)))
+    let o = fill.run(req)
+    lock.lock(); stop = true; lock.unlock()
+    while sampler.isExecuting { usleep(10_000) }
+    XCTAssertEqual(o, PaneFillOutcome(result: "ok", verified: true, returnPosted: true))
+    var got = ""
+    for _ in 0..<60 { got = (try? String(contentsOfFile: dir + "/got", encoding: .utf8)) ?? ""; if !got.isEmpty { break }; usleep(50_000) }
+    let want = SHA256.hash(data: Data(Self.sentinel.utf8)).map { String(format: "%02x", $0) }.joined()
+    XCTAssertTrue(got.hasPrefix(want), "the prompt read exactly the sentinel")
+    let history = Self.sh(cmuxBin, ["read-screen", "--surface", surface, "--scrollback"])
+    let historyHits = history.contains(Self.sentinel) ? 1 : 0, logHits = logs.lines.filter { $0.contains(Self.sentinel) }.count
+    XCTAssertTrue(history.contains("done")); XCTAssertEqual(historyHits, 0, "PF7 pane history"); XCTAssertEqual(logHits, 0, "PF7 helper log")
+    lock.lock(); XCTAssertGreaterThan(samples, 0); XCTAssertEqual(hits, 0, "PF4: the sentinel never in a process list"); lock.unlock()
+    self.log("p64-cmux-rig: plain-cmux-pane tty=found result=\(o.result) samples=\(samples) ps_hits=\(hits) history_hits=\(historyHits) log_hits=\(logHits)")
   }
 
   func log(_ s: String) { FileHandle.standardError.write(Data((s + "\n").utf8)) }

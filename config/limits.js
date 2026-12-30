@@ -223,10 +223,12 @@ const LIMITS = Object.freeze({
     helperFrameMaxBytes: 4096,    // the one stdin frame; the helper refuses larger
     resultWaitMs: 4000,           // helper: after the one Return, wait this long for the prompt line to leave
     pollMs: 100,                  // helper: prompt re-read cadence while it waits
-    checkMs: 3000,                // each pane read (capture-pane, pane_tty, stty, ps) gives up after this
-    readMaxBytes: 1048576,        // stdout cap of one pane read (screen, stty, ps -t)
-    treeMs: 12000,                // the `cmux tree` read that names a plain cmux pane's terminal (bridge.js loadTree uses the same)
-    resultsMax: 32,               // final results kept for fill_status (oldest dropped)
+    checkMs: 3000,                // each pane read (capture-pane, pane_tty, debug.terminals, helper --cmux-leaders, stty, ps) gives up after this
+    // A plain cmux pane's session leader starts a fixed short time after cmux creates the surface (measured 2026-12-31 on
+    // 34 panes: spread 17 ms; panes of one restore burst 300+ ms apart). lib/pane-fill.js matchCmuxLeader.
+    cmuxSpawnTolMs: 100,          // the leader starts within this of the surface's expected start
+    cmuxSpawnGapMs: 250,          // and no other leader or surface is this close: else no offer
+    readMaxBytes: 1048576,        // stdout cap of one pane read (screen, stty, ps -t)    resultsMax: 32,               // final results kept for fill_status (oldest dropped)
     opIdMaxChars: 64,             // an opId or paneId longer than this is bad_request
     paneIdMaxChars: 128,
     // Foreground programs whose prompt is the Mac's own (§ 2.3 point 3). ssh or anything else: no offer, no fill.

@@ -1145,6 +1145,12 @@ if args.contains("--request") {
   log("unlock-key: remove keychain=\(removal.keychain.rawValue) publicRecord=\(removal.publicRecord.rawValue)")
   print(removal.json)
   exit(removal.ok ? 0 : 4)
+} else if args == ["--cmux-leaders"] {
+  // p64 PF3: the session leaders the cmux app started (one per plain cmux pane): pid, kernel start time, terminal and
+  // the surface ids readable processes there carry (ScreenStreamCore/CmuxSurfaceTTY.swift). The Bridge pairs a surface
+  // with one of them. One JSON line on stdout; exit 0. No secret.
+  print(CmuxSurfaceTTY.json(CmuxSurfaceTTY.leaders(table: LiveCmuxProcessTable())))
+  exit(0)
 } else if args == ["--pane-fill"] {
   // p64 PF4: one-shot pane password fill. argv is only --pane-fill; the frame is ONE JSON line on stdin (read capped at
   // PaneFillWire.maxLineBytes; more = bad_request). One JSON line on stdout {"result","verified","returnPosted"}, exit 0
