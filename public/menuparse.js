@@ -43,7 +43,8 @@
     return true;
   }
   // Cursor pointers. Present for completeness of the row model — they are NOT a selection signal.
-  const MARKER_GLYPHS = '❯▶►▸➤»‣';
+  // › (U+203A) is Codex's selected-row mark in its numbered selectors (/model, approval, trust).
+  const MARKER_GLYPHS = '❯▶►▸➤»‣›';
 
   const MAX_RUN_ROWS = 40;       // a run longer than this is program output, not a menu
   const MAX_GAP_AFTER_CURSOR = 4; // measured: Claude's menu starts 2 rows below the cursor line
