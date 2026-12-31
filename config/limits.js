@@ -288,6 +288,12 @@ const LIMITS = Object.freeze({
     // HMX216 r3: the list build's peek re-reads a waiting row's screen only when the row changed (new event or
     // message) or its last read is older than this. Was every build (~210 screen reads/min, 35 waiting rows).
     choicePeekUnchangedMs: 60000,
+    // p65 S1 (agent menus in a pane): a menu footer counts in this many non-blank rows from the screen bottom
+    // (Claude /rewind keeps blank rows above its footer); a "/" send reads its pane fresh for slashFreshReadMs
+    // (at least one app list poll), the first read slashReadDelayMs after the send (the menu has drawn by then).
+    menuFooterTailRows: 4,
+    slashFreshReadMs: 5000,
+    slashReadDelayMs: 700,
     choiceCacheMax: 64,           // surfaces whose last read/parse is cached
     choiceOptionsMax: 9,          // buttons per choice
     choiceLabelMax: 200,          // chars per label / question

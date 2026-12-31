@@ -409,6 +409,30 @@
     };
   }
 
+  // ---- paneMenuOf (p65 S1) ------------------------------------------------------------------------
+  //
+  // Is an agent's own menu open on this screen (Claude /plugins, /rewind, /model, /resume; Codex /model,
+  // /resume, trust, update and hooks prompts)? Measured on grids captured from real panes
+  // (test/fixtures/grids/p65-*): every such menu draws a key-hint FOOTER as one of its last rows. Only the
+  // last `footerTailRows` NON-BLANK rows count (Claude /rewind keeps blank rows above its footer), so a log
+  // line that merely says "esc to cancel" higher up is not a menu. An alternate screen in an agent pane is a
+  // full-screen picker (Codex /resume). Read-only: it never decides a key.
+  const MENU_FOOTER_RE = new RegExp([
+    '\\besc to (?:close|cancel|go back|exit)\\b',      // Claude menus, Codex hooks review
+    '↑/↓ to (?:navigate|browse|select)',                // Claude arrow lists
+    '\\bpress enter to (?:confirm|continue)\\b',         // Codex numbered selectors
+    '(?:^|\\s)esc (?:exit|close|cancel)(?:\\s|$)',        // Codex full-screen pickers ("esc exit")
+  ].join('|'), 'i');
+  function paneMenuOf(grid, opts) {
+    if (!grid || !spansOf(grid)) return null;
+    const o = opts || {};
+    if (o.agent !== false && grid.active_screen && grid.active_screen !== 'primary') return { source: 'altscreen' };
+    const tailRows = Number(o.footerTailRows) > 0 ? Number(o.footerTailRows) : 4;
+    const rows = buildRows(grid).rows.filter((r) => !r.isBlank);
+    for (const r of rows.slice(-tailRows)) if (MENU_FOOTER_RE.test(r.trimmed)) return { source: 'footer' };
+    return null;
+  }
+
   /** The exact keys the PWA sends to pick item `i` (tryMenuClick / commitMenuPick): arrows, then Enter. */
   function pickKeys(menu, i) {
     const steps = stepsTo(menu, i);
@@ -432,7 +456,7 @@
 
   return {
     parseMenu, stepsTo, paneKind, buildRows, defaultBackground,
-    parseNumberedMenu, pickKeys, menuChoice,
+    parseNumberedMenu, pickKeys, menuChoice, paneMenuOf,
     _internals: { candidateRun, groupItems, markedIndex, looksMultiColumn, rowIsMultiCandidate },
   };
 });

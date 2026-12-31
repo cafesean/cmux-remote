@@ -95,6 +95,16 @@ One terminal, agent or browser surface on one machine.
   Limits (`sessions/choice.js`): choiceScreenTailRows 40, choiceScreenTimeoutMs 1500, choiceScreenTtlMs 1500
   (one screen read per surface shared by list + streams; the parse is cached by screen hash), choiceCacheMax 64,
   choiceOptionsMax 9, choiceLabelMax 200, choiceReadbackTimeoutMs 4000, choiceReadbackPollMs 150.
+- `paneMenu`: optional object (p65 S1), `{v: 1, source: 'footer'|'altscreen', since: <ms>}`, on a `claude` or `codex` row
+  while its pane shows the agent's own menu (Claude /plugins, /rewind, /resume, trust; Codex /resume, hooks review;
+  any menu whose key-hint footer sits in the last `menuFooterTailRows` non-blank rows, or an alternate screen).
+  Absent when no menu shows, and absent when `choice.source === 'menu'` (the buttons cover a numbered menu). The app
+  shows the live terminal while it is present. The screen is read only for a waiting row (as for `choice`), inside
+  `slashFreshReadMs` after a `POST /cmux/send` whose text starts with `/` (first read `slashReadDelayMs` after it),
+  or while the flag is on (to see it close); never for every row. bridge.log: `pane-menu: surface=<id> on source=<s>`
+  and `pane-menu: surface=<id> off ms=<open time>`, once per change. `GET /cmux/grid` and `/cmux/grid-stream` frames
+  carry `menu: true|false` computed on the grid they answer (no extra read); `{same: 1}` keeps the last value.
+  Limits (`config/limits.js` choice): menuFooterTailRows 4, slashFreshReadMs 5000, slashReadDelayMs 700.
   A17 `askForm` (checked BEFORE `menu`): the pending AskUserQuestion (trailing `question` messages of one tool_use)
   when it has more than one question or any multi-select question:
   `{choiceId, source:'askForm', question: <first question>, options: [], questions:[{header, question, multiSelect,

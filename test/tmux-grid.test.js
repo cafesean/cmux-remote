@@ -122,7 +122,7 @@ test('grid fixtures: parseMenu and paneKind survive gridToAnsi -> ansiToGrid unc
   let menus = 0;
   for (const f of files) {
     const g = JSON.parse(fs.readFileSync(path.join(GRID_FX, f), 'utf8')).grid;
-    const rt = ansiToGrid(gridToAnsi(g), { columns: g.columns, rows: g.rows, cursor: g.cursor, alt: false });
+    const rt = ansiToGrid(gridToAnsi(g), { columns: g.columns, rows: g.rows, cursor: g.cursor, alt: g.active_screen === 'alternate' });   // p65: a captured alternate screen round-trips as one
     const want = menuparse.parseMenu(g);
     assert.deepEqual(menuparse.parseMenu(rt), want, f);
     assert.equal(menuparse.paneKind({ grid: rt }).kind, menuparse.paneKind({ grid: g }).kind, f);

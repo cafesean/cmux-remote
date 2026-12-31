@@ -37,8 +37,12 @@ function withTimeout(p, ms) {
     .finally(() => clearTimeout(t));
 }
 
-function createChoiceReader({ readGrid, now = Date.now } = {}) {
+function createChoiceReader({ readGrid, now = Date.now, later = setTimeout } = {}) {
   const cache = new Map();   // surface -> {at, read: Promise<grid|null>, hash, menu}
+  // p65 S1: surface -> until (ms). A send whose text starts with "/" opens this window: the next reads of that
+  // surface skip the unchanged-row reuse and the waiting gate, so the menu the command opened is seen.
+  const slash = new Map();
+  const inSlash = (surface) => { const u = slash.get(surface); if (u == null) return false; if (now() < u) return true; slash.delete(surface); return false; };
   const touch = (k, v) => {
     cache.delete(k); cache.set(k, v);
     while (cache.size > LIMITS.choiceCacheMax) cache.delete(cache.keys().next().value);
@@ -47,24 +51,29 @@ function createChoiceReader({ readGrid, now = Date.now } = {}) {
   // A read's grid parses into e.menu once it lands (parse cached by screen hash). e.last = the menu of
   // the last COMPLETED read of this surface (null: no menu), carried to the next entry until its read lands.
   function startRead(surface, prev, stamp) {
-    const e = { at: now(), stamp, hash: prev && prev.hash, menu: prev && prev.menu, last: prev ? prev.last : null, done: false };
+    const e = { at: now(), stamp, hash: prev && prev.hash, menu: prev && prev.menu, pane: prev ? prev.pane : null,
+      last: prev ? prev.last : null, lastPane: prev ? prev.lastPane : null, done: false };
     e.read = withTimeout(readGrid(surface), LIMITS.choiceScreenTimeoutMs);
     e.parsed = e.read.then((r) => {
       const sc = screenOf(r);
       const grid = sc && sc.grid;
       let m = null;
-      if (grid && !grid.plain) {
+      let pm = null;
+      if (grid) {
         const h = gridHash(grid);
         if (h !== e.hash) {
           e.hash = h;
-          try { e.menu = menuparse.menuChoice(grid, { tailRows: LIMITS.choiceScreenTailRows }); } catch (_) { e.menu = null; }
+          try { e.menu = grid.plain ? null : menuparse.menuChoice(grid, { tailRows: LIMITS.choiceScreenTailRows }); } catch (_) { e.menu = null; }
+          try { e.pane = menuparse.paneMenuOf(grid, { footerTailRows: LIMITS.menuFooterTailRows }); } catch (_) { e.pane = null; }
         }
         m = e.menu;
+        pm = e.pane;
       }
       e.last = m;
+      e.lastPane = pm;
       e.done = true;
       const cur = cache.get(surface);
-      if (cur && cur !== e && !cur.done) cur.last = m;   // a newer read still in flight: this is the latest completed
+      if (cur && cur !== e && !cur.done) { cur.last = m; cur.lastPane = pm; }   // a newer read still in flight: this is the latest completed
       return m;
     });
     touch(surface, e);
@@ -86,9 +95,28 @@ function createChoiceReader({ readGrid, now = Date.now } = {}) {
   function menuPeek(surface, stamp) {
     if (!readGrid || !surface) return null;
     let e = cache.get(surface);
-    const unchanged = e && e.done && stamp != null && e.stamp === stamp && now() - e.at < LIMITS.choicePeekUnchangedMs;
+    const unchanged = e && e.done && stamp != null && e.stamp === stamp && now() - e.at < LIMITS.choicePeekUnchangedMs && !inSlash(surface);
     if (!unchanged && (!e || e.done)) e = startRead(surface, e, stamp);
     return e.last || null;
+  }
+
+  // p65 S1: a "/" send on this surface. Opens the slash window and starts one read a moment later (the command
+  // has drawn its menu by then), so the next list build already holds it. At most one extra read per send.
+  function markSlash(surface) {
+    if (!readGrid || !surface) return;
+    slash.set(surface, now() + LIMITS.slashFreshReadMs);
+    const t = later(() => { const e = cache.get(surface); if (!e || e.done) startRead(surface, e); }, LIMITS.slashReadDelayMs);
+    if (t && typeof t.unref === 'function') t.unref();
+  }
+  // p65 S1: the agent menu on this surface from the last completed read ({source} or null), never awaiting one.
+  // A read starts only inside the slash window or while the last read showed a menu (to see it close), once per
+  // choiceScreenTtlMs, and only when none is in flight. Any other row costs no read (list-build cost).
+  function paneMenuPeek(surface) {
+    if (!readGrid || !surface) return null;
+    const e = cache.get(surface);
+    const want = inSlash(surface) || !!(e && e.lastPane);
+    if (want && (!e || (e.done && now() - e.at >= LIMITS.choiceScreenTtlMs))) startRead(surface, e, e && e.stamp);
+    return (e && e.lastPane) || null;
   }
 
   // input: {status, lastMsgs, surface, screen: true | false | 'peek'}. Returns a Choice or null.
@@ -330,7 +358,7 @@ function createChoiceReader({ readGrid, now = Date.now } = {}) {
     return { code: 200, body: { ok: true, confirmed: gone } };
   }
 
-  return { choiceFor, menuFor, commit, commitForm };
+  return { choiceFor, menuFor, commit, commitForm, markSlash, paneMenuPeek };
 }
 
 // ---- A17 askForm ------------------------------------------------------------------------------

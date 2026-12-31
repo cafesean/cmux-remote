@@ -341,6 +341,26 @@ function createSessionRoutes(deps) {
   // kind changes, `pane-kind: <surface ref> <old> -> <new> reason=events|hold|screen|foreground`, at most one per
   // pane per paneKind.kindLogEveryMs; changes in between are counted on the next line (unlogged=N).
   const kindSeen = new Map();   // tab id -> { kind, logAt, quiet }
+  // p65 S1: session.paneMenu = {v: 1, source, since} while the pane shows the agent's own menu (CONTRACT.md).
+  // A numbered menu that already has answer buttons (choice.source 'menu') is not flagged: the buttons cover it.
+  const paneMenuOn = new Map();   // surface -> {source, since}
+  function applyPaneMenu(s) {
+    if (!s || (s.kind !== 'claude' && s.kind !== 'codex') || !s.surface) return;
+    let pm = null;
+    try { pm = choices.paneMenuPeek(s.surface); } catch (_) { pm = null; }
+    if (s.choice && s.choice.source === 'menu') pm = null;
+    const prev = paneMenuOn.get(s.surface);
+    if (pm) {
+      const cur = prev && prev.source === pm.source ? prev : { source: pm.source, since: prev ? prev.since : Date.now() };
+      if (!prev || prev.source !== pm.source) { try { log(`pane-menu: surface=${s.surface} on source=${pm.source}`); } catch (_) { /* never fails a row */ } }
+      paneMenuOn.set(s.surface, cur);
+      while (paneMenuOn.size > LIMITS.choiceCacheMax) paneMenuOn.delete(paneMenuOn.keys().next().value);
+      s.paneMenu = { v: 1, source: cur.source, since: cur.since };
+    } else if (prev) {
+      paneMenuOn.delete(s.surface);
+      try { log(`pane-menu: surface=${s.surface} off ms=${Date.now() - prev.since}`); } catch (_) { /* never fails a row */ }
+    }
+  }
   function noteKind(tab, kind, reason) {
     const prev = kindSeen.get(tab.id);
     if (!prev) { kindSeen.set(tab.id, { kind, logAt: -Infinity, quiet: 0 }); return; }
@@ -914,6 +934,8 @@ function createSessionRoutes(deps) {
     rowCache.retain(d.rowKeys);   // HMX24-07: entries this build did not use (closed panes, gone transcripts) leave
     await timed(d, 'lineage', () => enrichLineage(kept));
     const sessions = kept.map((r) => r.session);
+    // p65 S1: an agent's own menu open in a Thread row's pane (no screen read unless a "/" send or an open menu).
+    for (const s of sessions) applyPaneMenu(s);
     const claims = new Map();
     results.forEach((r, i) => { if (r.join && r.join.via !== 'cwd' && !claims.has(r.join.sessionId)) claims.set(r.join.sessionId, tabs[i].tab.id); });
     lastClaims = claims;
@@ -1391,7 +1413,9 @@ function createSessionRoutes(deps) {
     return { unlinked };
   }
   const relinkPanes = (unlinked) => procs.relinkPanes(unlinked, { log, tmuxAt: deps.tmuxAt });
-  return { handle, tmuxTarget, tmuxKeyTarget, choose, rename, invalidateList, cacheSizes, procSnapshot: sharedSnapshot, statusSource, panes, relinkPanes };
+  // p65 S1: bridge.js cmuxSend calls this for a send whose text starts with "/".
+  const markSlash = (surface) => choices.markSlash(surface);
+  return { handle, tmuxTarget, tmuxKeyTarget, choose, rename, invalidateList, cacheSizes, procSnapshot: sharedSnapshot, statusSource, panes, relinkPanes, markSlash };
 }
 
 module.exports = { createSessionRoutes, LIMITS, accountErrorOf, symptomOf };

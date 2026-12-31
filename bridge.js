@@ -1040,8 +1040,16 @@ function gridPayload(surface, done) {
     });
   });
 }
+// p65 S1: every grid answer says whether the agent's own menu is open on it (computed on this grid, no extra read).
+const paneMenuParse = require('./public/menuparse.js');
+const PANE_MENU_TAIL = require('./config/limits').LIMITS.choice;
+function withMenu(obj) {
+  let menu = false;
+  try { menu = !!paneMenuParse.paneMenuOf(obj.grid, { footerTailRows: PANE_MENU_TAIL.menuFooterTailRows }); } catch (_) { menu = false; }
+  return { ...obj, menu };
+}
 function cmuxGrid(res, surface, ifHash) {
-  gridPayload(surface, (obj) => (obj ? sendHashed(res, obj, ifHash) : send(res, 502, { error: 'cmux_failed' })));
+  gridPayload(surface, (obj) => (obj ? sendHashed(res, withMenu(obj), ifHash) : send(res, 502, { error: 'cmux_failed' })));
 }
 
 // GET /cmux/grid-stream?surface=&h= -> SSE of hash-deduped grid frames (push replaces client polling).
@@ -1060,7 +1068,7 @@ function cmuxGridStream(req, res, surface, ifHash) {
       if (!alive) return;
       if (!obj) { res.write('event: error\ndata: cmux_failed\n\n'); return schedule(); }
       const h = payloadHash(obj);
-      if (h !== lastHash) { lastHash = h; idle = 0; res.write('data: ' + redactTokens(JSON.stringify({ ...obj, h })) + '\n\n'); }
+      if (h !== lastHash) { lastHash = h; idle = 0; res.write('data: ' + redactTokens(JSON.stringify({ ...withMenu(obj), h })) + '\n\n'); }
       else idle++;
       schedule();
     });
@@ -1543,6 +1551,8 @@ function cmuxSend(req, res) {
     const wants = Object.prototype.hasOwnProperty.call(b, 'expect_seq');
     if (wants && !Number.isFinite(b.expect_seq)) return send(res, 400, { error: 'bad_json' });
     const text = typeof b.text === 'string' ? b.text : '';
+    // p65 S1: a slash command may open the agent's own menu: read this pane fresh for a moment (sessions/choice.js).
+    if (/^\s*\//.test(text)) { try { sessionRoutes.markSlash(surface); } catch (_) { /* never fails a send */ } }
     // D133: dedupe by sendId BEFORE the queue, so a retry never queues a second typing.
     let sidKey = null;
     let settle = null;
