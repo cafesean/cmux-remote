@@ -11,7 +11,8 @@ const { enrich, classifyOcr, LIMITS } = require('../lib/mac-dialogs');
 const AXL = require('../lib/ax-helper').LIMITS;
 
 const DISPLAYS = [{ index: 1, x: 0, y: 0, w: 1512, h: 982, scale: 2 }];
-const WIN = { owner: 'universalAccessAuthWarn', pid: 34724, layer: 0, x: 525, y: 226, w: 461, h: 181, titled: true };
+// Press / OCR mechanics on a box macOS lets another app answer (a password sheet); its privacy boxes: 'answer on the Mac' test below.
+const WIN = { owner: 'SecurityAgent', pid: 34724, layer: 0, x: 525, y: 226, w: 461, h: 181, titled: true };
 const SECRET = 'hunter2-NEVER-LOGGED';
 let dir;
 const FAKE_OSA = '#!' + process.execPath + `\nconst fs=require('fs');const D=${JSON.stringify('')};let s='';process.stdin.on('data',d=>s+=d);process.stdin.on('end',()=>{const dir=process.env.FAKE_DIR;fs.appendFileSync(dir+'/osa-stdin.log',s+'\\n<<END>>\\n');process.stdout.write(s.includes('var PARAMS')?'ok\\n':fs.readFileSync(dir+'/windows.json','utf8'));});\n`;
@@ -59,7 +60,7 @@ test('press: 409 gone, 404 no_button, ok via AX, click fallback', async () => {
   assert.equal((await s.dialogPress({ id, button: 'deny' })).body.error, 'no_button');   // exact match only
   const ok = await s.dialogPress({ id, button: 'Deny' });
   assert.deepEqual([ok.status, ok.body], [200, { ok: true, method: 'ax' }]);
-  assert.match(logs.join('\n'), /dialog press id=[0-9a-f]{12} owner=universalAccessAuthWarn button="Deny" method=ax/);
+  assert.match(logs.join('\n'), /dialog press id=[0-9a-f]{12} owner=SecurityAgent button="Deny" method=ax/);
   setAx({ read: { results: [READ] }, press: { error: 'press_failed' }, focus: { ok: true } });
   const c = await s.dialogPress({ id, button: 'Open System Settings' });
   assert.deepEqual(c.body, { ok: true, method: 'click' });
@@ -113,6 +114,22 @@ test('ocr path: AX no buttons -> OCR buttons, press = click (method click), titl
   assert.match(logs.join('\n'), /button="Deny" method=click \(ocr\)/);
   setAx({ read: { results: [{ error: 'no_window' }] }, press: {}, focus: {}, ocr: { results: [{ lines: OCR.lines.filter((l) => l.text !== 'Deny') }] } });
   assert.deepEqual((await s.dialogPress({ id: d.id, button: 'Deny' })).body, { error: 'dialog_changed' });
+  setAx({ read: { results: [READ] }, press: { ok: true }, focus: { ok: true } });
+});
+
+test('privacy / security boxes (universalAccessAuthWarn, UserNotificationCenter, CoreServicesUIAgent): no buttons, answerOnMac, no OCR', async () => {
+  for (const owner of ['universalAccessAuthWarn', 'UserNotificationCenter', 'CoreServicesUIAgent']) {
+    setWins([{ ...WIN, owner }]);
+    try { fs.unlinkSync(path.join(dir, 'ax-req.log')); } catch (_) {}
+    setAx({ read: { results: [{ error: 'no_window' }] }, press: { ok: true }, focus: { ok: true }, ocr: { results: [OCR] } });
+    const { s } = screen();
+    const d = (await s.dialogs()).body.dialogs[0];
+    assert.deepEqual([d.buttons, d.answerOnMac, d.ocr, d.axError], [[], true, undefined, undefined], owner);
+    const asked = fs.existsSync(path.join(dir, 'ax-req.log')) ? fs.readFileSync(path.join(dir, 'ax-req.log'), 'utf8') : '';
+    assert.ok(!asked.includes('"op":"ocr"'), owner + ': no OCR run (each one can pop the record prompt again)');
+    assert.equal((await s.dialogPress({ id: d.id, button: 'Deny' })).status, 404, owner);
+  }
+  setWins([WIN]);
   setAx({ read: { results: [READ] }, press: { ok: true }, focus: { ok: true } });
 });
 
